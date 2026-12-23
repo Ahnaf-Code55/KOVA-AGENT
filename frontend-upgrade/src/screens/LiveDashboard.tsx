@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { createRequestGate } from '../governorEvals';
+import {
+  parseConflictList,
+  parseHandoffList,
+  parseLeaseList,
+} from '../liveDashboard';
+import type { Conflict, Handoff, Lease } from '../liveDashboard';
+import { Icon } from './work-icons';
 import './diagnostics.css';
+import './ops.css';
+import './ops-v1.css';
 
 type HarnessEvent = { id: number; kind: string; actor: string; ts: number; payload: Record<string, unknown> };
-type Lease = { taskId: string; agentId: string; patterns: string[] };
-type Handoff = { taskId: string; fromAgent: string; toAgent: string; verifyStatus: string };
-type Conflict = { requestedPattern: string; heldByAgent: string; heldByTask: string };
 type StreamStatus = { running: boolean; url: string };
 const kinds = ['task_started', 'task_finished', 'lease_claimed', 'lease_released', 'verify_finished',
   'handoff_write', 'usage_ingested', 'breaker_tripped', 'breaker_recovered'];
@@ -18,10 +25,13 @@ export default function LiveDashboard() {
   const [leases, setLeases] = useState<Lease[]>([]);
   const [handoffs, setHandoffs] = useState<Handoff[]>([]);
   const [dataError, setDataError] = useState('');
+  const [dataLoading, setDataLoading] = useState(false);
   const [patterns, setPatterns] = useState('');
   const [conflicts, setConflicts] = useState<Conflict[] | null>(null);
   const [checkError, setCheckError] = useState('');
+  const [checkingLeases, setCheckingLeases] = useState(false);
   const checkRequest = useRef(0);
+  const dataGate = useRef(createRequestGate());
   const [revision, setRevision] = useState(0);
   const [streamRevision, setStreamRevision] = useState(0);
 
@@ -69,13 +79,33 @@ export default function LiveDashboard() {
 
   useEffect(() => {
     if (!available) return;
-    let active = true;
-    Promise.all([invoke<Lease[]>('harness_lease_list'), invoke<Handoff[]>('harness_handoff_list')])
-      .then(([nextLeases, nextHandoffs]) => {
-        if (active) { setLeases(nextLeases); setHandoffs(nextHandoffs); setDataError(''); }
-      }).catch(error => { if (active) setDataError(String(error)); });
-    return () => { active = false; };
+    const gate = dataGate.current;
+    const token = gate.next();
+    setDataLoading(true);
+    Promise.all([invoke<unknown>('harness_lease_list'), invoke<unknown>('harness_handoff_list')])
+      .then(([leaseRaw, handoffRaw]) => {
+        if (!gate.isCurrent(token)) return;
+        const nextLeases = parseLeaseList(leaseRaw);
+        const nextHandoffs = parseHandoffList(handoffRaw);
+        setLeases(nextLeases);
+        setHandoffs(nextHandoffs);
+        setDataError('');
+      }).catch(error => {
+        if (gate.isCurrent(token)) setDataError(String(error));
+      }).finally(() => {
+        if (gate.isCurrent(token)) setDataLoading(false);
+      });
+    return () => { gate.invalidate(); };
   }, [available, revision]);
+
+  useEffect(() => () => {
+    dataGate.current.invalidate();
+    checkRequest.current += 1;
+  }, []);
+
+  function refreshData() {
+    setRevision(value => value + 1);
+  }
 
   async function checkLeases(event: React.FormEvent) {
     event.preventDefault();
@@ -83,11 +113,17 @@ export default function LiveDashboard() {
     if (!requested.length) return;
     setCheckError('');
     setConflicts(null);
+    setCheckingLeases(true);
     const request = ++checkRequest.current;
     try {
-      const result = await invoke<Conflict[]>('harness_lease_check', { patterns: requested });
-      if (request === checkRequest.current) setConflicts(result);
-    } catch (error) { if (request === checkRequest.current) setCheckError(String(error)); }
+      const result = await invoke<unknown>('harness_lease_check', { patterns: requested });
+      if (request !== checkRequest.current) return;
+      setConflicts(parseConflictList(result));
+    } catch (error) {
+      if (request === checkRequest.current) setCheckError(String(error));
+    } finally {
+      if (request === checkRequest.current) setCheckingLeases(false);
+    }
   }
 
   const tasks = new Map<string, HarnessEvent>();
@@ -100,36 +136,166 @@ export default function LiveDashboard() {
   }
   const activeTasks = [...tasks.values()].filter(event => event.kind === 'task_started');
   const verify = events.find(event => event.kind === 'verify_finished');
+  const verifyOk = verify?.payload.ok === true;
+  const streamTone = connection === 'Connected' ? 'available' : connection === 'Disconnected' ? 'missing' : 'half_open';
+  const loading = dataLoading && leases.length === 0 && handoffs.length === 0;
 
-  return <main className="kova-diagnostics">
-    <header><div><h1>Live mission dashboard</h1><p>Global harness activity and file ownership across workspaces</p></div>
-      <button type="button" disabled={!available} onClick={() => setRevision(value => value + 1)}>Refresh data</button></header>
-    {!available ? <p role="status">Open the Tauri desktop app to connect to the harness.</p> : <>
-      <p role="status">Event stream · {connection}</p>
-      {streamError && <p role="alert">{streamError} {connection === 'Disconnected' && <button type="button" onClick={() => setStreamRevision(value => value + 1)}>Retry connection</button>}</p>}
-      {dataError && <p role="alert">Could not load harness data. {dataError}</p>}
-      <section><h2>Recently observed tasks</h2>
-        {activeTasks.length ? <ul>{activeTasks.map(task => <li key={task.id}>{String(task.payload.taskId)} · {task.actor}</li>)}</ul>
-          : <p>No active tasks in the recent event buffer.</p>}
-        <p>Latest verification · {verify ? (verify.payload.ok === true ? 'Passed' : 'Failed') : 'No recent result'}</p>
+  return <main className="kova-diagnostics kova-ops ops-v1 live-dashboard">
+    <header>
+      <div>
+        <span className="ops-eyebrow">Operations · Global harness</span>
+        <h1>Live mission dashboard</h1>
+        <p>Global harness activity and file ownership across workspaces</p>
+      </div>
+      <button type="button" className="ops-btn" disabled={!available} onClick={refreshData}>
+        <Icon name="activity" size={15} />
+        Refresh data
+      </button>
+    </header>
+    {!available ? <p role="status" className="ops-notice">Open the Tauri desktop app to connect to the harness.</p> : <>
+      <div className="ops-status-strip">
+        <div className="ops-stat">
+          <span className="ops-stat-label">Event stream</span>
+          <span className="ops-sr-only" role="status" aria-live="polite">Event stream · {connection}</span>
+          <div className="ops-stat-row">
+            <span className="kova-ops-badge" data-state={streamTone}>{connection}</span>
+            <span className="ops-stat-value">127.0.0.1:48125</span>
+          </div>
+          <small>Server-sent harness events · {events.length} received</small>
+        </div>
+        <div className="ops-stat">
+          <span className="ops-stat-label">Latest verification</span>
+          <div className="ops-stat-row">
+            <span className={`kova-ops-badge`} data-state={verify ? (verifyOk ? 'available' : 'open') : 'missing'}>
+              {verify ? (verifyOk ? 'Passed' : 'Failed') : 'No recent result'}
+            </span>
+          </div>
+          <small>{verify ? `${verify.actor} · ${new Date(verify.ts).toLocaleString()}` : 'Waiting for a verify_finished event'}</small>
+        </div>
+        <div className="ops-stat">
+          <span className="ops-stat-label">Active tasks</span>
+          <strong>{activeTasks.length}</strong>
+          <small>Started tasks in the recent event buffer</small>
+        </div>
+        <div className="ops-stat">
+          <span className="ops-stat-label">File leases</span>
+          <strong>{leases.length}</strong>
+          <small>{handoffs.length} handoff{handoffs.length === 1 ? '' : 's'} recorded</small>
+        </div>
+      </div>
+
+      {streamError && <div className="ops-alert" role="alert">
+        <span>{streamError} {connection === 'Disconnected' ? '' : `(${connection})`}</span>
+        {connection === 'Disconnected' && <button type="button" className="ops-btn ops-btn--sm" onClick={() => setStreamRevision(value => value + 1)}>Retry connection</button>}
+      </div>}
+      {dataError && <div className="ops-alert" role="alert">
+        <span>Could not load harness data. {dataError}</span>
+        <button type="button" className="ops-btn ops-btn--sm" onClick={refreshData} disabled={dataLoading}>Retry data</button>
+      </div>}
+
+      <section className="kova-ops-panel" aria-labelledby="live-tasks-heading">
+        <div className="kova-ops-head">
+          <h2 id="live-tasks-heading">Recently observed tasks</h2>
+          <span className="kova-ops-meta">{activeTasks.length} active</span>
+        </div>
+        {activeTasks.length ? <div className="kova-ops-grid">{activeTasks.map(task => <article className="kova-ops-card" key={task.id}>
+          <div className="kova-ops-card-head">
+            <strong>{String(task.payload.taskId)}</strong>
+            <span className="kova-ops-badge" data-state="available">Started</span>
+          </div>
+          <p className="kova-ops-meta"><span>Actor: {task.actor}</span><span>{new Date(task.ts).toLocaleString()}</span></p>
+        </article>)}</div>
+          : <div className="ops-empty">
+            <Icon name="activity" size={20} />
+            <div>
+              <strong>No active tasks in the recent event buffer.</strong>
+              <p>The dashboard updates as harness events arrive.</p>
+            </div>
+          </div>}
       </section>
-      <section><h2>File leases</h2>
-        {leases.length ? <ul>{leases.map(lease => <li key={lease.taskId}>{lease.taskId} · {lease.agentId} · {lease.patterns.join(', ')}</li>)}</ul> : <p>No active leases.</p>}
-        <form onSubmit={checkLeases}><label>Patterns to check, one per line
-          <textarea value={patterns} onChange={event => {
-            ++checkRequest.current;
-            setPatterns(event.target.value); setConflicts(null); setCheckError('');
-          }} required /></label>
-          <button type="submit" disabled={!patterns.trim()}>Check leases</button></form>
-        {checkError && <p role="alert">{checkError}</p>}
-        {conflicts && (conflicts.length ? <ul>{conflicts.map((conflict, index) => <li key={index}>{conflict.requestedPattern} · held by {conflict.heldByAgent} ({conflict.heldByTask})</li>)}</ul> : <p role="status">No conflicts found.</p>)}
+
+      <section className="kova-ops-panel" aria-labelledby="live-leases-heading">
+        <div className="kova-ops-head">
+          <h2 id="live-leases-heading">File leases</h2>
+          <span className="kova-ops-meta">{leases.length} active</span>
+        </div>
+        {loading ? <div className="ops-loading" role="status">
+          <p className="ops-loading-label">Loading harness data…</p>
+          <div className="kova-ops-grid" aria-hidden="true">
+            {[0, 1, 2].map((item) => <span className="ops-skeleton ops-skeleton--card" key={item} />)}
+          </div>
+        </div>
+          : leases.length ? <div className="kova-ops-grid">{leases.map(lease => <article className="kova-ops-card" key={lease.taskId}>
+            <div className="kova-ops-card-head">
+              <strong>{lease.taskId}</strong>
+              <span className="kova-ops-badge" data-state="available">{lease.agentId}</span>
+            </div>
+            <p className="kova-ops-meta">{lease.patterns.map(pattern => <span className="ops-code-chip" key={pattern}>{pattern}</span>)}</p>
+          </article>)}</div>
+            : <p className="kova-ops-meta">No active leases.</p>}
+        <form className="kova-ops-form ops-lease-check" onSubmit={checkLeases}>
+          <div className="kova-ops-field">
+            <label htmlFor="live-patterns">Patterns to check, one per line</label>
+            <textarea id="live-patterns" rows={3} value={patterns} placeholder={'src-tauri/src/relay.rs\nfrontend-upgrade/src/**'}
+              onChange={event => {
+                ++checkRequest.current;
+                setPatterns(event.target.value);
+                setConflicts(null);
+                setCheckError('');
+                setCheckingLeases(false);
+              }} required />
+          </div>
+          <div className="kova-ops-row">
+            <button type="submit" className="kova-ops-primary" disabled={!patterns.trim() || checkingLeases}>
+              <Icon name="shield" size={14} />
+              {checkingLeases ? 'Checking…' : 'Check leases'}
+            </button>
+            <span className="ops-hint">Checks active lease conflicts without claiming files.</span>
+          </div>
+        </form>
+        {checkError && <div className="ops-alert" role="alert"><span>{checkError}</span></div>}
+        {conflicts && (conflicts.length ? <ul className="kova-ops-list ops-conflicts">{conflicts.map((conflict, index) => <li key={index}>
+          <div className="kova-ops-card-head">
+            <strong>{conflict.requestedPattern}</strong>
+            <span className="kova-ops-badge" data-state="open">Conflict</span>
+          </div>
+          <p className="kova-ops-meta">Held by {conflict.heldByAgent} · task {conflict.heldByTask}</p>
+        </li>)}</ul> : <p className="ops-success" role="status">No conflicts found.</p>)}
       </section>
-      <section><h2>Handoffs</h2>{handoffs.length ? <ul>{handoffs.map((handoff, index) => <li key={index}>
-        {handoff.taskId} · {handoff.fromAgent} → {handoff.toAgent} · {handoff.verifyStatus}
-      </li>)}</ul> : <p>No handoffs.</p>}</section>
-      <section><h2>Recent events</h2>{events.length ? <ul>{events.map(event => <li key={event.id}>
-        {event.kind.replaceAll('_', ' ')} · {event.actor} · {new Date(event.ts).toLocaleString()}
-      </li>)}</ul> : <p>No events received yet.</p>}</section>
+
+      <section className="kova-ops-panel" aria-labelledby="live-handoffs-heading">
+        <div className="kova-ops-head">
+          <h2 id="live-handoffs-heading">Handoffs</h2>
+          <span className="kova-ops-meta">{handoffs.length} recorded</span>
+        </div>
+        {loading ? <div className="ops-loading" role="status">
+          <p className="ops-loading-label">Loading handoffs…</p>
+          <div className="kova-ops-grid" aria-hidden="true">
+            {[0, 1].map((item) => <span className="ops-skeleton ops-skeleton--card" key={item} />)}
+          </div>
+        </div>
+          : handoffs.length ? <div className="kova-ops-grid">{handoffs.map((handoff, index) => <article className="kova-ops-card" key={index}>
+            <div className="kova-ops-card-head">
+              <strong>{handoff.taskId}</strong>
+              <span className="kova-ops-badge" data-state={handoff.verifyStatus === 'passed' ? 'available' : 'half_open'}>{handoff.verifyStatus}</span>
+            </div>
+            <p className="kova-ops-meta">{handoff.fromAgent} → {handoff.toAgent}</p>
+          </article>)}</div>
+            : <p className="kova-ops-meta">No handoffs.</p>}
+      </section>
+
+      <section className="kova-ops-panel" aria-labelledby="live-events-heading">
+        <div className="kova-ops-head">
+          <h2 id="live-events-heading">Recent events</h2>
+          <span className="kova-ops-meta">{events.length} shown</span>
+        </div>
+        {events.length ? <ul className="kova-ops-list ops-event-list">{events.map(event => <li key={event.id}>
+          <div className="kova-ops-card-head">
+            <strong>{event.kind.replaceAll('_', ' ')}</strong>
+            <span className="kova-ops-meta">{event.actor} · {new Date(event.ts).toLocaleString()}</span>
+          </div>
+        </li>)}</ul> : <p className="kova-ops-meta">No events received yet.</p>}
+      </section>
     </>}
   </main>;
 }
