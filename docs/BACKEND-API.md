@@ -18,6 +18,8 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 - `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]` *(persistent disk index cache)*  
 - `ox_lease_check({ patterns })` → `{ ok, conflicts }` *(MCP `ox-ctx` tool)*
 - `ox_budget_status()` → `{ maxTurns, maxMinutes, maxCostUsd }` *(MCP `ox-ctx` tool; CLI also supports `ox-ctx --doctor` & `ox-ctx --clear-cache`)*  
+- `ox_reflect({ taskId, agentId, domain?, outcome?, lesson })` → `ReflectionEntry` *(MCP `ox-ctx` tool)*  
+- `ox_reflections({ query?, domain?, limit? })` → `ReflectionEntry[]` *(MCP `ox-ctx` tool)*  
 - `ox_cache_stats()` → `{ cacheDir, files, bytes }`  
 - `ox_cache_clear()` → `{ cacheDir, files, bytes }`  
   Bounded symbol search (max 30 results).

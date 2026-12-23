@@ -9,7 +9,7 @@ mod evals;
 mod events;
 mod features;
 mod fs_ops;
-mod governor;
+pub mod governor;
 pub mod harness;
 mod hive;
 mod pty;
@@ -70,6 +70,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             hive::hive_health,
+            hive::ensure_harness_home,
             hive::hive_list_agents,
             hive::hive_board,
             hive::hive_read_memory,

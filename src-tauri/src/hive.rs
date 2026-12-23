@@ -104,6 +104,25 @@ pub fn hive_write_tasks(payload: Value) -> Result<Value, String> {
     Ok(payload)
 }
 
+/// Ensures `<hive>` directory tree exists (used by onboarding Finish step).
+#[tauri::command]
+pub fn ensure_harness_home() -> Result<Value, String> {
+    let root = hive_root()?;
+    let created = !root.exists();
+    std::fs::create_dir_all(root.join("agents"))
+        .map_err(|e| format!("failed creating harness home: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "path": root.to_string_lossy().to_string(),
+        "created": created
+    }))
+}
+
 #[tauri::command]
 pub fn hive_health() -> Value {
     let root = hive_root().ok();

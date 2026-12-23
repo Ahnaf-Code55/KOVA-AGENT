@@ -138,33 +138,31 @@ pub fn harness_breaker_status(
         .collect())
 }
 
-#[tauri::command]
-pub fn harness_breaker_record(
-    lock: State<'_, GovernorLock>,
-    agent_id: String,
+/// Shared Rust helper so both Tauri IPC and `runner.rs` update the circuit breaker atomically.
+pub fn record_breaker_internal(
+    agent_id: &str,
     ok: bool,
     max_failures: Option<u32>,
     cooldown_ms: Option<u64>,
 ) -> Result<AgentBreaker, String> {
-    if !valid_id(&agent_id) {
+    if !valid_id(agent_id) {
         return Err("invalid agent_id".to_string());
     }
-    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
     let mut map = read_breakers()?;
     let (updated, event_kind) = apply_outcome(
-        map.remove(&agent_id),
-        &agent_id,
+        map.remove(agent_id),
+        agent_id,
         ok,
         max_failures.unwrap_or(DEFAULT_MAX_FAILURES),
         cooldown_ms.unwrap_or(DEFAULT_COOLDOWN_MS),
         now_epoch_ms(),
     );
-    map.insert(agent_id.clone(), updated.clone());
+    map.insert(agent_id.to_string(), updated.clone());
     write_breakers(&map)?;
     if let Some(ev) = event_kind {
         crate::events::publish(
             ev,
-            &agent_id,
+            agent_id,
             json!({
                 "agentId": agent_id,
                 "state": updated.state,
@@ -174,11 +172,23 @@ pub fn harness_breaker_record(
         crate::audit::record_event(
             "governor",
             ev,
-            &agent_id,
+            agent_id,
             json!({ "consecutiveFailures": updated.consecutive_failures }),
         );
     }
     Ok(updated)
+}
+
+#[tauri::command]
+pub fn harness_breaker_record(
+    lock: State<'_, GovernorLock>,
+    agent_id: String,
+    ok: bool,
+    max_failures: Option<u32>,
+    cooldown_ms: Option<u64>,
+) -> Result<AgentBreaker, String> {
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    record_breaker_internal(&agent_id, ok, max_failures, cooldown_ms)
 }
 
 #[tauri::command]
@@ -251,16 +261,15 @@ fn filter_reflections(
         .collect()
 }
 
-#[tauri::command]
-pub fn harness_reflection_add(
-    lock: State<'_, GovernorLock>,
-    task_id: String,
-    agent_id: String,
-    domain: String,
-    outcome: String,
-    lesson: String,
+/// Shared Rust helper usable from both Tauri IPC and the `ox-ctx` MCP binary.
+pub fn add_reflection_internal(
+    task_id: &str,
+    agent_id: &str,
+    domain: &str,
+    outcome: &str,
+    lesson: &str,
 ) -> Result<ReflectionEntry, String> {
-    if !valid_id(&task_id) || !valid_id(&agent_id) {
+    if !valid_id(task_id) || !valid_id(agent_id) {
         return Err("invalid task_id or agent_id".to_string());
     }
     let clean_lesson: String = lesson.trim().chars().take(500).collect();
@@ -271,14 +280,13 @@ pub fn harness_reflection_add(
     let seq = REFLECT_SEQ.fetch_add(1, Ordering::Relaxed);
     let entry = ReflectionEntry {
         id: format!("ref-{ts}-{seq}"),
-        task_id,
-        agent_id,
+        task_id: task_id.to_string(),
+        agent_id: agent_id.to_string(),
         domain: domain.trim().chars().take(48).collect(),
         outcome: outcome.trim().chars().take(32).collect(),
         lesson: clean_lesson,
         created_at: ts,
     };
-    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
     let mut list = read_reflections()?;
     list.push(entry.clone());
     if list.len() > MAX_REFLECTIONS {
@@ -289,6 +297,29 @@ pub fn harness_reflection_add(
     Ok(entry)
 }
 
+/// Shared Rust helper usable from both Tauri IPC and the `ox-ctx` MCP binary.
+pub fn search_reflections_internal(
+    query: Option<&str>,
+    domain: Option<&str>,
+    limit: usize,
+) -> Result<Vec<ReflectionEntry>, String> {
+    let list = read_reflections()?;
+    Ok(filter_reflections(list, query, domain, limit))
+}
+
+#[tauri::command]
+pub fn harness_reflection_add(
+    lock: State<'_, GovernorLock>,
+    task_id: String,
+    agent_id: String,
+    domain: String,
+    outcome: String,
+    lesson: String,
+) -> Result<ReflectionEntry, String> {
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    add_reflection_internal(&task_id, &agent_id, &domain, &outcome, &lesson)
+}
+
 #[tauri::command]
 pub fn harness_reflection_search(
     lock: State<'_, GovernorLock>,
@@ -297,13 +328,7 @@ pub fn harness_reflection_search(
     limit: Option<usize>,
 ) -> Result<Vec<ReflectionEntry>, String> {
     let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
-    let list = read_reflections()?;
-    Ok(filter_reflections(
-        list,
-        query.as_deref(),
-        domain.as_deref(),
-        limit.unwrap_or(10),
-    ))
+    search_reflections_internal(query.as_deref(), domain.as_deref(), limit.unwrap_or(10))
 }
 
 // ---------------------------------------------------------------------------

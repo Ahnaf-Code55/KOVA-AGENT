@@ -316,7 +316,11 @@ export function installTauriBridge(): boolean {
       writeMergedConfig({ contextTrigger: next }).then(() => next),
 
     // Explicit safe stubs returning { ok: false, error } so callers reading .ok never crash
-    ensureHarnessHome: () => Promise.resolve({ ok: false, error: 'not yet ported to Rust' }),
+    ensureHarnessHome: () =>
+      invoke<{ ok: boolean; path?: string; created?: boolean }>('ensure_harness_home').catch((e) => ({
+        ok: false,
+        error: String(e)
+      })),
     changeHome: () => Promise.resolve({ ok: false, error: 'not yet ported to Rust' }),
     sendChat: () => Promise.resolve({ ok: false, error: 'not yet ported to Rust' }),
     installCli: () => Promise.resolve({ ok: false, error: 'not yet ported to Rust' }),

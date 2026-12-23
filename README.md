@@ -65,7 +65,7 @@ cd frontend-upgrade && npm ci && npm run dev
 | Skills, Evals & Automations | `skills/`, `evals/`, `automations/` | Lab & Automations (`hsaif2208-a11y`) |
 
 <div align="center">
-  <img src="docs/kova-logo.png" alt="KOVA AGENT" width="44" />
+  <img src="docs/kova-logo-v2.png" alt="KOVA AGENT" width="44" />
   <br />
   <sub>MIT License — see <a href="LICENSE">LICENSE</a></sub>
 </div>
