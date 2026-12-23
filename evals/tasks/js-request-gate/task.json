@@ -1,0 +1,14 @@
+{
+  "id": "js-request-gate",
+  "title": "Implement a latest-request gate for stale async results",
+  "language": "javascript",
+  "difficulty": "easy",
+  "prompt": "The UI bug pattern in KOVA AGENT: overlapping async requests resolve out of order and an older response overwrites newer state. Finish `createLatestGate()` in `gate.mjs`.\n\nRequirements:\n- `next()` returns a new, strictly increasing numeric token on every call.\n- `isCurrent(token)` returns `true` only when `token` is the most recently issued token and no invalidation happened after it. Unknown, forged, or stale tokens return `false`.\n- `invalidate()` makes every outstanding token stale immediately. A subsequent `next()` issues a fresh current token as usual.\n- Calling `isCurrent` with non-number values returns `false` instead of throwing.\n\nExample:\n```js\nconst gate = createLatestGate();\nconst first = gate.next();\nconst second = gate.next();\ngate.isCurrent(first);  // false\ngate.isCurrent(second); // true\ngate.invalidate();\ngate.isCurrent(second); // false\n```\n\nRun `node --test tests/gate.test.mjs`.",
+  "tokenTarget": {
+    "maxTotalTokens": 7000,
+    "maxOutputTokens": 2000
+  },
+  "checks": [
+    "{node} --test tests/gate.test.mjs"
+  ]
+}

@@ -1,0 +1,1 @@
+week_of,run_date,repo_commit,kova_version,model_family,model_id,cli,os,tasks_attempted,tasks_passed,pass_rate_pct,input_tokens,output_tokens,cache_read_tokens,total_tokens,cache_hit_pct,tokens_saved_pct,trim_saved_pct,repo_map_bytes,duration_ms,cost_usd,notes

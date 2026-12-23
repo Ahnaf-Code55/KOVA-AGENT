@@ -1,0 +1,11 @@
+{
+  "event": "eval.regression",
+  "suite": "evals/tasks",
+  "label": "weekly-example",
+  "previousPassRatePct": 100.0,
+  "currentPassRatePct": 66.7,
+  "trimSavedPct": 82.4,
+  "repoMapBytes": 12288,
+  "commit": "a80617d",
+  "note": "Example payload — replace with values from a real evals_run / run_evals.py result."
+}

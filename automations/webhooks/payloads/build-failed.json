@@ -1,0 +1,10 @@
+{
+  "event": "build.failed",
+  "repo": "Ahnaf-Code55/KOVA-AGENT",
+  "ref": "main",
+  "commit": "a80617d",
+  "workflow": "Rust Check",
+  "summary": "cargo clippy exited with status 1",
+  "details": "Example payload — replace with the real failing job summary (trimmed) before use.",
+  "url": "https://github.com/Ahnaf-Code55/KOVA-AGENT/actions"
+}

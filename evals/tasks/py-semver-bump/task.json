@@ -1,0 +1,14 @@
+{
+  "id": "py-semver-bump",
+  "title": "Implement strict +0.0.1 semver bump and package.json updater CLI",
+  "language": "python",
+  "difficulty": "easy",
+  "prompt": "KOVA AGENT releases always bump the patch version by one. Complete `bump.py`:\n\n- `bump_patch(version)` accepts only a strict three-part numeric version `MAJOR.MINOR.PATCH` (no leading zeros like `01`, no leading `v`, no whitespace, no pre-release/build suffix). On success it returns the same major/minor with patch incremented by 1. Anything else raises `ValueError`.\n- `bump_package_json(path)` reads a JSON object from `path`, requires a string `version` field, replaces it with `bump_patch(old_version)`, writes the JSON back with `indent=2`, `ensure_ascii=False` and a trailing newline, and returns the updated dict. Invalid JSON, a non-object root, a missing/non-string version, or an invalid version must raise `ValueError` and leave the file unchanged.\n- Running `python bump.py <package.json>` bumps the file in place, prints only the new version (plus newline) to stdout, and exits 0. On any error it prints a message to stderr and exits non-zero without modifying the file.\n\nRun the tests with `python -m unittest discover -s tests -t . -v`.",
+  "tokenTarget": {
+    "maxTotalTokens": 8000,
+    "maxOutputTokens": 2500
+  },
+  "checks": [
+    "{python} -m unittest discover -s tests -t . -v"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "id": "test-regression",
+  "name": "Test regression",
+  "description": "A previously passing test suite now fails; route to a bug-fix task with the failing test and command.",
+  "vaultSecretName": "webhook_test-regression",
+  "samplePayload": "../payloads/test-regression.json",
+  "suggestedRoutineId": "daily-repo-health",
+  "suggestedActions": [
+    "Reproduce locally with the reported command.",
+    "Check whether the failure is in the frontend or backend lane before editing.",
+    "Record the fix and verification in the bug-fix summary."
+  ]
+}
