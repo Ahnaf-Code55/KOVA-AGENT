@@ -1,14 +1,326 @@
-.kova-diagnostics { max-width: 1100px; margin: 0 auto; padding: 28px; color: inherit; }
-.kova-diagnostics header, .kova-diagnostics nav, .kova-metrics { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.kova-diagnostics header { justify-content: space-between; }
-.kova-diagnostics h1, .kova-diagnostics h3 { margin: 0 0 8px; }
-.kova-diagnostics button { border: 1px solid currentColor; border-radius: 8px; background: transparent; color: inherit; padding: 8px 14px; cursor: pointer; }
-.kova-diagnostics button[aria-pressed="true"] { font-weight: 700; background: #8882; }
-.kova-diagnostics button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.kova-diagnostics nav, .kova-diagnostics section, .kova-metrics { margin-top: 20px; }
-.kova-metrics > div { border: 1px solid #8886; border-radius: 10px; padding: 14px; min-width: 110px; }
-.kova-metrics strong { display: block; font-size: 1.3em; }
-.kova-diagnostics table { width: 100%; border-collapse: collapse; text-align: left; }
-.kova-diagnostics th, .kova-diagnostics td { padding: 8px; border-bottom: 1px solid #8885; }
-.kova-diagnostics li { margin-bottom: 10px; overflow-wrap: anywhere; }
-.kova-diagnostics pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Shared operational page foundation: Diagnostics, Relay, Governor, Evals,
+ * Live dashboard, Checkpoints, Vault and Workspace settings. */
+
+.kova-diagnostics {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 30px 32px 56px;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.5;
+}
+
+.kova-diagnostics > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+
+.kova-diagnostics h1 {
+  margin: 0 0 4px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.kova-diagnostics h2 {
+  margin: 0 0 8px;
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.kova-diagnostics h3 {
+  margin: 0 0 8px;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.kova-diagnostics header p {
+  margin: 0;
+  max-width: 680px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.kova-diagnostics header,
+.kova-diagnostics nav,
+.kova-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kova-diagnostics button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+
+.kova-diagnostics button:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.kova-diagnostics button:disabled {
+  opacity: 0.55;
+}
+
+.kova-diagnostics button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.kova-diagnostics button:focus-visible,
+.kova-diagnostics input:focus-visible,
+.kova-diagnostics select:focus-visible,
+.kova-diagnostics textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.kova-diagnostics input,
+.kova-diagnostics select,
+.kova-diagnostics textarea {
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.kova-diagnostics input::placeholder,
+.kova-diagnostics textarea::placeholder {
+  color: var(--subtle);
+}
+
+.kova-diagnostics label {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.kova-diagnostics label input,
+.kova-diagnostics label select,
+.kova-diagnostics label textarea {
+  display: block;
+  margin-top: 5px;
+  color: var(--text);
+  font-weight: 400;
+}
+
+.kova-diagnostics nav {
+  width: fit-content;
+  margin-top: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.kova-diagnostics nav button {
+  min-height: 32px;
+  padding: 0 12px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.kova-diagnostics nav button[aria-pressed="true"] {
+  border-color: var(--line);
+  background: var(--soft);
+  color: var(--text);
+}
+
+.kova-diagnostics section {
+  min-width: 0;
+  margin-top: 18px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.kova-diagnostics > section:first-of-type {
+  margin-top: 0;
+}
+
+.kova-diagnostics p {
+  line-height: 1.55;
+}
+
+.kova-diagnostics p[role="alert"] {
+  padding: 10px 12px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.kova-diagnostics > p[role="status"],
+.kova-diagnostics section > p[role="status"] {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.kova-diagnostics ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.kova-diagnostics li {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.kova-diagnostics > section > ul > li,
+.kova-diagnostics section > ul:not([class]) > li {
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.kova-diagnostics table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: var(--text-sm);
+}
+
+.kova-diagnostics th,
+.kova-diagnostics td {
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: top;
+}
+
+.kova-diagnostics th {
+  background: var(--bg-subtle);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.kova-diagnostics tr:last-child td {
+  border-bottom: 0;
+}
+
+.kova-diagnostics code {
+  padding: 1px 5px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.kova-diagnostics pre {
+  margin: 8px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kova-diagnostics details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.kova-diagnostics details summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.kova-metrics {
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+  margin-top: 14px;
+}
+
+.kova-metrics > div {
+  flex: 1 1 128px;
+  min-width: 120px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.kova-metrics strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.kova-metrics small {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: var(--text-2xs);
+}
+
+.kova-diagnostics meter {
+  width: 100%;
+  height: 7px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+@media (max-width: 760px) {
+  .kova-diagnostics {
+    padding: 22px 16px 40px;
+  }
+
+  .kova-diagnostics h1 {
+    font-size: var(--text-xl);
+  }
+
+  .kova-diagnostics section {
+    padding: 14px;
+  }
+}

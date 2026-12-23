@@ -39,7 +39,9 @@ export type WorkIconName =
   | 'branch'
   | 'folder'
   | 'flag'
-  | 'trash';
+  | 'trash'
+  | 'sun'
+  | 'moon';
 
 type IconProps = {
   name: WorkIconName;
@@ -336,6 +338,19 @@ export function Icon({ name, size = 20, strokeWidth = 1.8, className, style }: I
       return (
         <svg {...common}>
           <path d="M4.2 6.4h15.6M9.2 6.2V3.8h5.6v2.4M6.5 6.5l.9 13.7h9.2l.9-13.7M10 10.2v6.4M14 10.2v6.4" />
+        </svg>
+      );
+    case 'sun':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7" />
+        </svg>
+      );
+    case 'moon':
+      return (
+        <svg {...common}>
+          <path d="M20.2 14.2A8.3 8.3 0 0 1 9.8 3.8a8.4 8.4 0 1 0 10.4 10.4Z" />
         </svg>
       );
   }

@@ -1,0 +1,146 @@
+/*
+ * KOVA AGENT v1.0 design tokens.
+ * Monochrome brand base with high-contrast status accents. Every legacy
+ * screen reads these semantic variables through style.css and its own
+ * scoped aliases, so light and dark parity is controlled from one place.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Typography */
+  --font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  --font: var(--font-sans);
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --text-3xl: 36px;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+
+  /* Surfaces & ink */
+  --bg: #f4f4f2;
+  --bg-subtle: #ededeb;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-sunken: #eaeae7;
+  --surface-inverse: #111315;
+  --text: #0b0c0e;
+  --text-secondary: #30343a;
+  --muted: #555b64;
+  --subtle: #666c75;
+  --inverse-text: #f7f7f5;
+  --line: #d9d9d4;
+  --line-strong: #b8b8b1;
+  --line-soft: #e9e9e5;
+
+  /* Monochrome action color */
+  --accent: #111315;
+  --accent-hover: #2a2d31;
+  --accent-ink: #ffffff;
+  --accent-soft: #e6e6e2;
+  --soft: #e6e6e2;
+  --hover: #ececea;
+  --focus: #111315;
+
+  /* High-contrast status accents */
+  --success: #0f6b3a;
+  --success-bg: #e4f4e9;
+  --success-line: #a6d8b7;
+  --warning: #7a4b00;
+  --warning-bg: #fbf0d5;
+  --warning-line: #e6c36f;
+  --danger: #a3281f;
+  --danger-bg: #fdebe9;
+  --danger-line: #edb0aa;
+  --info: #1c4e9c;
+  --info-bg: #e8f0fb;
+  --info-line: #b4cdf2;
+
+  /* Elevation */
+  --shadow-xs: 0 1px 2px rgba(11, 12, 14, 0.05);
+  --shadow-sm: 0 1px 3px rgba(11, 12, 14, 0.07), 0 1px 2px rgba(11, 12, 14, 0.04);
+  --shadow-md: 0 8px 24px rgba(11, 12, 14, 0.08), 0 1px 3px rgba(11, 12, 14, 0.05);
+  --shadow-lg: 0 20px 50px rgba(11, 12, 14, 0.14), 0 2px 8px rgba(11, 12, 14, 0.06);
+  --shadow-pop: 0 16px 40px rgba(11, 12, 14, 0.16), 0 2px 6px rgba(11, 12, 14, 0.08);
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 280ms;
+
+  /* App shell */
+  --topbar-height: 64px;
+  --sidebar-width: 248px;
+  --content-max: 1440px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #090a0c;
+  --bg-subtle: #0d0f12;
+  --surface: #111317;
+  --surface-raised: #171a1f;
+  --surface-sunken: #060708;
+  --surface-inverse: #f4f4f2;
+  --text: #f4f4f2;
+  --text-secondary: #d6d8db;
+  --muted: #a6abb5;
+  --subtle: #858b95;
+  --inverse-text: #090a0c;
+  --line: #272b32;
+  --line-strong: #3a3f48;
+  --line-soft: #1b1e23;
+
+  --accent: #f4f4f2;
+  --accent-hover: #ffffff;
+  --accent-ink: #090a0c;
+  --accent-soft: #22262c;
+  --soft: #22262c;
+  --hover: #1b1e23;
+  --focus: #f4f4f2;
+
+  --success: #7de2a4;
+  --success-bg: #123020;
+  --success-line: #23603d;
+  --warning: #f4c15d;
+  --warning-bg: #33270f;
+  --warning-line: #6a5121;
+  --danger: #ff9b90;
+  --danger-bg: #3a1715;
+  --danger-line: #72302a;
+  --info: #94b8ff;
+  --info-bg: #14243d;
+  --info-line: #2d4c7e;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.4);
+}
