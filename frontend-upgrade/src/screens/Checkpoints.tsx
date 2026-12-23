@@ -1,0 +1,49 @@
+import { useState } from 'react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import './diagnostics.css';
+
+type Checkpoint = { id: string; commit: string; label: string; createdAt: number };
+export default function Checkpoints() {
+  const [path, setPath] = useState('');
+  const [loadedPath, setLoadedPath] = useState('');
+  const [label, setLabel] = useState('');
+  const [items, setItems] = useState<Checkpoint[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const available = isTauri();
+  const repoCwd = path.trim();
+  async function run(action: 'list' | 'save' | 'restore', id?: string) {
+    if (!available || !repoCwd || busy) return;
+    if (action === 'restore' && (!id || loadedPath !== repoCwd || !window.confirm(`Restore checkpoint ${id} in ${repoCwd}? This overwrites tracked files and can discard current changes. Untracked files are not included. Make a backup first.`))) return;
+    setBusy(true);
+    setMessage('');
+    let completed = false;
+    try {
+      if (action === 'save') await invoke('checkpoint_save', { repoCwd, label: label.trim() || null });
+      if (action === 'restore') await invoke('checkpoint_restore', { repoCwd, id });
+      completed = action !== 'list';
+      const result = await invoke<Checkpoint[]>('checkpoint_list', { repoCwd });
+      setItems(result);
+      setLoadedPath(repoCwd);
+      setMessage(action === 'save' ? 'Checkpoint saved.' : action === 'restore' ? 'Tracked files restored.' : 'Checkpoints loaded.');
+    } catch (error) {
+      setItems([]);
+      setLoadedPath('');
+      setMessage(completed ? `Operation completed, but the checkpoint list could not be refreshed: ${String(error)}` : `Checkpoint operation failed: ${String(error)}`);
+    } finally { setBusy(false); }
+  }
+  return <main className="kova-diagnostics">
+    <h1>Checkpoints</h1>
+    <p>Save tracked changes in a Git repository. Untracked files are not included. Restoring can overwrite tracked changes.</p>
+    {!available && <p role="status">Available in the Tauri desktop app.</p>}
+    <label>Repository path <input value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); }} disabled={busy} /></label>{' '}
+    <button type="button" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>Load checkpoints</button>
+    <section><label>Checkpoint label <input value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy} /></label>{' '}
+    <button type="button" disabled={!available || !repoCwd || busy} onClick={() => run('save')}>Save checkpoint</button></section>
+    {message && <p role="status">{message}</p>}
+    {loadedPath && <section><h2>Saved checkpoints</h2>{items.length ? <ul>{items.map(item => <li key={item.id}>
+      <strong>{item.label}</strong> · {item.id} · {new Date(item.createdAt).toLocaleString()} {' '}
+      <button type="button" disabled={busy} onClick={() => run('restore', item.id)}>Restore</button>
+    </li>)}</ul> : <p>No checkpoints found.</p>}</section>}
+  </main>;
+}

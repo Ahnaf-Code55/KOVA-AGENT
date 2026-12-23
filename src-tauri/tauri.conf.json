@@ -5,7 +5,9 @@
   "identifier": "com.oqvian.kova-agent",
   "build": {
     "devUrl": "http://127.0.0.1:5173",
-    "frontendDist": "../out/renderer"
+    "beforeDevCommand": "npm --prefix frontend-upgrade run dev",
+    "beforeBuildCommand": "npm --prefix frontend-upgrade run build",
+    "frontendDist": "../frontend-upgrade/dist"
   },
   "app": {
     "windows": [
