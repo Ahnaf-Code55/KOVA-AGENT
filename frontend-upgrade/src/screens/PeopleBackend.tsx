@@ -18,6 +18,7 @@ import {
 import type { CommsChannel, MessageRecord, PersonRecord } from '../comms';
 import { createRequestGate } from '../governorEvals';
 import './people.css';
+import './people-v1.css';
 
 type Workspace = 'company' | 'personal';
 type Drafts = Record<string, string>;
@@ -306,7 +307,7 @@ export default function PeopleBackend({
 
   const selected = active;
 
-  return <div className="people-screen people-people" data-screen="people">
+  return <div className="people-screen people-v1 people-people" data-screen="people">
     <aside className="people-side" aria-label="People and contacts">
       <div>
         <h2 className="people-side-title">People &amp; messages</h2>
@@ -325,14 +326,27 @@ export default function PeopleBackend({
         />
       </label>
 
-      {peopleError && <>
-        <p className="people-empty" role="alert">Could not load contacts. {peopleError}</p>
-        <button type="button" className="people-btn full" onClick={refresh} disabled={peopleLoading}>Retry contacts</button>
-      </>}
+      {peopleError && (
+        <div className="pv-error" role="alert">
+          <span>Could not load contacts. {peopleError}</span>
+          <button type="button" className="people-btn full" onClick={refresh} disabled={peopleLoading}>Retry contacts</button>
+        </div>
+      )}
       <div className="people-conv-list" role="list">
-        {peopleLoading && scopedPeople === null && <p className="people-empty" role="status">Loading contacts…</p>}
-        {scopedPeople !== null && filtered.length === 0 && !peopleLoading && (
-          <p className="people-empty">{query.trim() ? 'No matching contacts.' : 'No contacts yet. Add a person below.'}</p>
+        {peopleLoading && scopedPeople === null && (
+          <div className="pv-loading" role="status">
+            <span className="pv-loading-label">Loading contacts…</span>
+            <div className="pv-skeleton-stack" aria-hidden="true">
+              <span className="pv-skeleton pv-skeleton--row" />
+              <span className="pv-skeleton pv-skeleton--row" />
+              <span className="pv-skeleton pv-skeleton--row" />
+            </div>
+          </div>
+        )}
+        {scopedPeople !== null && filtered.length === 0 && !peopleLoading && !peopleError && (
+          <div className="pv-side-empty">
+            {query.trim() ? 'No matching contacts.' : 'No contacts yet. Add a person below.'}
+          </div>
         )}
         {filtered.map((person) => <button
           type="button"
@@ -400,9 +414,22 @@ export default function PeopleBackend({
 
         <div className="people-thread" role="log" aria-live="polite">
           <div className="people-day-pill">{selected.email || selected.id}</div>
-          {messagesError ? <p className="people-empty" role="alert">Could not load messages. {messagesError}</p>
-            : messagesLoading || messages === null ? <p className="people-empty" role="status">Loading messages…</p>
-            : messages.length === 0 ? <p className="people-empty">No messages yet. Send the first message below.</p>
+          {messagesError ? <div className="pv-error" role="alert">
+            <span>Could not load messages. {messagesError}</span>
+            <button type="button" className="people-btn primary" onClick={refresh} disabled={peopleLoading}>Retry messages</button>
+          </div>
+            : messagesLoading || messages === null ? <div className="pv-thread-loading" role="status">
+              <span className="pv-loading-label">Loading messages…</span>
+              <div className="pv-skeleton-stack" aria-hidden="true">
+                <span className="pv-skeleton pv-skeleton--bubble" />
+                <span className="pv-skeleton pv-skeleton--bubble pv-skeleton--self" />
+                <span className="pv-skeleton pv-skeleton--bubble" />
+              </div>
+            </div>
+            : messages.length === 0 ? <div className="pv-empty-state">
+              <strong>No messages yet</strong>
+              <p>Send the first message to {selected.name} below.</p>
+            </div>
             : messages.map((message) => {
               const outbound = message.direction === 'outbound';
               return <div key={message.id} className={`people-msg ${outbound ? 'self' : ''}`}>
@@ -449,9 +476,18 @@ export default function PeopleBackend({
               : 'Messages are stored in the workspace-scoped backend database.'}
           </p>
         </div>
-      </> : <div className="people-empty" style={{ padding: 24 }}>
-        {peopleLoading ? 'Loading contacts…' : 'Select or add a contact to view its conversation.'}
-      </div>}
+      </> : peopleLoading ? (
+        <div className="pv-detail-loading" role="status">
+          <span className="pv-loading-label">Loading conversation…</span>
+          <span className="pv-skeleton pv-skeleton--hero" aria-hidden="true" />
+          <span className="pv-skeleton pv-skeleton--panel" aria-hidden="true" />
+        </div>
+      ) : (
+        <div className="pv-empty-state">
+          <strong>Select or add a contact</strong>
+          <p>Choose a contact from the list to view messages, or add someone new.</p>
+        </div>
+      )}
     </section>
 
     <aside className="people-inspector" aria-label="Contact details">

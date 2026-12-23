@@ -32,6 +32,7 @@ import { createRequestGate } from '../governorEvals';
 import { AgentMark, Icon, type WorkIconName } from './work-icons';
 import { DemoTag, DemoToast, MenuButton, useTransientNotice, WorkDialog } from './work-ui';
 import './work.css';
+import './work-v1.css';
 
 type Workspace = 'company' | 'personal';
 type AgentTab = 'conversation' | 'tasks' | 'activity' | 'memory';
@@ -585,7 +586,7 @@ export default function AiTeamBackend({
     : [];
 
   return (
-    <div className="ox-screen ox-ai" data-workspace={workspace} data-screen="ai-team">
+    <div className="ox-screen ox-v1 ox-ai" data-workspace={workspace} data-screen="ai-team">
       <aside className="ox-ai-side" aria-label={isCompany ? 'AI organization directory' : 'Personal AI directory'}>
         <div className="ox-side-head">
           <h1>AI organization</h1>
@@ -697,9 +698,21 @@ export default function AiTeamBackend({
             </button>
           </div>
         ) : scopedAgents === null ? (
-          <div className="ox-empty" role="status">
-            <span className="ox-spinner" aria-hidden="true" />
-            <h2>Loading workspace AI team…</h2>
+          <div className="ox-v1-loading" role="status" aria-live="polite">
+            <p className="ox-v1-loading-label">Loading workspace AI team…</p>
+            <div className="ox-v1-skeleton-stack" aria-hidden="true">
+              <span className="ox-v1-skeleton ox-v1-skeleton--hero" />
+              <div className="ox-v1-skeleton-tabs">
+                {[0, 1, 2, 3].map((tab) => (
+                  <span className="ox-v1-skeleton ox-v1-skeleton--tab" key={tab} />
+                ))}
+              </div>
+              <div className="ox-v1-skeleton-panel">
+                <span className="ox-v1-skeleton ox-v1-skeleton--line ox-v1-skeleton--short" />
+                <span className="ox-v1-skeleton ox-v1-skeleton--bubble ox-v1-skeleton--medium" />
+                <span className="ox-v1-skeleton ox-v1-skeleton--line" />
+              </div>
+            </div>
           </div>
         ) : selected ? (
           <>

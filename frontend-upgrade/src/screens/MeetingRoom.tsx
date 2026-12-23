@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import MeetingRoomBackend from './MeetingRoomBackend';
 import './people.css';
+import './people-v1.css';
 
 export type Workspace = 'company' | 'personal';
 
@@ -159,7 +160,7 @@ function MeetingRoomDemo({ workspace }: MeetingRoomProps) {
   }
 
   return (
-    <div className="people-screen people-meeting" data-screen="meeting-room">
+    <div className="people-screen people-v1 people-meeting" data-screen="meeting-room">
       <aside className="people-side" aria-label="Meeting rooms list">
         <div>
           <h2 className="people-side-title">Meeting rooms</h2>
