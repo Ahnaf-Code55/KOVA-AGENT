@@ -26,7 +26,7 @@ const initial: Record<Workspace, Channels> = {
 };
 const sections = ['Overview','Workspaces','Relay chat','Governor','Evals','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
 const sectionIcons = ['⌂','▱','#','⛨','◎','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
-const liveSections = new Set(['Relay chat','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault']);
+const liveSections = new Set(['Overview','Relay chat','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings']);
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
@@ -90,7 +90,7 @@ function App() {
       {section === 'Evals' && <Evals />}
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
-      <div hidden={section !== 'Overview'}><EmployeeOverview workspace={workspace} /></div>
+      <div hidden={section !== 'Overview'}><EmployeeOverview workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'People'}><People workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Meetings'}><MeetingRoom workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Tasks'}><Tasks workspace={workspace} /></div>
