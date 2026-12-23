@@ -82,6 +82,55 @@ fn valid_room_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+fn push_room_message(
+    rooms: &Mutex<HashMap<String, Vec<RelayMessage>>>,
+    room_id: &str,
+    sender: &str,
+    body: &str,
+) -> Result<RelayMessage, String> {
+    if !valid_room_id(room_id) {
+        return Err("invalid room id".to_string());
+    }
+    let text = body.trim();
+    if text.is_empty() {
+        return Err("empty body".to_string());
+    }
+    let seq = RELAY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let msg = RelayMessage {
+        id: format!("rel-{}-{seq}", now_epoch_ms()),
+        room_id: room_id.to_string(),
+        sender: sender.chars().take(64).collect(),
+        body: text.chars().take(8192).collect(),
+        sent_at: now_epoch_ms(),
+    };
+    let mut map = rooms.lock().map_err(|_| "rooms lock poisoned".to_string())?;
+    if !map.contains_key(room_id) && map.len() >= MAX_ROOMS {
+        return Err("room limit".to_string());
+    }
+    let list = map.entry(room_id.to_string()).or_default();
+    list.push(msg.clone());
+    if list.len() > MAX_MESSAGES_PER_ROOM {
+        let drop_n = list.len() - MAX_MESSAGES_PER_ROOM;
+        list.drain(0..drop_n);
+    }
+    Ok(msg)
+}
+
+fn read_room_messages(
+    rooms: &Mutex<HashMap<String, Vec<RelayMessage>>>,
+    room_id: &str,
+    limit: usize,
+) -> Result<Vec<RelayMessage>, String> {
+    if !valid_room_id(room_id) {
+        return Err("invalid room id".to_string());
+    }
+    let take = limit.clamp(1, MAX_MESSAGES_PER_ROOM);
+    let map = rooms.lock().map_err(|_| "rooms lock poisoned".to_string())?;
+    let msgs = map.get(room_id).cloned().unwrap_or_default();
+    let start = msgs.len().saturating_sub(take);
+    Ok(msgs[start..].to_vec())
+}
+
 fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
     let resp = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -224,6 +273,40 @@ pub fn relay_stop(state: State<'_, RelayState>) -> RelayStatus {
 }
 
 #[tauri::command]
+pub fn relay_list_rooms(state: State<'_, RelayState>) -> Vec<String> {
+    let ids = state
+        .rooms
+        .lock()
+        .map(|m| m.keys().cloned().collect::<Vec<String>>())
+        .unwrap_or_default();
+    let mut ids = ids;
+    ids.sort();
+    ids
+}
+
+#[tauri::command]
+pub fn relay_list_messages(
+    state: State<'_, RelayState>,
+    room_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<RelayMessage>, String> {
+    read_room_messages(&state.rooms, &room_id, limit.unwrap_or(MAX_MESSAGES_PER_ROOM))
+}
+
+#[tauri::command]
+pub fn relay_send_message(
+    app: AppHandle,
+    state: State<'_, RelayState>,
+    room_id: String,
+    sender: String,
+    body: String,
+) -> Result<RelayMessage, String> {
+    let msg = push_room_message(&state.rooms, &room_id, &sender, &body)?;
+    let _ = app.emit("relay:message", msg.clone());
+    Ok(msg)
+}
+
+#[tauri::command]
 pub fn relay_start(
     app: AppHandle,
     state: State<'_, RelayState>,
@@ -314,32 +397,20 @@ pub fn relay_start(
                         } else if method == "POST" {
                             let v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
                             let sender = v.get("sender").and_then(|x| x.as_str()).unwrap_or("peer");
-                            let text = v.get("body").and_then(|x| x.as_str()).unwrap_or("").trim();
-                            if text.is_empty() {
-                                send_json(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"empty body"}"#);
-                            } else {
-                                let seq = RELAY_SEQ.fetch_add(1, Ordering::Relaxed);
-                                let msg = RelayMessage {
-                                    id: format!("rel-{}-{seq}", now_epoch_ms()),
-                                    room_id: room_id.to_string(),
-                                    sender: sender.chars().take(64).collect(),
-                                    body: text.chars().take(8192).collect(),
-                                    sent_at: now_epoch_ms(),
-                                };
-                                if let Ok(mut map) = rooms.lock() {
-                                    if !map.contains_key(room_id) && map.len() >= MAX_ROOMS {
-                                        send_json(&mut stream, "429 Too Many Requests", r#"{"ok":false,"error":"room limit"}"#);
-                                        continue;
-                                    }
-                                    let list = map.entry(room_id.to_string()).or_default();
-                                    list.push(msg.clone());
-                                    if list.len() > MAX_MESSAGES_PER_ROOM {
-                                        let drop_n = list.len() - MAX_MESSAGES_PER_ROOM;
-                                        list.drain(0..drop_n);
-                                    }
+                            let text = v.get("body").and_then(|x| x.as_str()).unwrap_or("");
+                            match push_room_message(&rooms, room_id, sender, text) {
+                                Ok(msg) => {
+                                    let _ = app.emit("relay:message", msg.clone());
+                                    send_json(&mut stream, "202 Accepted", &json!({ "ok": true, "message": msg }).to_string());
                                 }
-                                let _ = app.emit("relay:message", msg.clone());
-                                send_json(&mut stream, "202 Accepted", &json!({ "ok": true, "message": msg }).to_string());
+                                Err(err) => {
+                                    let status = if err == "room limit" {
+                                        "429 Too Many Requests"
+                                    } else {
+                                        "400 Bad Request"
+                                    };
+                                    send_json(&mut stream, status, &json!({ "ok": false, "error": err }).to_string());
+                                }
                             }
                         } else {
                             send_json(&mut stream, "405 Method Not Allowed", r#"{"ok":false}"#);
@@ -388,5 +459,63 @@ mod tests {
         assert!(!bearer_matches(Some("Bearer wrong"), "secret-123"));
         assert!(!bearer_matches(Some("Basic secret-123"), "secret-123"));
         assert!(!bearer_matches(None, "secret-123"));
+    }
+
+    #[test]
+    fn room_isolation_and_message_validation() {
+        let rooms = Mutex::new(HashMap::new());
+
+        let m1 = push_room_message(&rooms, "room-a", "alice", "hello").unwrap();
+        assert_eq!(m1.room_id, "room-a");
+        assert_eq!(m1.sender, "alice");
+        assert_eq!(m1.body, "hello");
+        let m2 = push_room_message(&rooms, "room-b", "bob", "hi").unwrap();
+        assert_eq!(m2.room_id, "room-b");
+
+        // room-b messages do not leak into room-a and vice versa
+        let a_msgs = read_room_messages(&rooms, "room-a", 10).unwrap();
+        assert_eq!(a_msgs.len(), 1);
+        assert_eq!(a_msgs[0].id, m1.id);
+        let b_msgs = read_room_messages(&rooms, "room-b", 10).unwrap();
+        assert_eq!(b_msgs.len(), 1);
+        assert_eq!(b_msgs[0].id, m2.id);
+
+        // invalid room ids rejected for both write and read
+        assert!(push_room_message(&rooms, "../evil", "x", "y").is_err());
+        assert!(push_room_message(&rooms, "", "x", "y").is_err());
+        assert!(read_room_messages(&rooms, "../evil", 10).is_err());
+
+        // empty / whitespace-only body rejected
+        assert!(push_room_message(&rooms, "room-a", "x", "").is_err());
+        assert!(push_room_message(&rooms, "room-a", "x", "   ").is_err());
+
+        // sender truncated to 64 chars, body truncated to 8192 chars
+        let long_sender = "x".repeat(100);
+        let m3 = push_room_message(&rooms, "room-a", &long_sender, "t").unwrap();
+        assert_eq!(m3.sender.len(), 64);
+        let long_body = "z".repeat(9000);
+        let m4 = push_room_message(&rooms, "room-a", "s", &long_body).unwrap();
+        assert_eq!(m4.body.len(), 8192);
+    }
+
+    #[test]
+    fn room_message_limit_caps_history() {
+        let rooms = Mutex::new(HashMap::new());
+        for i in 0..205u32 {
+            push_room_message(&rooms, "room-a", "sender", &format!("msg {i}")).unwrap();
+        }
+
+        let msgs = read_room_messages(&rooms, "room-a", 200).unwrap();
+        assert_eq!(msgs.len(), 200);
+        assert_eq!(msgs[0].body, "msg 5");
+        assert_eq!(msgs[199].body, "msg 204");
+
+        // limit clamps: 0 -> 1, oversize -> MAX_MESSAGES_PER_ROOM
+        let one = read_room_messages(&rooms, "room-a", 0).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].body, "msg 204");
+        let big = read_room_messages(&rooms, "room-a", 9999).unwrap();
+        assert_eq!(big.len(), 200);
+        assert_eq!(big[0].body, "msg 5");
     }
 }

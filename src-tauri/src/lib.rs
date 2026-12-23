@@ -168,6 +168,9 @@ pub fn run() {
             relay::relay_status,
             relay::relay_start,
             relay::relay_stop,
+            relay::relay_list_rooms,
+            relay::relay_list_messages,
+            relay::relay_send_message,
         ])
         .setup(|app| {
             harness::spawn_routine_scheduler(app.handle().clone());
