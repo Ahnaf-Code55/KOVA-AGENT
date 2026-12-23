@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "kova-agent"
-version = "0.8.12"
+version = "0.8.13"
 dependencies = [
  "dirs 5.0.1",
  "portable-pty",

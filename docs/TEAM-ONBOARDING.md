@@ -59,7 +59,7 @@ cd frontend-upgrade && npm ci && npm run dev
 
 ## Working Rules
 1. **Branch → PR → Squash-merge:** never push directly over someone else's active files.
-2. **Version bumps:** always **`+0.0.1`** per release (`v0.8.12` → `v0.8.13`).
+2. **Version bumps:** always **`+0.0.1`** per release (`v0.8.13` → `v0.8.14`).
 3. **Never commit secrets:** API keys/SMTP creds stay in the OS keychain / `0o600` vault or local `.env`.
 4. **Check before merging:**
    - Rust edits: `cargo test`, `cargo clippy --all-targets --no-deps -- -D warnings`, `cargo build --bin ox-ctx`
