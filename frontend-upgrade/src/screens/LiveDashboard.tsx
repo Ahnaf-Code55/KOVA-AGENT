@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import './diagnostics.css';
 
@@ -21,7 +21,9 @@ export default function LiveDashboard() {
   const [patterns, setPatterns] = useState('');
   const [conflicts, setConflicts] = useState<Conflict[] | null>(null);
   const [checkError, setCheckError] = useState('');
+  const checkRequest = useRef(0);
   const [revision, setRevision] = useState(0);
+  const [streamRevision, setStreamRevision] = useState(0);
 
   useEffect(() => {
     if (!available) return;
@@ -63,7 +65,7 @@ export default function LiveDashboard() {
       source?.close();
       // The server is shared with other consumers, so only close this subscription.
     };
-  }, [available]);
+  }, [available, streamRevision]);
 
   useEffect(() => {
     if (!available) return;
@@ -81,9 +83,11 @@ export default function LiveDashboard() {
     if (!requested.length) return;
     setCheckError('');
     setConflicts(null);
+    const request = ++checkRequest.current;
     try {
-      setConflicts(await invoke<Conflict[]>('harness_lease_check', { patterns: requested }));
-    } catch (error) { setCheckError(String(error)); }
+      const result = await invoke<Conflict[]>('harness_lease_check', { patterns: requested });
+      if (request === checkRequest.current) setConflicts(result);
+    } catch (error) { if (request === checkRequest.current) setCheckError(String(error)); }
   }
 
   const tasks = new Map<string, HarnessEvent>();
@@ -98,11 +102,11 @@ export default function LiveDashboard() {
   const verify = events.find(event => event.kind === 'verify_finished');
 
   return <main className="kova-diagnostics">
-    <header><div><h1>Live mission dashboard</h1><p>Harness activity and file ownership</p></div>
+    <header><div><h1>Live mission dashboard</h1><p>Global harness activity and file ownership across workspaces</p></div>
       <button type="button" disabled={!available} onClick={() => setRevision(value => value + 1)}>Refresh data</button></header>
     {!available ? <p role="status">Open the Tauri desktop app to connect to the harness.</p> : <>
       <p role="status">Event stream · {connection}</p>
-      {streamError && <p role="alert">{streamError}</p>}
+      {streamError && <p role="alert">{streamError} {connection === 'Disconnected' && <button type="button" onClick={() => setStreamRevision(value => value + 1)}>Retry connection</button>}</p>}
       {dataError && <p role="alert">Could not load harness data. {dataError}</p>}
       <section><h2>Recently observed tasks</h2>
         {activeTasks.length ? <ul>{activeTasks.map(task => <li key={task.id}>{String(task.payload.taskId)} · {task.actor}</li>)}</ul>
@@ -112,7 +116,10 @@ export default function LiveDashboard() {
       <section><h2>File leases</h2>
         {leases.length ? <ul>{leases.map(lease => <li key={lease.taskId}>{lease.taskId} · {lease.agentId} · {lease.patterns.join(', ')}</li>)}</ul> : <p>No active leases.</p>}
         <form onSubmit={checkLeases}><label>Patterns to check, one per line
-          <textarea value={patterns} onChange={event => { setPatterns(event.target.value); setConflicts(null); }} required /></label>
+          <textarea value={patterns} onChange={event => {
+            ++checkRequest.current;
+            setPatterns(event.target.value); setConflicts(null); setCheckError('');
+          }} required /></label>
           <button type="submit" disabled={!patterns.trim()}>Check leases</button></form>
         {checkError && <p role="alert">{checkError}</p>}
         {conflicts && (conflicts.length ? <ul>{conflicts.map((conflict, index) => <li key={index}>{conflict.requestedPattern} · held by {conflict.heldByAgent} ({conflict.heldByTask})</li>)}</ul> : <p role="status">No conflicts found.</p>)}
