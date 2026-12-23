@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import MeetingRoomBackend from './MeetingRoomBackend';
 import './people.css';
 
 export type Workspace = 'company' | 'personal';
 
 export interface MeetingRoomProps {
   workspace: Workspace;
+  workspaceId?: string | null;
 }
 
 interface Participant {
@@ -117,7 +120,7 @@ const INITIAL_ROOMS: Record<Workspace, Room[]> = {
   ],
 };
 
-export default function MeetingRoom({ workspace }: MeetingRoomProps) {
+function MeetingRoomDemo({ workspace }: MeetingRoomProps) {
   const [roomsBySpace, setRoomsBySpace] = useState(INITIAL_ROOMS);
   const [activeIds, setActiveIds] = useState<Record<Workspace, string>>({
     company: 'release-review',
@@ -470,4 +473,10 @@ export default function MeetingRoom({ workspace }: MeetingRoomProps) {
       </aside>
     </div>
   );
+}
+
+export default function MeetingRoom(props: MeetingRoomProps) {
+  return isTauri()
+    ? <MeetingRoomBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} />
+    : <MeetingRoomDemo {...props} />;
 }
