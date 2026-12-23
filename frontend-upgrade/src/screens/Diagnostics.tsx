@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { formatUsdCost } from '../formatUsdCost';
 import './diagnostics.css';
 
 type UsageBucket = { key: string; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number };
@@ -22,7 +23,6 @@ type Data =
 
 const tabs: Tab[] = ['Usage', 'Audit', 'Harness'];
 const number = new Intl.NumberFormat();
-const money = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' });
 const date = (ms: number) => new Date(ms).toLocaleString();
 
 async function loadDiagnostics(tab: Tab, workspaceId: string, category: string): Promise<Data> {
@@ -52,7 +52,7 @@ function Breakdown({ title, rows }: { title: string; rows: UsageBucket[] }) {
   const maxTokens = rows.reduce((max, row) => Math.max(max, row.inputTokens + row.outputTokens + row.cacheReadTokens), 1);
   return <section><h3>{title}</h3>{rows.length ? <table><thead><tr><th>Name</th><th>Turns</th><th>Tokens</th><th>Cost</th></tr></thead>
     <tbody>{rows.map(row => <tr key={row.key}><td>{row.key}</td><td>{number.format(row.turns)}</td>
-      <td>{number.format(row.inputTokens + row.outputTokens + row.cacheReadTokens)} <meter min={0} max={maxTokens} value={row.inputTokens + row.outputTokens + row.cacheReadTokens} aria-label={`${row.key} relative token usage`} /></td><td>{money.format(row.costUsd)}</td></tr>)}</tbody>
+      <td>{number.format(row.inputTokens + row.outputTokens + row.cacheReadTokens)} <meter min={0} max={maxTokens} value={row.inputTokens + row.outputTokens + row.cacheReadTokens} aria-label={`${row.key} relative token usage`} /></td><td>{formatUsdCost(row.costUsd)}</td></tr>)}</tbody>
   </table> : <p>No usage recorded.</p>}</section>;
 }
 
@@ -133,11 +133,11 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
             <div><strong>{number.format(data.summary.turns)}</strong>Turns</div>
             <div><strong>{number.format(data.summary.totalTokens)}</strong>Tokens</div>
             <div><strong>{data.summary.cacheHitPct.toFixed(1)}%</strong>Cache hit</div>
-            <div><strong>{money.format(data.summary.totalCostUsd)}</strong>Cost</div>
+            <div><strong>{formatUsdCost(data.summary.totalCostUsd)}</strong>Cost</div>
           </div>
           <Breakdown title="By agent" rows={data.summary.byAgent} /><Breakdown title="By model" rows={data.summary.byModel} />
           <section><h3>Recent usage</h3>{data.records.length ? <ul>{data.records.map(record =>
-            <li key={record.id}>{record.agentId} · {record.model} · {number.format(record.inputTokens + record.outputTokens + record.cacheReadTokens)} tokens · {money.format(record.costUsd)} · {date(record.createdAt)}</li>
+            <li key={record.id}>{record.agentId} · {record.model} · {number.format(record.inputTokens + record.outputTokens + record.cacheReadTokens)} tokens · {formatUsdCost(record.costUsd)} · {date(record.createdAt)}</li>
           )}</ul> : <p>No usage records.</p>}</section>
           <section><h3>Import JSONL</h3><form onSubmit={ingest}>
             <label>Agent ID <input required value={agentId} onChange={e => setAgentId(e.target.value)} /></label>
