@@ -50,10 +50,10 @@ async function loadDiagnostics(tab: Tab, workspaceId: string, category: string):
 
 function Breakdown({ title, rows }: { title: string; rows: UsageBucket[] }) {
   const maxTokens = rows.reduce((max, row) => Math.max(max, row.inputTokens + row.outputTokens + row.cacheReadTokens), 1);
-  return <section><h3>{title}</h3>{rows.length ? <table><thead><tr><th>Name</th><th>Turns</th><th>Tokens</th><th>Cost</th></tr></thead>
+  return <section><h3>{title}</h3>{rows.length ? <div className="settings-table" tabIndex={0} role="region" aria-label={title}><table><thead><tr><th>Name</th><th>Turns</th><th>Tokens</th><th>Cost</th></tr></thead>
     <tbody>{rows.map(row => <tr key={row.key}><td>{row.key}</td><td>{number.format(row.turns)}</td>
       <td>{number.format(row.inputTokens + row.outputTokens + row.cacheReadTokens)} <meter min={0} max={maxTokens} value={row.inputTokens + row.outputTokens + row.cacheReadTokens} aria-label={`${row.key} relative token usage`} /></td><td>{formatUsdCost(row.costUsd)}</td></tr>)}</tbody>
-  </table> : <p>No usage recorded.</p>}</section>;
+  </table></div> : <p className="settings-state">No usage recorded.</p>}</section>;
 }
 
 export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
@@ -120,15 +120,15 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
     return () => { current = false; };
   }, [available, tab, workspaceId, revision, filter]);
 
-  return <main className="kova-diagnostics">
-    <header><div><h1>Backend diagnostics</h1><p>Operational data</p></div>
+  return <main className="kova-diagnostics kova-settings">
+    <header className="settings-heading"><div><h1>Diagnostics</h1><p>Inspect usage, audit records, and harness activity</p></div>
       <button type="button" disabled={!available} onClick={() => setRevision(value => value + 1)}>Refresh</button></header>
     {!available ? <p role="status">Backend unavailable. Open the Tauri desktop app to view diagnostics.</p> : <>
       <nav aria-label="Diagnostics views">{tabs.map(item => <button type="button" key={item}
         aria-pressed={tab === item} onClick={() => { setTab(item); setActionStatus(''); }}>{item}</button>)}</nav>
-      {error ? <p role="alert">Could not load diagnostics. {error}</p> : !data || data.tab !== tab ? <p role="status">Loading diagnostics…</p> : <>
+      {error ? <p role="alert">Could not load diagnostics. {error}</p> : !data || data.tab !== tab ? <p className="settings-state" role="status">Loading diagnostics…</p> : <>
         {data.tab === 'Usage' && <>
-          <p>Workspace: {workspaceId}</p>
+          <p>Workspace <strong>{workspaceId}</strong></p>
           <div className="kova-metrics">
             <div><strong>{number.format(data.summary.turns)}</strong>Turns</div>
             <div><strong>{number.format(data.summary.totalTokens)}</strong>Tokens</div>
@@ -139,15 +139,15 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
           <section><h3>Recent usage</h3>{data.records.length ? <ul>{data.records.map(record =>
             <li key={record.id}>{record.agentId} · {record.model} · {number.format(record.inputTokens + record.outputTokens + record.cacheReadTokens)} tokens · {formatUsdCost(record.costUsd)} · {date(record.createdAt)}</li>
           )}</ul> : <p>No usage records.</p>}</section>
-          <section><h3>Import JSONL</h3><form onSubmit={ingest}>
+          <section><h3>Import JSONL</h3><form className="settings-form" onSubmit={ingest}>
             <label>Agent ID <input required value={agentId} onChange={e => setAgentId(e.target.value)} /></label>
             <label>Local JSONL path <input required value={path} onChange={e => setPath(e.target.value)} /></label>
-            <button disabled={busy || !agentId.trim() || !path.trim()}>Import</button>
+            <button className="settings-primary" disabled={busy || !agentId.trim() || !path.trim()}>Import</button>
           </form></section>
         </>}
         {data.tab === 'Audit' && <>
           <p>Global audit log · {number.format(data.stats.totalEvents)} events</p>
-          <form onSubmit={e => { e.preventDefault(); setFilter(category.trim()); }}><label>Category <input value={category} onChange={e => setCategory(e.target.value)} placeholder="All categories" /></label><button>Filter</button></form>
+          <form className="settings-form" onSubmit={e => { e.preventDefault(); setFilter(category.trim()); }}><label>Category <input value={category} onChange={e => setCategory(e.target.value)} placeholder="All categories" /></label><button>Filter</button></form>
           <button disabled={busy} onClick={exportAudit}>Export global log</button>
           <p>The backend limits exports to the most recent 5 MB.</p>
           <section><h3>Recent entries</h3>{data.entries.length ? <ul>{data.entries.map(entry => <li key={entry.id}>
