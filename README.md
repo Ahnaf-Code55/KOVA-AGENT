@@ -61,7 +61,8 @@ cd frontend-upgrade && npm ci && npm run dev
 | Area | Path | Owner |
 | --- | --- | --- |
 | Rust backend & harness | `src-tauri/`, `docs/BACKEND-API.md` | Backend (`Ahnaf-Code55`) |
-| Frontend UI | `frontend-upgrade/` | Frontend (`TRahman2414`) |
+| Frontend UI & Security | `frontend-upgrade/`, `SECURITY.md` | Frontend & Security (`TRahman2414`) |
+| Skills, Evals & Automations | `skills/`, `evals/`, `automations/` | Lab & Automations (`hsaif2208-a11y`) |
 
 <div align="center">
   <img src="docs/kova-logo.png" alt="KOVA AGENT" width="44" />
