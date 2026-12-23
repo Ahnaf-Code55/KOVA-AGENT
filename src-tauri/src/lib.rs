@@ -126,6 +126,8 @@ pub fn run() {
             context::ox_trim_output,
             context::ox_read_slice,
             context::ox_symbol_search,
+            context::ox_cache_stats,
+            context::ox_cache_clear,
             workspaces::workspace_list,
             workspaces::workspace_switch,
             workspaces::workspace_create,

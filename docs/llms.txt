@@ -1,7 +1,7 @@
 # KOVA AGENT
 
 > KOVA AGENT is a shared AI virtual office and native Rust agent harness built by OQVIAN.
-> Current version: 0.8.11
+> Current version: 0.8.10
 
 ## Architecture
 

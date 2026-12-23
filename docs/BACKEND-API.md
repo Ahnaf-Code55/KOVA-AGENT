@@ -17,7 +17,9 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
   Line-numbered file slice reader (blocks `..`, absolute escapes, and symlink escapes outside `repoCwd`; caps at 400 lines / 64 KB).
 - `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]` *(persistent disk index cache)*  
 - `ox_lease_check({ patterns })` → `{ ok, conflicts }` *(MCP `ox-ctx` tool)*
-- `ox_budget_status()` → `{ maxTurns, maxMinutes, maxCostUsd }` *(MCP `ox-ctx` tool; CLI also supports `ox-ctx --doctor`)*  
+- `ox_budget_status()` → `{ maxTurns, maxMinutes, maxCostUsd }` *(MCP `ox-ctx` tool; CLI also supports `ox-ctx --doctor` & `ox-ctx --clear-cache`)*  
+- `ox_cache_stats()` → `{ cacheDir, files, bytes }`  
+- `ox_cache_clear()` → `{ cacheDir, files, bytes }`  
   Bounded symbol search (max 30 results).
 
 ## 2. Agent Harness Engine (`src-tauri/src/harness.rs`)

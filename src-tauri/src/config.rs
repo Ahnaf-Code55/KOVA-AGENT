@@ -104,3 +104,27 @@ pub fn config_write(lock: State<'_, ConfigLock>, patch: Value) -> Result<Value, 
 
     Ok(current)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn deep_merge_preserves_siblings_and_overrides_leaves() {
+        let mut base = json!({
+            "theme": "dark",
+            "harness": { "maxTurns": 40, "autoVerify": true }
+        });
+        let patch = json!({
+            "harness": { "maxTurns": 20, "worktrees": true },
+            "newKey": "ok"
+        });
+        deep_merge(&mut base, &patch);
+        assert_eq!(base["theme"], "dark");
+        assert_eq!(base["harness"]["maxTurns"], 20);
+        assert_eq!(base["harness"]["autoVerify"], true);
+        assert_eq!(base["harness"]["worktrees"], true);
+        assert_eq!(base["newKey"], "ok");
+    }
+}

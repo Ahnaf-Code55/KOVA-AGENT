@@ -565,6 +565,76 @@ pub fn ox_symbol_search(
         .collect())
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStats {
+    pub cache_dir: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+fn cache_dir_path() -> Option<PathBuf> {
+    dirs::cache_dir().map(|c| c.join("kova-agent").join("ox-ctx"))
+}
+
+/// Returns current disk usage of `<cache_dir>/kova-agent/ox-ctx/`.
+#[tauri::command]
+pub fn ox_cache_stats() -> CacheStats {
+    let Some(dir) = cache_dir_path() else {
+        return CacheStats {
+            cache_dir: String::new(),
+            files: 0,
+            bytes: 0,
+        };
+    };
+    let (files, bytes) = fs::read_dir(&dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .fold((0usize, 0u64), |(c, b), e| {
+            let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
+            (c + 1, b + sz)
+        });
+    CacheStats {
+        cache_dir: dir.to_string_lossy().to_string(),
+        files,
+        bytes,
+    }
+}
+
+/// Removes all cached repo-map and symbol-index JSON files under `<cache_dir>/kova-agent/ox-ctx/`.
+#[tauri::command]
+pub fn ox_cache_clear() -> Result<CacheStats, String> {
+    let Some(dir) = cache_dir_path() else {
+        return Ok(CacheStats {
+            cache_dir: String::new(),
+            files: 0,
+            bytes: 0,
+        });
+    };
+    let mut removed_files = 0usize;
+    let mut removed_bytes = 0u64;
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("read cache dir failed: {e}"))? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if fs::remove_file(&path).is_ok() {
+                    removed_files += 1;
+                    removed_bytes += sz;
+                }
+            }
+        }
+    }
+    Ok(CacheStats {
+        cache_dir: dir.to_string_lossy().to_string(),
+        files: removed_files,
+        bytes: removed_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

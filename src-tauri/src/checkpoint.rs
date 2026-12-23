@@ -112,7 +112,7 @@ pub fn checkpoint_list(repo_cwd: Option<String>) -> Result<Vec<CheckpointInfo>, 
     let out = Command::new("git")
         .args([
             "for-each-ref",
-            "--format=%(refname:short)|%(objectname)|%(creatordate:unix)|%(contents:subject)",
+            "--format=%(refname)|%(objectname)|%(creatordate:unix)|%(contents:subject)",
             REF_PREFIX,
         ])
         .current_dir(&dir)
@@ -171,5 +171,39 @@ mod tests {
         assert!(!valid_cp_id("../bad"));
         assert!(!valid_cp_id("a/b"));
         assert!(!valid_cp_id(""));
+    }
+
+    #[test]
+    fn checkpoint_save_list_and_restore_round_trip() {
+        let dir = std::env::temp_dir().join(format!("kova-cp-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .expect("git spawn");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@kova.local"]);
+        run(&["config", "user.name", "KOVA Test"]);
+        let file = dir.join("note.txt");
+        fs::write(&file, "original\n").expect("write original");
+        run(&["add", "note.txt"]);
+        run(&["commit", "-q", "-m", "initial"]);
+
+        fs::write(&file, "snapshot-state\n").expect("write snapshot");
+        let cp = checkpoint_save(Some("before-risky".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save checkpoint");
+        let list = checkpoint_list(Some(dir.to_string_lossy().to_string())).expect("list");
+        assert!(list.iter().any(|c| c.id == cp.id));
+
+        fs::write(&file, "corrupted\n").expect("overwrite");
+        checkpoint_restore(cp.id.clone(), Some(dir.to_string_lossy().to_string())).expect("restore");
+        assert_eq!(fs::read_to_string(&file).expect("read restored"), "snapshot-state\n");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

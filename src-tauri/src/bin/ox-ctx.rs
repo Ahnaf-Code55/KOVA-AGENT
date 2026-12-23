@@ -5,7 +5,9 @@
 //! (Claude Code, Codex, Gemini CLI, Cursor, OpenCode) over newline-delimited
 //! JSON-RPC 2.0 on stdin/stdout. Zero extra dependencies.
 
-use kova_agent_lib::context::{ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output};
+use kova_agent_lib::context::{
+    ox_cache_clear, ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output,
+};
 use kova_agent_lib::harness::check_lease_conflicts;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -307,6 +309,19 @@ fn main() {
 
     if args.len() >= 2 && args[1] == "--doctor" {
         run_doctor();
+        return;
+    }
+    if args.len() >= 2 && args[1] == "--clear-cache" {
+        match ox_cache_clear() {
+            Ok(stats) => println!(
+                "Cleared {} cache file(s) ({} bytes) from {}",
+                stats.files, stats.bytes, stats.cache_dir
+            ),
+            Err(e) => {
+                eprintln!("ox-ctx clear-cache error: {e}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if args.len() >= 2 && args[1] == "--print-config" {
