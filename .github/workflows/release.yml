@@ -51,11 +51,11 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      - name: Install JS dependencies
-        run: npm install --ignore-scripts
+      - name: Install frontend dependencies
+        run: npm --prefix frontend-upgrade ci
 
-      - name: Build renderer bundle
-        run: npx vite build --config electron.vite.config.ts || npm run typecheck:web
+      - name: Build frontend bundle
+        run: npm --prefix frontend-upgrade run build
 
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked

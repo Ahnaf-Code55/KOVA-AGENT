@@ -14,7 +14,7 @@ Read this once when you join and you'll have the full picture in 2 minutes.
 | **Standalone MCP Server** | `src-tauri/src/bin/ox-ctx.rs` | Pure Rust JSON-RPC 2.0 over stdio (`ox_repo_map`, `ox_trim_output`, `ox_read_slice`, `ox_symbol_search`, `ox_lease_check`, `ox_budget_status`, `ox_reflect`, `ox_reflections`) |
 | **Frontend UI** | `frontend-upgrade/` | React + TypeScript + Vite (configured as `src-tauri/tauri.conf.json` `frontendDist`) |
 | **API Contract** | `docs/BACKEND-API.md` | Full typed Tauri IPC & SSE contract |
-| **Legacy Electron (retiring)** | `src/main/`, `src/renderer/` | Being retired once all upgraded UI screens are verified |
+| **Legacy Electron (retired)** | *(removed)* | Retired in favor of pure Rust (`src-tauri/`) + `frontend-upgrade/` |
 
 ---
 
