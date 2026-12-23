@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { createRequestGate } from '../governorEvals';
 
 type Secret = { name: string; present: boolean; updatedAt: number };
 type Backend = { backend: string; osKeychainAvailable: boolean; osKeychainBackend: string | null };
@@ -14,19 +15,36 @@ export default function Vault() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const available = isTauri();
+  const refreshGate = useRef(createRequestGate());
 
   async function refresh() {
-    const [nextBackend, nextSecrets, nextCache] = await Promise.all([
-      invoke<Backend>('secrets_backend_info'), invoke<Secret[]>('secrets_list'), invoke<Cache>('ox_cache_stats'),
-    ]);
-    setBackend(nextBackend); setSecrets(nextSecrets); setCache(nextCache);
+    const gate = refreshGate.current;
+    const token = gate.next();
+    try {
+      const [nextBackend, nextSecrets, nextCache] = await Promise.all([
+        invoke<Backend>('secrets_backend_info'), invoke<Secret[]>('secrets_list'), invoke<Cache>('ox_cache_stats'),
+      ]);
+      if (!gate.isCurrent(token)) return;
+      setBackend(nextBackend); setSecrets(nextSecrets); setCache(nextCache);
+    } catch (reason) {
+      if (gate.isCurrent(token)) throw reason;
+    }
   }
 
   useEffect(() => {
-    if (available) refresh().catch(() => setError('Could not load vault and cache settings.'));
+    if (!available) return;
+    let active = true;
+    refresh().catch(() => {
+      if (active) setError('Could not load vault and cache settings.');
+    });
+    return () => {
+      active = false;
+      refreshGate.current.invalidate();
+    };
   }, [available]);
 
   async function run(action: () => Promise<unknown>) {
+    if (!available || busy) return;
     setBusy(true); setError('');
     let completed = false;
     try { await action(); completed = true; await refresh(); }
