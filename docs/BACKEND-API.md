@@ -98,14 +98,16 @@ Workspace-isolated usage database at `~/.local/share/kova-agent/usage.db`.
 - `usage_ingest_jsonl({ workspaceId, agentId, path, modelHint? })` → `{ path, scannedLines, inserted, skippedDuplicates, totalTokensAdded }` (parses Claude/OpenAI JSONL logs with `INSERT OR IGNORE` deduplication, emits `usage_ingested` SSE event)
 
 ## 11. Native Rust Relay Service (`src-tauri/src/relay.rs`)
-Lightweight local Shared Office room relay (`127.0.0.1:48120`, emits `relay:message` event).
+Workspace-isolated local Shared Office room relay (`127.0.0.1:48120`, emits `relay:message` and scoped `relay:message:<workspaceId>` events).
 - `relay_status()` → `{ running, host, port, url, authEnabled, rooms, totalMessages }`
 - `relay_start({ port?, bindHost? })` → `RelayStatus` (defaults to `127.0.0.1`; non-loopback binds fail closed unless vault secret `relay_token` is set, requiring `Authorization: Bearer <token>`)
 - `relay_stop()` → `RelayStatus`
-- `relay_list_rooms()` → `string[]` (sorted room IDs)
-- `relay_list_messages({ roomId, limit? })` → `RelayMessage[]` (validates `roomId`; returns up to `limit.clamp(1, 200)` most recent messages in chronological order)
-- `relay_send_message({ roomId, sender, body })` → `RelayMessage` (validates `roomId`, trims and rejects empty body, truncates `sender` to 64 chars and `body` to 8192 chars, caps at `MAX_ROOMS` 64 and `MAX_MESSAGES_PER_ROOM` 200; emits `relay:message`)
-- HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages`, `POST /rooms/<id>/messages`
+- `relay_list_rooms({ workspaceId })` → `string[]` (sorted room IDs created in that workspace)
+- `relay_list_messages({ workspaceId, roomId, limit? })` → `RelayMessage[]` (validates `workspaceId` and `roomId`; returns up to `limit.clamp(1, 200)` most recent messages in chronological order)
+- `relay_send_message({ workspaceId, roomId, sender, body })` → `RelayMessage` (validates `workspaceId` and `roomId`, trims and rejects empty body, truncates `sender` to 64 chars and `body` to 8192 chars, caps at `MAX_ROOMS` 64 total rooms and `MAX_MESSAGES_PER_ROOM` 200 per room; emits scoped event `relay:message:<workspaceId>` plus `relay:message` carrying `workspaceId` in the payload)
+- `RelayMessage` shape: `{ id, workspaceId, roomId, sender, body, sentAt }`; `workspaceId` has `#[serde(default)]`, so older JSON without it stays readable.
+- HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages?workspace=<id>`, `POST /rooms/<id>/messages?workspace=<id>` (`?workspace=` defaults to `default` when omitted; invalid workspace ids are rejected with `400`).
+- Strict backend `(workspace_id, room_id)` key scoping: rooms and messages are stored under `(workspace_id, room_id)` keys, so the same `roomId` in `company` vs `personal` never leaks messages, and listing rooms is scoped to one workspace. Migration note: callers must now pass `workspaceId` to all three relay IPC commands; HTTP callers should send `?workspace=<id>` (defaults to `default`).
 - `relay_token` stays strictly in the Rust vault: it is never returned to the renderer and never sent to the frontend; there is no wildcard CORS on the relay (loopback bind by default, non-loopback fails closed without the vault token).
 
 ## 12. Checkpoints & Instant Rollback (`src-tauri/src/checkpoint.rs`)

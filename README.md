@@ -62,7 +62,10 @@ cd frontend-upgrade && npm ci && npm run dev
 | --- | --- | --- |
 | Rust backend & harness | `src-tauri/`, `docs/BACKEND-API.md` | Backend (`Ahnaf-Code55`) |
 | Frontend UI & Security | `frontend-upgrade/`, `SECURITY.md` | Frontend & Security (`TRahman2414`) |
+| Frontend UI | `frontend-upgrade/` | Frontend (`rahat010122`) |
 | Skills, Evals & Automations | `skills/`, `evals/`, `automations/` | Lab & Automations (`hsaif2208-a11y`) |
+
+> **New here?** Read **[`docs/TEAM-ONBOARDING.md`](docs/TEAM-ONBOARDING.md)** for the full stack, day-1 setup, ports, and workflow in 2 minutes.
 
 <div align="center">
   <img src="docs/kova-logo-v2.png" alt="KOVA AGENT" width="44" />
