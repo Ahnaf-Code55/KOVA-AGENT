@@ -1,17 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createRequestGate,
   formatBytes,
   formatDelta,
   isAgentBreaker,
   isBudgetCheckResult,
   isCliStatus,
   isContextBenchmark,
+  isEvalCaseResult,
   isEvalComparison,
   isEvalRun,
   isReflectionEntry,
   parseBudgetConfig,
 } from '../src/governorEvals.ts';
+
+const validCase = { name: 'repo_map', ok: true, durationMs: 12, detail: '12 files, 2048 bytes' };
 
 test('governor guards validate breaker, reflection, cli, and budget shapes', () => {
   assert.equal(isAgentBreaker({
@@ -57,7 +61,7 @@ test('governor guards validate breaker, reflection, cli, and budget shapes', () 
 });
 
 test('eval guards and formatters handle valid payloads and deltas', () => {
-  assert.equal(isEvalRun({
+  const run = {
     id: 'e1',
     label: 'base',
     repoCwd: '/repo',
@@ -68,8 +72,9 @@ test('eval guards and formatters handle valid payloads and deltas', () => {
     durationMs: 120,
     repoMapBytes: 2048,
     trimSavedPct: 42.5,
-    cases: [],
-  }), true);
+    cases: [validCase],
+  };
+  assert.equal(isEvalRun(run), true);
   assert.equal(isEvalRun({ id: 'e1' }), false);
 
   assert.equal(isEvalComparison({
@@ -96,4 +101,59 @@ test('eval guards and formatters handle valid payloads and deltas', () => {
   assert.equal(formatBytes(512), '512 B');
   assert.equal(formatBytes(2048), '2.0 KB');
   assert.equal(formatBytes(2 * 1024 * 1024), '2.00 MB');
+});
+
+test('eval cases use the backend ok field and bad case payloads reject the run', () => {
+  // Rust evals.rs serializes EvalCaseResult as { name, ok, durationMs, detail }.
+  assert.equal(isEvalCaseResult(validCase), true);
+  assert.equal(isEvalCaseResult({ name: 'trim_output', passed: true, detail: 'old shape' }), false);
+  assert.equal(isEvalCaseResult({ name: 'trim_output', ok: true }), false);
+
+  const run = {
+    id: 'e1',
+    label: 'base',
+    repoCwd: '/repo',
+    ranAt: 1000,
+    passed: 1,
+    total: 1,
+    passRatePct: 100,
+    durationMs: 120,
+    repoMapBytes: 2048,
+    trimSavedPct: 42.5,
+    cases: [validCase],
+  };
+  assert.equal(isEvalRun({ ...run, cases: [{ name: 'x', passed: true, detail: 'old' }] }), false);
+  assert.equal(isEvalRun({ ...run, cases: [{ ...validCase, ok: 'yes' }] }), false);
+  assert.equal(isEvalRun({ ...run, cases: undefined }), false);
+});
+
+test('request gate lets only the latest async response update state', () => {
+  const gate = createRequestGate();
+  const first = gate.next();
+  const second = gate.next();
+  assert.equal(gate.isCurrent(first), false);
+  assert.equal(gate.isCurrent(second), true);
+
+  // Simulate two overlapping searches: the older delayed response arrives last.
+  const applied = [];
+  applied.push(gate.isCurrent(first) ? 'slow' : null);
+  applied.push(gate.isCurrent(second) ? 'fast' : null);
+  assert.deepEqual(applied, [null, 'fast']);
+
+  gate.invalidate();
+  assert.equal(gate.isCurrent(second), false);
+  const third = gate.next();
+  assert.equal(gate.isCurrent(second), false);
+  assert.equal(gate.isCurrent(third), true);
+});
+
+test('invalidate cancels in-flight requests so selection changes cannot apply stale results', () => {
+  const gate = createRequestGate();
+  const pending = gate.next();
+  assert.equal(gate.isCurrent(pending), true);
+  // User changes Base/Candidate while evals_compare is still pending.
+  gate.invalidate();
+  assert.equal(gate.isCurrent(pending), false);
+  // The delayed response then resolves; the component ignores it.
+  assert.equal(gate.isCurrent(pending) ? 'applied' : 'ignored', 'ignored');
 });

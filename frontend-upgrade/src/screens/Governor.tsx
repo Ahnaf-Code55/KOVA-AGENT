@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
+  createRequestGate,
   formatEpochMs,
   isAgentBreaker,
   isBudgetCheckResult,
@@ -27,6 +28,7 @@ export default function Governor() {
   const [resettingAgent, setResettingAgent] = useState<string | null>(null);
 
   const [clis, setClis] = useState<CliStatus[]>([]);
+  const [cliLoading, setCliLoading] = useState(false);
   const [cliError, setCliError] = useState('');
 
   const [budget, setBudget] = useState<BudgetConfig>({ maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 });
@@ -41,6 +43,7 @@ export default function Governor() {
   const [checkingBudget, setCheckingBudget] = useState(false);
 
   const [reflections, setReflections] = useState<ReflectionEntry[]>([]);
+  const [reflectionsLoading, setReflectionsLoading] = useState(false);
   const [reflectionsError, setReflectionsError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchDomain, setSearchDomain] = useState('');
@@ -52,56 +55,112 @@ export default function Governor() {
   const [lesson, setLesson] = useState('');
   const [addingReflection, setAddingReflection] = useState(false);
   const [reflectionNotice, setReflectionNotice] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
-  const loadAll = useCallback(async () => {
+  const breakersGate = useRef(createRequestGate());
+  const clisGate = useRef(createRequestGate());
+  const budgetGate = useRef(createRequestGate());
+  const reflectionsGate = useRef(createRequestGate());
+
+  const loadBreakers = useCallback(async () => {
     if (!available) return;
+    const token = breakersGate.current.next();
     setBreakersLoading(true);
     setBreakersError('');
+    try {
+      const res = await invoke<unknown>('harness_breaker_status');
+      if (!breakersGate.current.isCurrent(token)) return;
+      setBreakers(Array.isArray(res) ? res.filter(isAgentBreaker) : []);
+    } catch (reason) {
+      if (!breakersGate.current.isCurrent(token)) return;
+      setBreakersError(String(reason));
+    } finally {
+      if (breakersGate.current.isCurrent(token)) setBreakersLoading(false);
+    }
+  }, [available]);
+
+  const loadClis = useCallback(async () => {
+    if (!available) return;
+    const token = clisGate.current.next();
+    setCliLoading(true);
     setCliError('');
+    try {
+      const res = await invoke<unknown>('harness_cli_status');
+      if (!clisGate.current.isCurrent(token)) return;
+      setClis(Array.isArray(res) ? res.filter(isCliStatus) : []);
+    } catch (reason) {
+      if (!clisGate.current.isCurrent(token)) return;
+      setCliError(String(reason));
+    } finally {
+      if (clisGate.current.isCurrent(token)) setCliLoading(false);
+    }
+  }, [available]);
+
+  const loadBudget = useCallback(async () => {
+    if (!available) return;
+    const token = budgetGate.current.next();
     setBudgetError('');
+    try {
+      const res = await invoke<unknown>('harness_budget_read');
+      if (!budgetGate.current.isCurrent(token)) return;
+      setBudget(parseBudgetConfig(res));
+    } catch (reason) {
+      if (!budgetGate.current.isCurrent(token)) return;
+      setBudgetError(String(reason));
+    }
+  }, [available]);
+
+  const loadReflections = useCallback(async (query: string, domainFilter: string) => {
+    if (!available) return;
+    const token = reflectionsGate.current.next();
+    setReflectionsLoading(true);
     setReflectionsError('');
-
-    const [breakerRes, cliRes, budgetRes, reflRes] = await Promise.allSettled([
-      invoke<unknown>('harness_breaker_status'),
-      invoke<unknown>('harness_cli_status'),
-      invoke<unknown>('harness_budget_read'),
-      invoke<unknown>('harness_reflection_search', {
-        query: searchQuery.trim() || null,
-        domain: searchDomain.trim() || null,
+    try {
+      const res = await invoke<unknown>('harness_reflection_search', {
+        query: query.trim() || null,
+        domain: domainFilter.trim() || null,
         limit: 25,
-      }),
-    ]);
-
-    if (breakerRes.status === 'fulfilled') {
-      setBreakers(Array.isArray(breakerRes.value) ? breakerRes.value.filter(isAgentBreaker) : []);
-    } else {
-      setBreakersError(String(breakerRes.reason));
+      });
+      if (!reflectionsGate.current.isCurrent(token)) return;
+      setReflections(Array.isArray(res) ? res.filter(isReflectionEntry) : []);
+    } catch (reason) {
+      if (!reflectionsGate.current.isCurrent(token)) return;
+      setReflectionsError(String(reason));
+    } finally {
+      if (reflectionsGate.current.isCurrent(token)) setReflectionsLoading(false);
     }
-
-    if (cliRes.status === 'fulfilled') {
-      setClis(Array.isArray(cliRes.value) ? cliRes.value.filter(isCliStatus) : []);
-    } else {
-      setCliError(String(cliRes.reason));
-    }
-
-    if (budgetRes.status === 'fulfilled') {
-      setBudget(parseBudgetConfig(budgetRes.value));
-    } else {
-      setBudgetError(String(budgetRes.reason));
-    }
-
-    if (reflRes.status === 'fulfilled') {
-      setReflections(Array.isArray(reflRes.value) ? reflRes.value.filter(isReflectionEntry) : []);
-    } else {
-      setReflectionsError(String(reflRes.reason));
-    }
-
-    setBreakersLoading(false);
-  }, [available, searchQuery, searchDomain]);
+  }, [available]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    if (!available) return;
+    // Mount loads once. Filter inputs deliberately do not re-run these loaders.
+    void loadBreakers();
+    void loadClis();
+    void loadBudget();
+    void loadReflections('', '');
+    return () => {
+      breakersGate.current.invalidate();
+      clisGate.current.invalidate();
+      budgetGate.current.invalidate();
+      reflectionsGate.current.invalidate();
+    };
+  }, [available, loadBreakers, loadClis, loadBudget, loadReflections]);
+
+  async function refreshAll() {
+    if (!available || refreshing) return;
+    setRefreshing(true);
+    setBudgetMessage('');
+    try {
+      await Promise.all([
+        loadBreakers(),
+        loadClis(),
+        loadBudget(),
+        loadReflections(searchQuery, searchDomain),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function resetBreaker(id: string) {
     if (!available || resettingAgent) return;
@@ -109,7 +168,7 @@ export default function Governor() {
     setBreakersError('');
     try {
       await invoke('harness_breaker_reset', { agentId: id });
-      await loadAll();
+      await loadBreakers();
     } catch (reason) {
       setBreakersError(`Could not reset ${id}: ${String(reason)}`);
     } finally {
@@ -138,7 +197,11 @@ export default function Governor() {
       if (!Number.isFinite(payload.maxCostUsd) || payload.maxCostUsd <= 0) {
         throw new Error('Max cost USD must be a positive number.');
       }
+      // Ignore any read that started before this save.
+      budgetGate.current.invalidate();
       await invoke('harness_budget_write', { payload });
+      setBudget(payload);
+      setBudgetCheck(null);
       setBudgetMessage('Budget limits saved.');
     } catch (reason) {
       setBudgetError(String(reason));
@@ -170,17 +233,7 @@ export default function Governor() {
   async function searchReflections(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!available) return;
-    setReflectionsError('');
-    try {
-      const res = await invoke<unknown>('harness_reflection_search', {
-        query: searchQuery.trim() || null,
-        domain: searchDomain.trim() || null,
-        limit: 25,
-      });
-      setReflections(Array.isArray(res) ? res.filter(isReflectionEntry) : []);
-    } catch (reason) {
-      setReflectionsError(String(reason));
-    }
+    await loadReflections(searchQuery, searchDomain);
   }
 
   async function addReflection(event: FormEvent<HTMLFormElement>) {
@@ -204,7 +257,7 @@ export default function Governor() {
       setTaskId('');
       setLesson('');
       setReflectionNotice('Reflection saved to Harness² memory.');
-      await loadAll();
+      await loadReflections(searchQuery, searchDomain);
     } catch (reason) {
       setReflectionsError(String(reason));
     } finally {
@@ -222,8 +275,8 @@ export default function Governor() {
         <h1>Governor &amp; CLI readiness</h1>
         <p>Circuit breakers, budget preflight limits, Harness² reflections, and local CLI availability.</p>
       </div>
-      <button type="button" disabled={!available || breakersLoading} onClick={() => void loadAll()}>
-        {breakersLoading ? 'Refreshing…' : 'Refresh'}
+      <button type="button" disabled={!available || refreshing} onClick={() => void refreshAll()}>
+        {refreshing ? 'Refreshing…' : 'Refresh'}
       </button>
     </header>
 
@@ -258,7 +311,8 @@ export default function Governor() {
           <span className="kova-ops-meta">{clis.filter(c => c.available).length}/{clis.length} available</span>
         </div>
         {cliError && <p role="alert">{cliError}</p>}
-        {clis.length === 0 && !cliError ? <p role="status">Checking local CLIs…</p>
+        {cliLoading && !clis.length ? <p role="status">Checking local CLIs…</p>
+          : clis.length === 0 ? <p className="kova-ops-meta">No local CLI status reported.</p>
           : <div className="kova-ops-grid">{clis.map(c => <article className="kova-ops-card" key={c.name}>
             <div className="kova-ops-card-head">
               <strong>{c.name}</strong>
@@ -280,17 +334,17 @@ export default function Governor() {
             <div className="kova-ops-field">
               <label htmlFor="budget-turns">Max turns</label>
               <input id="budget-turns" type="number" min={1} value={budget.maxTurns}
-                onChange={e => setBudget(b => ({ ...b, maxTurns: Number(e.target.value) }))} />
+                onChange={e => { setBudget(b => ({ ...b, maxTurns: Number(e.target.value) })); setBudgetMessage(''); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="budget-minutes">Max minutes</label>
               <input id="budget-minutes" type="number" min={1} step="0.5" value={budget.maxMinutes}
-                onChange={e => setBudget(b => ({ ...b, maxMinutes: Number(e.target.value) }))} />
+                onChange={e => { setBudget(b => ({ ...b, maxMinutes: Number(e.target.value) })); setBudgetMessage(''); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="budget-cost">Max cost (USD)</label>
               <input id="budget-cost" type="number" min={0.1} step="0.1" value={budget.maxCostUsd}
-                onChange={e => setBudget(b => ({ ...b, maxCostUsd: Number(e.target.value) }))} />
+                onChange={e => { setBudget(b => ({ ...b, maxCostUsd: Number(e.target.value) })); setBudgetMessage(''); }} />
             </div>
           </div>
           <div className="kova-ops-row">
@@ -304,15 +358,18 @@ export default function Governor() {
           <div className="kova-ops-fields">
             <div className="kova-ops-field">
               <label htmlFor="check-turns">Simulated turns used</label>
-              <input id="check-turns" type="number" min={0} value={usedTurns} onChange={e => setUsedTurns(e.target.value)} />
+              <input id="check-turns" type="number" min={0} value={usedTurns}
+                onChange={e => { setUsedTurns(e.target.value); setBudgetCheck(null); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="check-minutes">Simulated minutes used</label>
-              <input id="check-minutes" type="number" min={0} step="0.5" value={usedMinutes} onChange={e => setUsedMinutes(e.target.value)} />
+              <input id="check-minutes" type="number" min={0} step="0.5" value={usedMinutes}
+                onChange={e => { setUsedMinutes(e.target.value); setBudgetCheck(null); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="check-cost">Simulated cost (USD)</label>
-              <input id="check-cost" type="number" min={0} step="0.1" value={usedCost} onChange={e => setUsedCost(e.target.value)} />
+              <input id="check-cost" type="number" min={0} step="0.1" value={usedCost}
+                onChange={e => { setUsedCost(e.target.value); setBudgetCheck(null); }} />
             </div>
           </div>
           <div className="kova-ops-meter" role="progressbar" aria-label="Turn usage" aria-valuenow={turnsPct} aria-valuemin={0} aria-valuemax={100}>
@@ -342,7 +399,9 @@ export default function Governor() {
             onChange={e => setSearchQuery(e.target.value)} style={{ flex: '1 1 200px' }} />
           <input aria-label="Filter by domain" placeholder="Domain (e.g. rust)" value={searchDomain}
             onChange={e => setSearchDomain(e.target.value)} style={{ flex: '0 1 180px' }} />
-          <button type="submit">Search</button>
+          <button type="submit" aria-busy={reflectionsLoading}>
+            {reflectionsLoading ? 'Searching…' : 'Search'}
+          </button>
         </form>
 
         <form className="kova-ops-form" onSubmit={addReflection} style={{ marginTop: 14 }}>
@@ -380,15 +439,17 @@ export default function Governor() {
           </div>
         </form>
 
-        {reflections.length === 0
-          ? <p className="kova-ops-meta" style={{ marginTop: 12 }}>No reflections match this filter yet.</p>
-          : <ul className="kova-ops-list">{reflections.map(r => <li key={r.id}>
-            <div className="kova-ops-card-head">
-              <strong>{r.domain} · {r.taskId}</strong>
-              <span className="kova-ops-meta">{r.agentId} · {r.outcome} · {formatEpochMs(r.createdAt)}</span>
-            </div>
-            <p>{r.lesson}</p>
-          </li>)}</ul>}
+        {reflectionsLoading && !reflections.length
+          ? <p className="kova-ops-meta" role="status" style={{ marginTop: 12 }}>Loading reflections…</p>
+          : reflections.length === 0
+            ? <p className="kova-ops-meta" style={{ marginTop: 12 }}>No reflections match this filter yet.</p>
+            : <ul className="kova-ops-list">{reflections.map(r => <li key={r.id}>
+              <div className="kova-ops-card-head">
+                <strong>{r.domain} · {r.taskId}</strong>
+                <span className="kova-ops-meta">{r.agentId} · {r.outcome} · {formatEpochMs(r.createdAt)}</span>
+              </div>
+              <p>{r.lesson}</p>
+            </li>)}</ul>}
       </section>
     </>}
   </main>;

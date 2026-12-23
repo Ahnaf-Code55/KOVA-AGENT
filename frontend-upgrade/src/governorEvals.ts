@@ -42,7 +42,8 @@ export type CliStatus = {
 
 export type EvalCaseResult = {
   name: string;
-  passed: boolean;
+  ok: boolean;
+  durationMs: number;
   detail: string;
 };
 
@@ -134,6 +135,15 @@ export function isBudgetCheckResult(value: unknown): value is BudgetCheckResult 
     typeof r.reason === 'string';
 }
 
+export function isEvalCaseResult(value: unknown): value is EvalCaseResult {
+  if (!value || typeof value !== 'object') return false;
+  const c = value as Record<string, unknown>;
+  return typeof c.name === 'string' &&
+    typeof c.ok === 'boolean' &&
+    typeof c.durationMs === 'number' &&
+    typeof c.detail === 'string';
+}
+
 export function isEvalRun(value: unknown): value is EvalRun {
   if (!value || typeof value !== 'object') return false;
   const r = value as Record<string, unknown>;
@@ -147,7 +157,8 @@ export function isEvalRun(value: unknown): value is EvalRun {
     typeof r.durationMs === 'number' &&
     typeof r.repoMapBytes === 'number' &&
     typeof r.trimSavedPct === 'number' &&
-    Array.isArray(r.cases);
+    Array.isArray(r.cases) &&
+    r.cases.every(isEvalCaseResult);
 }
 
 export function isEvalComparison(value: unknown): value is EvalComparison {
@@ -188,4 +199,30 @@ export function formatBytes(bytes: number): string {
 export function formatEpochMs(ms: number): string {
   const d = new Date(ms);
   return Number.isNaN(d.getTime()) ? 'Unknown time' : d.toLocaleString();
+}
+
+export type RequestGate = {
+  next(): number;
+  isCurrent(token: number): boolean;
+  invalidate(): void;
+};
+
+/**
+ * Orders overlapping async requests so only the most recently issued one is
+ * allowed to write to UI state. Older delayed responses become no-ops.
+ */
+export function createRequestGate(): RequestGate {
+  let latest = 0;
+  return {
+    next() {
+      latest += 1;
+      return latest;
+    },
+    isCurrent(token: number) {
+      return token === latest;
+    },
+    invalidate() {
+      latest += 1;
+    },
+  };
 }
