@@ -94,7 +94,20 @@ Lightweight local Shared Office room relay (`127.0.0.1:48120`, emits `relay:mess
 - `relay_stop()` → `RelayStatus`
 - HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages`, `POST /rooms/<id>/messages`
 
-## 12. Core (`config.rs`, `fs_ops.rs`, `pty.rs`, `hive.rs`, `db.rs`, `features.rs`)
+## 12. Checkpoints & Instant Rollback (`src-tauri/src/checkpoint.rs`)
+Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes commit history).
+- `checkpoint_save({ label?, repoCwd })` → `{ id, commit, label, createdAt }`
+- `checkpoint_list({ repoCwd })` → `CheckpointInfo[]` (newest first)
+- `checkpoint_restore({ id, repoCwd })` → `id` (restores tracked files to snapshot)
+
+## 13. Closed-Loop Auto-Runner (`src-tauri/src/runner.rs`)
+- `runner_start_task({ taskId, agentId, repoCwd, patterns, label? })` → `{ taskId, checkpoint, worktree, leaseCount }`  
+  Saves checkpoint → creates isolated `.ox-worktrees/<taskId>` → claims file lease → logs audit.
+- `runner_finish_task({ taskId, agentId, toAgent, goal, repoCwd, filesChanged, nextStep })` → `{ taskId, verified, report, handoff }`  
+  Runs trusted verification gate → writes Typed Handoff Packet → logs audit.
+- `secrets_backend_info()` → `{ backend, permissions, returnsValuesToRenderer, osKeychainPlanned }`
+
+## 14. Core (`config.rs`, `fs_ops.rs`, `pty.rs`, `hive.rs`, `db.rs`, `features.rs`)
 - Config: `config_read`, `config_write`
 - FS: `fs_list_dir`, `fs_read_text`, `fs_write_text`, `fs_stat`
 - PTY: `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, `pty_list` (events: `pty:data:<id>`, `pty:exit:<id>`)

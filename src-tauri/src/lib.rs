@@ -1,4 +1,5 @@
 mod audit;
+mod checkpoint;
 mod comms;
 mod config;
 pub mod context;
@@ -11,6 +12,7 @@ mod harness;
 mod hive;
 mod pty;
 mod relay;
+mod runner;
 mod secrets;
 mod usage;
 mod util;
@@ -96,6 +98,12 @@ pub fn run() {
             secrets::secrets_list,
             secrets::secrets_set,
             secrets::secrets_delete,
+            secrets::secrets_backend_info,
+            checkpoint::checkpoint_save,
+            checkpoint::checkpoint_list,
+            checkpoint::checkpoint_restore,
+            runner::runner_start_task,
+            runner::runner_finish_task,
             harness::harness_verify,
             harness::harness_trusted_repos_list,
             harness::harness_trusted_repo_add,
