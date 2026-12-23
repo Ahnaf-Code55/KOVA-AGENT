@@ -48,6 +48,20 @@ pub struct AuditEntry {
     pub detail: Value,
 }
 
+fn truncate_jsonl_tail(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let min_start = raw.ceil_char_boundary(raw.len() - max_bytes);
+    if min_start == 0 || raw.as_bytes()[min_start - 1] == b'\n' {
+        return &raw[min_start..];
+    }
+    match raw[min_start..].find('\n') {
+        Some(pos) => &raw[min_start + pos + 1..],
+        None => "",
+    }
+}
+
 fn truncate_str(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         s.to_string()
@@ -164,11 +178,7 @@ pub fn audit_export(lock: State<'_, AuditLock>) -> Result<String, String> {
         return Ok(String::new());
     }
     let raw = fs::read_to_string(path).map_err(|e| format!("audit read failed: {e}"))?;
-    if raw.len() > MAX_EXPORT_BYTES {
-        let start = raw.floor_char_boundary(raw.len() - MAX_EXPORT_BYTES);
-        return Ok(raw[start..].to_string());
-    }
-    Ok(raw)
+    Ok(truncate_jsonl_tail(&raw, MAX_EXPORT_BYTES).to_string())
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -260,5 +270,81 @@ mod tests {
         let t = truncate_str(s, 8);
         assert!(t.len() <= 8);
         assert!(s.starts_with(&t));
+    }
+
+    #[test]
+    fn truncate_jsonl_tail_no_truncation_preserves_first_record() {
+        let raw = "{\"a\":1}\n{\"b\":2}\n";
+        let out = truncate_jsonl_tail(raw, raw.len());
+        assert_eq!(out, raw);
+        let out_larger = truncate_jsonl_tail(raw, 1024);
+        assert_eq!(out_larger, raw);
+    }
+
+    #[test]
+    fn truncate_jsonl_tail_exact_boundary_keeps_record() {
+        let r1 = "{\"a\":1}\n"; // 8 bytes
+        let r2 = "{\"b\":2}\n"; // 8 bytes
+        let r3 = "{\"c\":3}\n"; // 8 bytes
+        let raw = format!("{r1}{r2}{r3}"); // 24 bytes
+        // max_bytes = 16 => min_start = 8 (exact start of r2); r2 must NOT be dropped.
+        let out = truncate_jsonl_tail(&raw, r2.len() + r3.len());
+        assert_eq!(out, format!("{r2}{r3}"));
+        for line in out.lines() {
+            serde_json::from_str::<Value>(line).expect("valid JSONL line");
+        }
+    }
+
+    #[test]
+    fn truncate_jsonl_tail_mid_record_skips_to_next_line() {
+        let r1 = "{\"a\":111}\n"; // 10 bytes
+        let r2 = "{\"b\":222}\n"; // 10 bytes
+        let r3 = "{\"c\":333}\n"; // 10 bytes
+        let raw = format!("{r1}{r2}{r3}"); // 30 bytes
+        // max_bytes = 24 => min_start = 6 (inside r1); must skip r1 and return r2 + r3.
+        let out = truncate_jsonl_tail(&raw, 24);
+        assert_eq!(out, format!("{r2}{r3}"));
+        assert!(out.len() <= 24);
+        for line in out.lines() {
+            serde_json::from_str::<Value>(line).expect("valid JSONL line");
+        }
+    }
+
+    #[test]
+    fn truncate_jsonl_tail_lands_on_newline_byte() {
+        let r1 = "{\"a\":1}\n"; // 8 bytes (newline at index 7)
+        let r2 = "{\"b\":2}\n"; // 8 bytes
+        let raw = format!("{r1}{r2}"); // 16 bytes
+        // max_bytes = 9 => min_start = 7 (the '\n' at the end of r1).
+        let out = truncate_jsonl_tail(&raw, 9);
+        assert_eq!(out, r2);
+        assert!(out.len() <= 9);
+        serde_json::from_str::<Value>(out.trim()).expect("valid JSONL line");
+    }
+
+    #[test]
+    fn truncate_jsonl_tail_utf8_valid() {
+        let r1 = "{\"x\":\"🚀\"}\n"; // multi-byte 4-byte emoji
+        let r2 = "{\"y\":\"café\"}\n"; // multi-byte 2-byte char
+        let r3 = "{\"z\":1}\n";
+        let raw = format!("{r1}{r2}{r3}");
+        // Try cutting right inside the 4-byte emoji and inside 'é'.
+        for max_bytes in 1..raw.len() {
+            let out = truncate_jsonl_tail(&raw, max_bytes);
+            assert!(out.len() <= max_bytes, "exceeded limit at max_bytes={max_bytes}");
+            for line in out.lines() {
+                serde_json::from_str::<Value>(line)
+                    .unwrap_or_else(|e| panic!("invalid JSON at max_bytes={max_bytes}: {line:?}: {e}"));
+            }
+        }
+        // Cutting strictly inside r1/r2 yields r3 cleanly.
+        assert_eq!(truncate_jsonl_tail(&raw, r3.len() + 2), r3);
+    }
+
+    #[test]
+    fn truncate_jsonl_tail_single_long_record_returns_empty() {
+        let raw = "{\"huge\":\"aaaaaaaaaaaaaaaa\"}\n";
+        let out = truncate_jsonl_tail(raw, 5);
+        assert_eq!(out, "");
     }
 }
