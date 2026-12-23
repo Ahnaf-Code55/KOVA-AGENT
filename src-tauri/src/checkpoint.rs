@@ -1,8 +1,9 @@
 use crate::util::now_epoch_ms;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,6 +19,14 @@ pub struct CheckpointInfo {
     pub created_at: u64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointMeta {
+    label: String,
+    created_at: u64,
+    commit: String,
+}
+
 fn valid_cp_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 80
@@ -26,7 +35,7 @@ fn valid_cp_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn resolve_git_dir(repo_cwd: Option<String>) -> Result<std::path::PathBuf, String> {
+fn resolve_git_dir(repo_cwd: Option<String>) -> Result<PathBuf, String> {
     let raw = repo_cwd
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -38,16 +47,104 @@ fn resolve_git_dir(repo_cwd: Option<String>) -> Result<std::path::PathBuf, Strin
     Ok(p)
 }
 
-fn current_head(dir: &Path) -> Result<String, String> {
+fn git_stdout(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
-        .args(["rev-parse", "HEAD"])
+        .args(args)
         .current_dir(dir)
         .output()
-        .map_err(|e| format!("git rev-parse failed: {e}"))?;
+        .map_err(|e| format!("git {} failed: {e}", args.first().copied().unwrap_or("")))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("git {} failed with status {}", args.join(" "), out.status)
+        } else {
+            stderr
+        });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
+}
+
+fn repo_root(dir: &Path) -> Result<PathBuf, String> {
+    let raw = String::from_utf8_lossy(&git_stdout(dir, &["rev-parse", "--show-toplevel"])?)
+        .trim()
+        .to_string();
+    let p = PathBuf::from(&raw);
+    Ok(fs::canonicalize(&p).unwrap_or(p))
+}
+
+fn metadata_dir(dir: &Path) -> Result<PathBuf, String> {
+    let raw = String::from_utf8_lossy(&git_stdout(dir, &["rev-parse", "--git-common-dir"])?)
+        .trim()
+        .to_string();
+    let p = PathBuf::from(&raw);
+    let base = if p.is_absolute() { p } else { dir.join(p) };
+    Ok(base.join("kova-checkpoints"))
+}
+
+fn read_checkpoint_meta(meta_dir: &Path, id: &str) -> Option<CheckpointMeta> {
+    let path = meta_dir.join(format!("{id}.json"));
+    let content = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&content).ok()
+}
+
+fn write_checkpoint_meta(meta_dir: &Path, id: &str, meta: &CheckpointMeta) -> Result<(), String> {
+    fs::create_dir_all(meta_dir).map_err(|e| format!("checkpoint metadata mkdir failed: {e}"))?;
+    let path = meta_dir.join(format!("{id}.json"));
+    let content = serde_json::to_string(meta)
+        .map_err(|e| format!("checkpoint metadata serialize failed: {e}"))?;
+    fs::write(path, content).map_err(|e| format!("checkpoint metadata write failed: {e}"))
+}
+
+fn parse_nul_paths(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&b| b == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(|slice| String::from_utf8_lossy(slice).into_owned())
+        .collect()
+}
+
+fn find_untracked_conflicts(snapshot_paths: &[String], untracked_paths: &[String]) -> Vec<String> {
+    let mut conflicts = BTreeSet::new();
+    for unt in untracked_paths {
+        for snap in snapshot_paths {
+            let exact = snap == unt;
+            let parent_file = snap.starts_with(unt.as_str())
+                && snap.as_bytes().get(unt.len()) == Some(&b'/');
+            let child_dir = unt.starts_with(snap.as_str())
+                && unt.as_bytes().get(snap.len()) == Some(&b'/');
+            if exact || parent_file || child_dir {
+                conflicts.insert(unt.clone());
+                break;
+            }
+        }
+    }
+    conflicts.into_iter().collect()
+}
+
+fn remove_file_and_prune_dirs(root: &Path, rel_path: &str) -> Result<(), String> {
+    let target = root.join(rel_path);
+    match fs::remove_file(&target) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("failed to remove {rel_path}: {e}")),
+    }
+    let mut current = target.parent();
+    while let Some(dir) = current {
+        if dir == root || !dir.starts_with(root) {
+            break;
+        }
+        match fs::remove_dir(dir) {
+            Ok(()) => current = dir.parent(),
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
+fn current_head(dir: &Path) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&git_stdout(dir, &["rev-parse", "HEAD"])?)
+        .trim()
+        .to_string())
 }
 
 fn resolve_snapshot_commit(stash_out: &std::process::Output, dir: &Path) -> Result<String, String> {
@@ -74,11 +171,17 @@ fn resolve_snapshot_commit(stash_out: &std::process::Output, dir: &Path) -> Resu
 
 /// Creates a lightweight git snapshot ref under `refs/kova-checkpoints/<id>`
 /// without polluting the branch's commit log.
-/// Captures staged and unstaged **tracked** changes only; untracked files are
-/// not included and are left untouched by `checkpoint_restore`.
+///
+/// Captures staged and unstaged **tracked** changes across the entire
+/// repository root (even when invoked from a subdirectory). Exact requested
+/// label and save timestamp are stored in a sidecar JSON file under
+/// `<git-common-dir>/kova-checkpoints/<id>.json` so clean snapshots preserve
+/// their real metadata. Untracked files are not included in the snapshot.
 #[tauri::command]
 pub fn checkpoint_save(label: Option<String>, repo_cwd: Option<String>) -> Result<CheckpointInfo, String> {
     let dir = resolve_git_dir(repo_cwd)?;
+    let root = repo_root(&dir)?;
+    let meta_dir = metadata_dir(&root)?;
     let ts = now_epoch_ms();
     let seq = CP_SEQ.fetch_add(1, Ordering::Relaxed);
     let id = format!("cp-{ts}-{seq}");
@@ -94,20 +197,20 @@ pub fn checkpoint_save(label: Option<String>, repo_cwd: Option<String>) -> Resul
     // the command succeeds with empty stdout (clean tracked working tree).
     let stash_out = Command::new("git")
         .args(["stash", "create", &clean_label])
-        .current_dir(&dir)
+        .current_dir(&root)
         .output()
         .map_err(|e| format!("git stash create failed: {e}"))?;
-    let commit = resolve_snapshot_commit(&stash_out, &dir)?;
+    let commit = resolve_snapshot_commit(&stash_out, &root)?;
 
     let ref_name = format!("{REF_PREFIX}{id}");
-    let upd = Command::new("git")
-        .args(["update-ref", &ref_name, &commit])
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("git update-ref failed: {e}"))?;
-    if !upd.status.success() {
-        return Err(String::from_utf8_lossy(&upd.stderr).trim().to_string());
-    }
+    git_stdout(&root, &["update-ref", &ref_name, &commit])?;
+
+    let meta = CheckpointMeta {
+        label: clean_label.clone(),
+        created_at: ts,
+        commit: commit.clone(),
+    };
+    write_checkpoint_meta(&meta_dir, &id, &meta)?;
 
     crate::audit::record_event(
         "checkpoint",
@@ -124,57 +227,101 @@ pub fn checkpoint_save(label: Option<String>, repo_cwd: Option<String>) -> Resul
 }
 
 /// Lists saved checkpoints newest-first.
+///
+/// Uses the sidecar metadata written by `checkpoint_save` when present so
+/// requested labels and actual save timestamps are preserved even for clean
+/// snapshots pointing to `HEAD`. Falls back to commit subject/date for legacy
+/// refs without sidecar metadata.
 #[tauri::command]
 pub fn checkpoint_list(repo_cwd: Option<String>) -> Result<Vec<CheckpointInfo>, String> {
     let dir = resolve_git_dir(repo_cwd)?;
-    let out = Command::new("git")
-        .args([
+    let root = repo_root(&dir)?;
+    let meta_dir = metadata_dir(&root)?;
+    let out = git_stdout(
+        &root,
+        &[
             "for-each-ref",
             "--format=%(refname)|%(objectname)|%(creatordate:unix)|%(contents:subject)",
             REF_PREFIX,
-        ])
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("git for-each-ref failed: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
+        ],
+    )?;
     let mut items = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in String::from_utf8_lossy(&out).lines() {
         let mut parts = line.splitn(4, '|');
         let ref_short = parts.next().unwrap_or("").trim_start_matches(REF_PREFIX);
         let commit = parts.next().unwrap_or("");
         let unix_s = parts.next().unwrap_or("0").parse::<u64>().unwrap_or(0);
         let subj = parts.next().unwrap_or("snapshot");
         if !ref_short.is_empty() && !commit.is_empty() {
+            let (label, created_at) = match read_checkpoint_meta(&meta_dir, ref_short) {
+                Some(meta) => (meta.label, meta.created_at),
+                None => (subj.to_string(), unix_s * 1000),
+            };
             items.push(CheckpointInfo {
                 id: ref_short.to_string(),
                 commit: commit.to_string(),
-                label: subj.to_string(),
-                created_at: unix_s * 1000,
+                label,
+                created_at,
             });
         }
     }
-    items.sort_by(|a, b| b.id.cmp(&a.id));
+    items.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
     Ok(items)
 }
 
-/// Restores tracked files to the exact state stored in checkpoint `id`.
+/// Restores the repository root's tracked working tree **and index** to the
+/// exact tree stored in checkpoint `id`.
+///
+/// Explicit semantics:
+/// - **Repo-root scope:** always operates on `git rev-parse --show-toplevel`,
+///   so calling from a subdirectory restores the entire repository consistently.
+/// - **Fail-closed untracked safety:** before changing any file or index entry,
+///   checks every untracked path (including ignored files) against the snapshot
+///   tree for exact matches and file/directory conflicts in both directions.
+///   If any conflict exists, returns an error without modifying the repo.
+/// - **Index reset:** explicitly runs `git read-tree --reset <ref>`, replacing
+///   the staged index state with the snapshot tree.
+/// - **Tracked removals:** removes tracked files added since the snapshot and
+///   prunes emptied parent directories up to the repository root.
+/// - **Untracked preservation:** non-conflicting untracked files are untouched.
+/// - **Branch safety:** `HEAD` and branch commit history are not moved.
 #[tauri::command]
 pub fn checkpoint_restore(id: String, repo_cwd: Option<String>) -> Result<String, String> {
     if !valid_cp_id(&id) {
         return Err("invalid checkpoint id".to_string());
     }
     let dir = resolve_git_dir(repo_cwd)?;
+    let root = repo_root(&dir)?;
     let ref_name = format!("{REF_PREFIX}{id}");
-    let out = Command::new("git")
-        .args(["checkout", &ref_name, "--", "."])
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("git checkout restore failed: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+
+    // Ensure checkpoint ref exists before touching anything.
+    git_stdout(&root, &["rev-parse", "--verify", &ref_name])?;
+
+    let snapshot_paths = parse_nul_paths(&git_stdout(
+        &root,
+        &["ls-tree", "-r", "-z", "--name-only", &ref_name],
+    )?);
+    let untracked_paths = parse_nul_paths(&git_stdout(&root, &["ls-files", "--others", "-z"])?);
+
+    let conflicts = find_untracked_conflicts(&snapshot_paths, &untracked_paths);
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "checkpoint restore aborted: would overwrite untracked path(s): {}",
+            conflicts.join(", ")
+        ));
     }
+
+    let snapshot_set: HashSet<&str> = snapshot_paths.iter().map(String::as_str).collect();
+    let current_tracked = parse_nul_paths(&git_stdout(&root, &["ls-files", "-z"])?);
+    for path in &current_tracked {
+        if !snapshot_set.contains(path.as_str()) {
+            remove_file_and_prune_dirs(&root, path)?;
+        }
+    }
+
+    git_stdout(&root, &["read-tree", "--reset", &ref_name])?;
+    git_stdout(&root, &["checkout-index", "-a", "-f"])?;
+
     crate::audit::record_event("checkpoint", "restore", "user", json!({ "id": id }));
     Ok(id)
 }
@@ -182,6 +329,33 @@ pub fn checkpoint_restore(id: String, repo_cwd: Option<String>) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn init_temp_repo(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .expect("git spawn");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@kova.local"]);
+        run(&["config", "user.name", "KOVA Test"]);
+        dir
+    }
+
+    fn git_run(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git spawn");
+        assert!(status.success(), "git {args:?} failed");
+    }
 
     #[test]
     fn valid_cp_id_blocks_traversal() {
@@ -192,25 +366,25 @@ mod tests {
     }
 
     #[test]
+    fn find_untracked_conflicts_detects_exact_and_dir_file_collisions() {
+        let snap = vec!["a".to_string(), "dir/file.txt".to_string(), "ok.txt".to_string()];
+        let untracked = vec![
+            "a/nested.txt".to_string(),
+            "dir".to_string(),
+            "ok.txt".to_string(),
+            "keep.txt".to_string(),
+        ];
+        let conflicts = find_untracked_conflicts(&snap, &untracked);
+        assert_eq!(conflicts, vec!["a/nested.txt", "dir", "ok.txt"]);
+    }
+
+    #[test]
     fn checkpoint_save_list_and_restore_round_trip() {
-        let dir = std::env::temp_dir().join(format!("kova-cp-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("mkdir");
-        let run = |args: &[&str]| {
-            let status = Command::new("git")
-                .args(args)
-                .current_dir(&dir)
-                .status()
-                .expect("git spawn");
-            assert!(status.success(), "git {args:?} failed");
-        };
-        run(&["init", "-q"]);
-        run(&["config", "user.email", "test@kova.local"]);
-        run(&["config", "user.name", "KOVA Test"]);
+        let dir = init_temp_repo("kova-cp-test");
         let file = dir.join("note.txt");
         fs::write(&file, "original\n").expect("write original");
-        run(&["add", "note.txt"]);
-        run(&["commit", "-q", "-m", "initial"]);
+        git_run(&dir, &["add", "note.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
 
         let head = current_head(&dir).expect("head");
         fs::write(&file, "snapshot-state\n").expect("write snapshot");
@@ -221,7 +395,9 @@ mod tests {
             .expect("save checkpoint");
         assert_ne!(cp.commit, head, "modified tracked file must create a snapshot commit");
         let list = checkpoint_list(Some(dir.to_string_lossy().to_string())).expect("list");
-        assert!(list.iter().any(|c| c.id == cp.id));
+        let listed = list.iter().find(|c| c.id == cp.id).expect("listed checkpoint");
+        assert_eq!(listed.label, "before-risky");
+        assert_eq!(listed.created_at, cp.created_at);
 
         fs::write(&file, "corrupted\n").expect("overwrite");
         checkpoint_restore(cp.id.clone(), Some(dir.to_string_lossy().to_string())).expect("restore");
@@ -232,29 +408,167 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_save_clean_repo_snapshots_head() {
-        let dir = std::env::temp_dir().join(format!("kova-cp-clean-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("mkdir");
-        let run = |args: &[&str]| {
-            let status = Command::new("git")
-                .args(args)
-                .current_dir(&dir)
-                .status()
-                .expect("git spawn");
-            assert!(status.success(), "git {args:?} failed");
-        };
-        run(&["init", "-q"]);
-        run(&["config", "user.email", "test@kova.local"]);
-        run(&["config", "user.name", "KOVA Test"]);
+    fn checkpoint_save_clean_repo_snapshots_head_and_preserves_metadata() {
+        let dir = init_temp_repo("kova-cp-clean");
         fs::write(dir.join("clean.txt"), "ok\n").expect("write");
-        run(&["add", "clean.txt"]);
-        run(&["commit", "-q", "-m", "initial"]);
+        git_run(&dir, &["add", "clean.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "commit subject that differs"]);
 
         let head = current_head(&dir).expect("head");
         let cp = checkpoint_save(Some("clean-snap".into()), Some(dir.to_string_lossy().to_string()))
             .expect("save clean checkpoint");
         assert_eq!(cp.commit, head, "clean repo should fall back to HEAD");
+
+        let list = checkpoint_list(Some(dir.to_string_lossy().to_string())).expect("list");
+        let listed = list.iter().find(|c| c.id == cp.id).expect("listed clean checkpoint");
+        assert_eq!(listed.label, "clean-snap");
+        assert_eq!(listed.created_at, cp.created_at);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_restore_aborts_on_untracked_file_collision() {
+        let dir = init_temp_repo("kova-cp-collision-file");
+        let note = dir.join("note.txt");
+        let tracked = dir.join("target.txt");
+        fs::write(&note, "v1\n").expect("write");
+        fs::write(&tracked, "snap-target\n").expect("write");
+        git_run(&dir, &["add", "note.txt", "target.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
+
+        let cp = checkpoint_save(Some("snap".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        // Untrack target.txt and replace it with an untracked file on disk.
+        git_run(&dir, &["rm", "--cached", "target.txt"]);
+        fs::write(&tracked, "untracked-do-not-lose\n").expect("write untracked");
+        fs::write(&note, "modified-after\n").expect("modify note");
+        git_run(&dir, &["add", "note.txt"]);
+
+        let err = checkpoint_restore(cp.id, Some(dir.to_string_lossy().to_string()))
+            .expect_err("restore must fail on untracked collision");
+        assert!(err.contains("target.txt"), "unexpected err: {err}");
+        assert_eq!(fs::read_to_string(&tracked).expect("read"), "untracked-do-not-lose\n");
+        // Verify working tree and index were NOT modified before aborting.
+        assert_eq!(fs::read_to_string(&note).expect("read note"), "modified-after\n");
+        let staged = String::from_utf8_lossy(&git_stdout(&dir, &["diff", "--cached", "--name-only"]).expect("diff"))
+            .trim()
+            .to_string();
+        assert!(staged.contains("note.txt"), "index should remain intact: {staged}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_restore_aborts_on_file_dir_conflicts_both_directions() {
+        // Direction 1: snapshot has `sub/child.txt`, working tree has untracked file `sub`.
+        let dir1 = init_temp_repo("kova-cp-conflict-parent");
+        fs::create_dir_all(dir1.join("sub")).expect("mkdir");
+        fs::write(dir1.join("sub/child.txt"), "snap\n").expect("write");
+        git_run(&dir1, &["add", "sub/child.txt"]);
+        git_run(&dir1, &["commit", "-q", "-m", "initial"]);
+        let cp1 = checkpoint_save(Some("s1".into()), Some(dir1.to_string_lossy().to_string())).expect("save");
+        git_run(&dir1, &["rm", "--cached", "sub/child.txt"]);
+        fs::remove_dir_all(dir1.join("sub")).expect("rm sub dir");
+        fs::write(dir1.join("sub"), "untracked-file-blocking-dir\n").expect("write sub file");
+        let err1 = checkpoint_restore(cp1.id, Some(dir1.to_string_lossy().to_string()))
+            .expect_err("must block parent-file conflict");
+        assert!(err1.contains("sub"), "unexpected err1: {err1}");
+        assert_eq!(
+            fs::read_to_string(dir1.join("sub")).expect("read"),
+            "untracked-file-blocking-dir\n"
+        );
+        let _ = fs::remove_dir_all(&dir1);
+
+        // Direction 2: snapshot has file `item`, working tree has untracked `item/nested.txt`.
+        let dir2 = init_temp_repo("kova-cp-conflict-child");
+        fs::write(dir2.join("item"), "snap-file\n").expect("write");
+        git_run(&dir2, &["add", "item"]);
+        git_run(&dir2, &["commit", "-q", "-m", "initial"]);
+        let cp2 = checkpoint_save(Some("s2".into()), Some(dir2.to_string_lossy().to_string())).expect("save");
+        git_run(&dir2, &["rm", "--cached", "item"]);
+        fs::remove_file(dir2.join("item")).expect("rm item");
+        fs::create_dir_all(dir2.join("item")).expect("mkdir item");
+        fs::write(dir2.join("item/nested.txt"), "untracked-child\n").expect("write nested");
+        let err2 = checkpoint_restore(cp2.id, Some(dir2.to_string_lossy().to_string()))
+            .expect_err("must block child-dir conflict");
+        assert!(err2.contains("item/nested.txt"), "unexpected err2: {err2}");
+        assert_eq!(
+            fs::read_to_string(dir2.join("item/nested.txt")).expect("read"),
+            "untracked-child\n"
+        );
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn checkpoint_restore_resets_index_and_removes_added_tracked_paths() {
+        let dir = init_temp_repo("kova-cp-index-added");
+        let note = dir.join("note.txt");
+        fs::write(&note, "snap\n").expect("write");
+        git_run(&dir, &["add", "note.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
+
+        let cp = checkpoint_save(Some("baseline".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        // Modify + stage note.txt, add + commit one file, add + stage another, leave untracked.
+        fs::write(&note, "after\n").expect("write");
+        let committed_added = dir.join("added_committed.txt");
+        fs::write(&committed_added, "extra1\n").expect("write");
+        git_run(&dir, &["add", "note.txt", "added_committed.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "later commit"]);
+
+        let staged_dir = dir.join("newdir");
+        fs::create_dir_all(&staged_dir).expect("mkdir");
+        let staged_added = staged_dir.join("added_staged.txt");
+        fs::write(&staged_added, "extra2\n").expect("write");
+        git_run(&dir, &["add", "newdir/added_staged.txt"]);
+
+        let untracked = dir.join("keep_untracked.txt");
+        fs::write(&untracked, "safe\n").expect("write");
+
+        checkpoint_restore(cp.id, Some(dir.to_string_lossy().to_string())).expect("restore");
+
+        assert_eq!(fs::read_to_string(&note).expect("read"), "snap\n");
+        assert!(!committed_added.exists(), "committed added file must be removed");
+        assert!(!staged_added.exists(), "staged added file must be removed");
+        assert!(!staged_dir.exists(), "empty parent dir must be pruned");
+        assert_eq!(fs::read_to_string(&untracked).expect("read untracked"), "safe\n");
+
+        // Index must explicitly match the snapshot tree (no staged diff against cp.commit).
+        let diff = git_stdout(&dir, &["diff", "--cached", "--name-only", &cp.commit]).expect("diff");
+        assert!(
+            String::from_utf8_lossy(&diff).trim().is_empty(),
+            "index must match snapshot tree exactly"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_works_from_repository_subdirectory() {
+        let dir = init_temp_repo("kova-cp-subdir");
+        let root_file = dir.join("root.txt");
+        let sub_dir = dir.join("nested/sub");
+        fs::create_dir_all(&sub_dir).expect("mkdir");
+        let sub_file = sub_dir.join("child.txt");
+        fs::write(&root_file, "root-snap\n").expect("write");
+        fs::write(&sub_file, "child-snap\n").expect("write");
+        git_run(&dir, &["add", "root.txt", "nested/sub/child.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
+
+        let sub_str = sub_dir.to_string_lossy().to_string();
+        let cp = checkpoint_save(Some("from-sub".into()), Some(sub_str.clone())).expect("save");
+        let list = checkpoint_list(Some(sub_str.clone())).expect("list");
+        assert!(list.iter().any(|c| c.id == cp.id && c.label == "from-sub"));
+
+        fs::write(&root_file, "root-changed\n").expect("write");
+        fs::write(&sub_file, "child-changed\n").expect("write");
+        checkpoint_restore(cp.id, Some(sub_str)).expect("restore");
+
+        assert_eq!(fs::read_to_string(&root_file).expect("read root"), "root-snap\n");
+        assert_eq!(fs::read_to_string(&sub_file).expect("read child"), "child-snap\n");
 
         let _ = fs::remove_dir_all(&dir);
     }
