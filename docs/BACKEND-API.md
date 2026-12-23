@@ -102,7 +102,11 @@ Lightweight local Shared Office room relay (`127.0.0.1:48120`, emits `relay:mess
 - `relay_status()` → `{ running, host, port, url, authEnabled, rooms, totalMessages }`
 - `relay_start({ port?, bindHost? })` → `RelayStatus` (defaults to `127.0.0.1`; non-loopback binds fail closed unless vault secret `relay_token` is set, requiring `Authorization: Bearer <token>`)
 - `relay_stop()` → `RelayStatus`
+- `relay_list_rooms()` → `string[]` (sorted room IDs)
+- `relay_list_messages({ roomId, limit? })` → `RelayMessage[]` (validates `roomId`; returns up to `limit.clamp(1, 200)` most recent messages in chronological order)
+- `relay_send_message({ roomId, sender, body })` → `RelayMessage` (validates `roomId`, trims and rejects empty body, truncates `sender` to 64 chars and `body` to 8192 chars, caps at `MAX_ROOMS` 64 and `MAX_MESSAGES_PER_ROOM` 200; emits `relay:message`)
 - HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages`, `POST /rooms/<id>/messages`
+- `relay_token` stays strictly in the Rust vault: it is never returned to the renderer and never sent to the frontend; there is no wildcard CORS on the relay (loopback bind by default, non-loopback fails closed without the vault token).
 
 ## 12. Checkpoints & Instant Rollback (`src-tauri/src/checkpoint.rs`)
 Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes commit history). Captures **tracked** staged/unstaged changes only; untracked files are untouched by `checkpoint_restore`. Fails loudly if `git stash create` exits non-zero (falls back to `HEAD` only on exit 0 with no tracked changes).
