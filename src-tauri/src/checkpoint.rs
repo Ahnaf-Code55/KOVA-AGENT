@@ -50,8 +50,32 @@ fn current_head(dir: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+fn resolve_snapshot_commit(stash_out: &std::process::Output, dir: &Path) -> Result<String, String> {
+    if !stash_out.status.success() {
+        let stderr = String::from_utf8_lossy(&stash_out.stderr).trim().to_string();
+        let code = stash_out
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "signal".to_string());
+        return if stderr.is_empty() {
+            Err(format!("git stash create failed with exit {code}"))
+        } else {
+            Err(format!("git stash create failed (exit {code}): {stderr}"))
+        };
+    }
+    let s = String::from_utf8_lossy(&stash_out.stdout).trim().to_string();
+    if s.is_empty() {
+        current_head(dir)
+    } else {
+        Ok(s)
+    }
+}
+
 /// Creates a lightweight git snapshot ref under `refs/kova-checkpoints/<id>`
 /// without polluting the branch's commit log.
+/// Captures staged and unstaged **tracked** changes only; untracked files are
+/// not included and are left untouched by `checkpoint_restore`.
 #[tauri::command]
 pub fn checkpoint_save(label: Option<String>, repo_cwd: Option<String>) -> Result<CheckpointInfo, String> {
     let dir = resolve_git_dir(repo_cwd)?;
@@ -66,20 +90,14 @@ pub fn checkpoint_save(label: Option<String>, repo_cwd: Option<String>) -> Resul
         .collect();
 
     // `git stash create` captures staged + unstaged tracked edits as a dangling commit
-    // without modifying the working tree or stash list. If clean, snapshot HEAD.
+    // without modifying the working tree or stash list. Only fall back to HEAD when
+    // the command succeeds with empty stdout (clean tracked working tree).
     let stash_out = Command::new("git")
         .args(["stash", "create", &clean_label])
         .current_dir(&dir)
         .output()
         .map_err(|e| format!("git stash create failed: {e}"))?;
-    let commit = {
-        let s = String::from_utf8_lossy(&stash_out.stdout).trim().to_string();
-        if s.is_empty() {
-            current_head(&dir)?
-        } else {
-            s
-        }
-    };
+    let commit = resolve_snapshot_commit(&stash_out, &dir)?;
 
     let ref_name = format!("{REF_PREFIX}{id}");
     let upd = Command::new("git")
@@ -194,16 +212,71 @@ mod tests {
         run(&["add", "note.txt"]);
         run(&["commit", "-q", "-m", "initial"]);
 
+        let head = current_head(&dir).expect("head");
         fs::write(&file, "snapshot-state\n").expect("write snapshot");
+        let untracked = dir.join("untracked.txt");
+        fs::write(&untracked, "keep-me\n").expect("write untracked");
+
         let cp = checkpoint_save(Some("before-risky".into()), Some(dir.to_string_lossy().to_string()))
             .expect("save checkpoint");
+        assert_ne!(cp.commit, head, "modified tracked file must create a snapshot commit");
         let list = checkpoint_list(Some(dir.to_string_lossy().to_string())).expect("list");
         assert!(list.iter().any(|c| c.id == cp.id));
 
         fs::write(&file, "corrupted\n").expect("overwrite");
         checkpoint_restore(cp.id.clone(), Some(dir.to_string_lossy().to_string())).expect("restore");
         assert_eq!(fs::read_to_string(&file).expect("read restored"), "snapshot-state\n");
+        assert_eq!(fs::read_to_string(&untracked).expect("read untracked"), "keep-me\n");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_save_clean_repo_snapshots_head() {
+        let dir = std::env::temp_dir().join(format!("kova-cp-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .expect("git spawn");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@kova.local"]);
+        run(&["config", "user.name", "KOVA Test"]);
+        fs::write(dir.join("clean.txt"), "ok\n").expect("write");
+        run(&["add", "clean.txt"]);
+        run(&["commit", "-q", "-m", "initial"]);
+
+        let head = current_head(&dir).expect("head");
+        let cp = checkpoint_save(Some("clean-snap".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save clean checkpoint");
+        assert_eq!(cp.commit, head, "clean repo should fall back to HEAD");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_save_errors_when_git_stash_create_fails() {
+        // Non-zero git exit with empty stdout MUST error instead of falling back to HEAD.
+        let fake_fail = Command::new("sh")
+            .args(["-c", "echo 'index locked' >&2; exit 128"])
+            .output()
+            .expect("sh spawn");
+        let err = resolve_snapshot_commit(&fake_fail, Path::new("."))
+            .expect_err("non-zero git stash create must return Err");
+        assert!(err.contains("exit 128"), "unexpected error: {err}");
+        assert!(err.contains("index locked"), "unexpected error: {err}");
+
+        // Real repository with an invalid/missing git dir fails checkpoint_save directly.
+        let dir = std::env::temp_dir().join(format!("kova-cp-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let res = checkpoint_save(Some("bad-repo".into()), Some(dir.to_string_lossy().to_string()));
+        assert!(res.is_err(), "checkpoint_save outside git repo must fail");
         let _ = fs::remove_dir_all(&dir);
     }
 }

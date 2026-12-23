@@ -105,7 +105,7 @@ Lightweight local Shared Office room relay (`127.0.0.1:48120`, emits `relay:mess
 - HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages`, `POST /rooms/<id>/messages`
 
 ## 12. Checkpoints & Instant Rollback (`src-tauri/src/checkpoint.rs`)
-Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes commit history).
+Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes commit history). Captures **tracked** staged/unstaged changes only; untracked files are untouched by `checkpoint_restore`. Fails loudly if `git stash create` exits non-zero (falls back to `HEAD` only on exit 0 with no tracked changes).
 - `checkpoint_save({ label?, repoCwd })` → `{ id, commit, label, createdAt }`
 - `checkpoint_list({ repoCwd })` → `CheckpointInfo[]` (newest first)
 - `checkpoint_restore({ id, repoCwd })` → `id` (restores tracked files to snapshot)
