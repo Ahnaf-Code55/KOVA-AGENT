@@ -132,6 +132,7 @@ Zero-dependency loopback Server-Sent Events stream (`127.0.0.1:48125`) with a 64
 - `event_stream_status()` → `EventStreamStatus`
 - `event_stream_recent({ limit? })` → `HarnessEvent[]` (`{ id, kind, actor, ts, payload }`)
 - HTTP endpoints: `GET /health`, `GET /events` (`text/event-stream`)
+- CORS: `Origin` is checked case-insensitively; only `http://127.0.0.1:5173`, `http://localhost:5173`, `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost` are allowed (reflected back with `Vary: Origin`, never `*`); unlisted origins get `403 Forbidden`. CSP `connect-src` also allows `http://127.0.0.1:48125 http://localhost:48125` (loopback SSE only).
 - Emitted event kinds: `task_started`, `task_finished`, `lease_claimed`, `lease_released`, `verify_finished`, `handoff_write`, `usage_ingested`, `breaker_tripped`, `breaker_recovered`
 
 ## 16. Harness Governor (`src-tauri/src/governor.rs`)

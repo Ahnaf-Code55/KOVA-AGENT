@@ -111,6 +111,18 @@ fn host_allowed(host: &str, port: u16) -> bool {
         || h == "localhost"
 }
 
+fn origin_allowed(origin: &str) -> bool {
+    let o = origin.trim().to_ascii_lowercase();
+    matches!(
+        o.as_str(),
+        "http://127.0.0.1:5173"
+            | "http://localhost:5173"
+            | "tauri://localhost"
+            | "http://tauri.localhost"
+            | "https://tauri.localhost"
+    )
+}
+
 fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let Ok(cloned) = stream.try_clone() else {
@@ -126,6 +138,7 @@ fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
     let path = parts.next().unwrap_or("");
 
     let mut host_header = String::new();
+    let mut origin_header = String::new();
     for line in reader.lines().take(32) {
         let Ok(line) = line else { break };
         if line.is_empty() {
@@ -134,6 +147,8 @@ fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("host") {
                 host_header = v.trim().to_string();
+            } else if k.trim().eq_ignore_ascii_case("origin") {
+                origin_header = v.trim().to_string();
             }
         }
     }
@@ -166,12 +181,22 @@ fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
             let _ = stream.write_all(resp.as_bytes());
         }
         "/events" => {
+            if !origin_header.is_empty() && !origin_allowed(&origin_header) {
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
             let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-            let headers = "HTTP/1.1 200 OK\r\n\
+            let mut headers = "HTTP/1.1 200 OK\r\n\
 Content-Type: text/event-stream\r\n\
 Cache-Control: no-cache\r\n\
 Connection: keep-alive\r\n\
-Access-Control-Allow-Origin: http://127.0.0.1:5173\r\n\r\n";
+".to_string();
+            if !origin_header.is_empty() {
+                headers.push_str(&format!(
+                    "Access-Control-Allow-Origin: {origin_header}\r\nVary: Origin\r\n"
+                ));
+            }
+            headers.push_str("\r\n");
             if stream.write_all(headers.as_bytes()).is_err() {
                 return;
             }
@@ -343,6 +368,26 @@ mod tests {
         assert!(host_allowed("localhost:48125", 48125));
         assert!(!host_allowed("evil.example:48125", 48125));
         assert!(!host_allowed("127.0.0.1:9999", 48125));
+    }
+
+    #[test]
+    fn origin_allowlist_scopes_dev_and_packaged_tauri_origins() {
+        // Dev origins
+        assert!(origin_allowed("http://127.0.0.1:5173"));
+        assert!(origin_allowed("http://localhost:5173"));
+        // Packaged Tauri origins
+        assert!(origin_allowed("tauri://localhost"));
+        assert!(origin_allowed("http://tauri.localhost"));
+        assert!(origin_allowed("https://tauri.localhost"));
+        // Case-insensitive and trimmed
+        assert!(origin_allowed("  HTTP://LOCALHOST:5173  "));
+        assert!(origin_allowed("TaUrI://LoCaLhOsT"));
+        // Rejected: evil / unlisted / wildcard / empty
+        assert!(!origin_allowed("https://evil.example"));
+        assert!(!origin_allowed("http://127.0.0.1:9999"));
+        assert!(!origin_allowed("*"));
+        assert!(!origin_allowed("http://evil.evil.example"));
+        assert!(!origin_allowed(""));
     }
 
     #[test]
