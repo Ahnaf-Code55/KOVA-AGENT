@@ -116,6 +116,25 @@ pub(crate) fn read_secret_internal(name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretBackendInfo {
+    pub backend: &'static str,
+    pub permissions: &'static str,
+    pub returns_values_to_renderer: bool,
+    pub os_keychain_planned: bool,
+}
+
+#[tauri::command]
+pub fn secrets_backend_info() -> SecretBackendInfo {
+    SecretBackendInfo {
+        backend: "file-vault",
+        permissions: "0600 (unix) / user-config-dir",
+        returns_values_to_renderer: false,
+        os_keychain_planned: true,
+    }
+}
+
 /// Lists secret metadata only — raw values are never returned to the renderer.
 #[tauri::command]
 pub fn secrets_list(lock: State<'_, SecretVaultLock>) -> Result<Vec<SecretMeta>, String> {

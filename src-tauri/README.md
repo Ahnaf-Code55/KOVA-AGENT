@@ -1,4 +1,4 @@
-# KOVA AGENT — Rust / Tauri v2 Backend (`v0.8.7`)
+# KOVA AGENT — Rust / Tauri v2 Backend (`v0.8.8`)
 
 This directory is the native **Rust** backend for **KOVA AGENT** (formerly OFFICE-X), built with **Tauri v2**.  
 Full command contract for the frontend team (**Turjo / `TRahman2414`**): **[`docs/BACKEND-API.md`](../docs/BACKEND-API.md)**.
