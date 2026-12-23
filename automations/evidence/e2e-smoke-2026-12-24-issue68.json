@@ -1,0 +1,301 @@
+{
+  "issue": 68,
+  "runDate": "2026-12-24",
+  "baseCommit": "00467fd",
+  "appVersion": "0.8.12",
+  "runtime": "rust-tauri-v2",
+  "os": "windows/x86_64",
+  "oxCtxVersion": "0.8.12 (rebuilt before run)",
+  "result": "PASS",
+  "checklist": {
+    "startedAt": "2026-12-23T20:38:02.874Z",
+    "checks": {
+      "appInfo": {
+        "name": "KOVA AGENT",
+        "version": "0.8.12",
+        "runtime": "rust-tauri-v2",
+        "os": "windows",
+        "arch": "x86_64"
+      },
+      "sse": {
+        "start": {
+          "running": true,
+          "port": 48125,
+          "url": "http://127.0.0.1:48125/events",
+          "subscribers": 0,
+          "buffered": 0
+        },
+        "health": {
+          "buffered": 0,
+          "ok": true,
+          "port": 48125,
+          "running": true,
+          "subscribers": 0
+        },
+        "healthStatus": 200,
+        "eventsStatus": 200,
+        "contentType": "text/event-stream",
+        "allowOrigin": "http://127.0.0.1:5173",
+        "vary": "Origin",
+        "disallowedOriginStatus": 403,
+        "streamContainsLeaseClaimed": true,
+        "streamContainsLeaseReleased": true,
+        "sampleFrames": [
+          "id: 1\nevent: lease_released\ndata: {\"id\":1,\"kind\":\"lease_released\",\"actor\":\"harness\",\"ts\":1798058283424,\"payload\":{\"taskId\":\"smoke-e2e-20261224\"}}",
+          "id: 2\nevent: lease_claimed\ndata: {\"id\":2,\"kind\":\"lease_claimed\",\"actor\":\"smoke-e2e\",\"ts\":1798058283443,\"payload\":{\"patterns\":[\"smoke-e2e-20261224/**\"],\"taskId\":\"smoke-e2e-20261224\"}}",
+          "id: 3\nevent: lease_released\ndata: {\"id\":3,\"kind\":\"lease_released\",\"actor\":\"harness\",\"ts\":1798058283465,\"payload\":{\"taskId\":\"smoke-e2e-20261224\"}}"
+        ],
+        "statusAfter": {
+          "running": true,
+          "port": 48125,
+          "url": "http://127.0.0.1:48125/events",
+          "subscribers": 1,
+          "buffered": 3
+        },
+        "recentKinds": [
+          "lease_released",
+          "lease_claimed",
+          "lease_released"
+        ],
+        "claimedCount": 1,
+        "releasedCount": 0
+      },
+      "relay": {
+        "start": {
+          "running": true,
+          "host": "127.0.0.1",
+          "port": 48120,
+          "url": "http://127.0.0.1:48120",
+          "authEnabled": false,
+          "rooms": 0,
+          "totalMessages": 0
+        },
+        "health": {
+          "ok": true,
+          "service": "kova-agent-relay-rust"
+        },
+        "healthStatus": 200,
+        "postStatus": 202,
+        "postOk": true,
+        "postMessage": {
+          "workspaceId": "qa",
+          "roomId": "smoke-e2e-20261224",
+          "sender": "smoke-e2e",
+          "bodyMatchesMarker": true
+        },
+        "qaListStatus": 200,
+        "qaContainsMarker": true,
+        "personalListStatus": 200,
+        "personalMeetsMarker": false,
+        "ipcRoomsIncludeRoom": true,
+        "ipcMessagesContainMarker": true
+      },
+      "webhook": {
+        "secretSet": {
+          "name": "webhook_smoke-e2e-20261224",
+          "present": true
+        },
+        "start": {
+          "running": true,
+          "port": 47821,
+          "url": "http://127.0.0.1:47821",
+          "eventCount": 0
+        },
+        "health": {
+          "ok": true,
+          "backend": "rust"
+        },
+        "healthStatus": 200,
+        "wrongSecretStatus": 401,
+        "wrongSecretBody": "{\"ok\":false,\"error\":\"unauthorized webhook\"}",
+        "acceptedStatus": 202,
+        "acceptedBody": {
+          "ok": true,
+          "queued": true
+        },
+        "eventListed": true,
+        "eventHookIdMatches": true,
+        "eventPayloadMarkerMatches": true,
+        "eventCount": 1
+      },
+      "smokeCheck": {
+        "exitCode": 0,
+        "output": [
+          "PASS  ox-ctx --doctor — ox-ctx v0.8.12 doctor",
+          "PASS  SSE health (127.0.0.1:48125) — running=true port=48125 subscribers=1 buffered=3",
+          "PASS  SSE /events stream — 200 text/event-stream origin=http://127.0.0.1:5173",
+          "PASS  SSE disallowed Origin rejected — 403 for unlisted Origin",
+          "PASS  relay health (127.0.0.1:48120) — service=kova-agent-relay-rust",
+          "PASS  webhook health (127.0.0.1:47821) — backend=rust",
+          "",
+          "summary: 6 pass, 0 fail, 0 skip"
+        ]
+      },
+      "checkpoint": {
+        "id": "cp-1798058286242-1",
+        "label": "smoke-e2e",
+        "commit": "b7d1f10bb8166981fd9f6cab3bd7599a5749cec9",
+        "restoredReturn": "cp-1798058286242-1",
+        "trackedAfter": "\"two\\n\"",
+        "trackedRestored": true,
+        "untrackedPreserved": true,
+        "commitCount": 1,
+        "historyUnpolluted": true,
+        "refsContainCheckpoint": true,
+        "checkpointListed": true
+      },
+      "evals": {
+        "benchmark": {
+          "filesScanned": 148,
+          "repoMapBytes": 11861,
+          "firstCallMs": 113,
+          "cachedCallMs": 130,
+          "secondCallWasCached": true,
+          "trimSavedPct": 90.53607
+        },
+        "run": {
+          "id": "eval-1798058288934-1",
+          "label": "smoke-e2e-20261224",
+          "passed": 3,
+          "total": 3,
+          "passRatePct": 100,
+          "durationMs": 228,
+          "repoMapBytes": 11861,
+          "trimSavedPct": 90.53607,
+          "cases": [
+            {
+              "name": "repo_map",
+              "ok": true,
+              "durationMs": 111,
+              "detail": "148 files, 11861 bytes (capped)"
+            },
+            {
+              "name": "trim_output",
+              "ok": true,
+              "durationMs": 0,
+              "detail": "saved 90.5% (1511 -> 143 bytes)"
+            },
+            {
+              "name": "symbol_search",
+              "ok": true,
+              "durationMs": 116,
+              "detail": "30 hit(s)"
+            }
+          ]
+        }
+      }
+    },
+    "cleanup": {
+      "secretDeleted": true,
+      "webhookStopped": true,
+      "relayStopped": true,
+      "sseStopped": true
+    },
+    "cdpTarget": {
+      "title": "KOVA AGENT (Vite dev page)",
+      "url": "http://127.0.0.1:5173/"
+    },
+    "result": "PASS",
+    "finishedAt": "2026-12-23T20:38:09.070Z"
+  },
+  "relayAuthAndRestart": {
+    "issue": 68,
+    "setup": {
+      "issue": 68,
+      "phase": "setup",
+      "startedAt": "2026-12-23T20:38:09.389Z",
+      "cdpTarget": {
+        "url": "http://127.0.0.1:5173/"
+      },
+      "secretsBefore": {
+        "count": 0,
+        "relayTokenPresent": false
+      },
+      "secretSet": {
+        "name": "relay_token",
+        "present": true
+      },
+      "relayStart": {
+        "running": true,
+        "host": "127.0.0.1",
+        "port": 48120,
+        "url": "http://127.0.0.1:48120",
+        "authEnabled": true
+      },
+      "relayAuth": {
+        "healthStatus": 200,
+        "health": {
+          "ok": true,
+          "service": "kova-agent-relay-rust"
+        },
+        "unauthGetStatus": 401,
+        "unauthGetBody": "{\"ok\":false,\"error\":\"unauthorized\"}",
+        "authGetStatus": 200,
+        "unauthPostStatus": 401,
+        "authPostStatus": 202,
+        "authPostOk": true,
+        "authPostMessage": {
+          "workspaceId": "smoke-auth-20261224",
+          "roomId": "relay-persist-20261224",
+          "bodyMatchesMarker": true
+        },
+        "authGetBodyContainsMarker": true,
+        "ipcMessagesContainMarker": true,
+        "ipcRoomsIncludeRoom": true,
+        "statusKeys": [
+          "authEnabled",
+          "host",
+          "port",
+          "rooms",
+          "running",
+          "totalMessages",
+          "url"
+        ]
+      },
+      "result": "PASS",
+      "finishedAt": "2026-12-23T20:38:09.956Z"
+    },
+    "verify": {
+      "issue": 68,
+      "phase": "verify",
+      "startedAt": "2026-12-23T20:38:15.648Z",
+      "cdpTarget": {
+        "url": "http://127.0.0.1:5173/"
+      },
+      "restartPersistence": {
+        "tokenStillInVault": true,
+        "relayStart": {
+          "running": true,
+          "port": 48120,
+          "authEnabled": true
+        },
+        "healthStatus": 200,
+        "health": {
+          "ok": true,
+          "service": "kova-agent-relay-rust"
+        },
+        "unauthGetStatus": 401,
+        "authGetStatus": 200,
+        "persistedMessageCount": 1,
+        "persistedMessage": {
+          "workspaceId": "smoke-auth-20261224",
+          "roomId": "relay-persist-20261224",
+          "sender": "smoke",
+          "bodyMatchesMarker": true
+        },
+        "ipcMessagesContainMarker": true,
+        "relayDbExists": true,
+        "relayDbSizeBytes": 20480
+      },
+      "cleanup": {
+        "relayStopped": true,
+        "relayTokenDeleted": true,
+        "relayTokenAbsentAfter": true
+      },
+      "result": "PASS",
+      "finishedAt": "2026-12-23T20:38:16.015Z"
+    },
+    "result": "PASS",
+    "finishedAt": "2026-12-23T20:38:16.015Z"
+  }
+}
