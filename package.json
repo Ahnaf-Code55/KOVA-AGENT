@@ -95,7 +95,8 @@
   },
   "overrides": {
     "app-builder-lib": {
-      "@electron/rebuild": "$@electron/rebuild"
+      "@electron/rebuild": "$@electron/rebuild",
+      "semver@~7.7.3": "7.8.6"
     },
     "tunnelmole": {
       "toml": "5.0.1"
