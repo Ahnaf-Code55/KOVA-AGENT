@@ -8,7 +8,7 @@
   },
   "description": "KOVA AGENT is a shared virtual office for people and their AI teammates.",
   "main": "out/main/index.js",
-  "author": "OQVIAN (based on Munder Difflin by Chaitanya Giri)",
+  "author": "OQVIAN",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build && npm run copy:main-assets",
