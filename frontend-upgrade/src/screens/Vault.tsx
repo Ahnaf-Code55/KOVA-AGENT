@@ -6,7 +6,7 @@ type Backend = { backend: string; osKeychainAvailable: boolean; osKeychainBacken
 type Cache = { cacheDir: string; files: number; bytes: number };
 
 export default function Vault() {
-  const [secrets, setSecrets] = useState<Secret[]>([]);
+  const [secrets, setSecrets] = useState<Secret[] | null>(null);
   const [backend, setBackend] = useState<Backend | null>(null);
   const [cache, setCache] = useState<Cache | null>(null);
   const [name, setName] = useState('');
@@ -43,14 +43,14 @@ export default function Vault() {
         <p>Saved values cannot be viewed here. Setting an existing name replaces its value.</p>
         <form onSubmit={event => {
           event.preventDefault();
-          if (secrets.some(secret => secret.name === name) && !window.confirm(`Replace secret ${name}?`)) return;
+          if (!window.confirm(`Save secret ${name}? An existing value with this name will be replaced.`)) return;
           void run(async () => { await invoke('secrets_set', { name, value }); setValue(''); });
         }}>
           <label>Secret name <input required disabled={busy} value={name} onChange={event => setName(event.target.value)} autoComplete="off" /></label>
           <label>Secret value <input required disabled={busy} type="password" value={value} onChange={event => setValue(event.target.value)} autoComplete="new-password" /></label>
           <button disabled={busy} type="submit">Save secret</button>
         </form>
-        {secrets.length ? <ul>{secrets.map(secret => <li key={secret.name}>{secret.name} <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete secret ${secret.name}?`)) void run(() => invoke('secrets_delete', { name: secret.name })); }}>Delete</button></li>)}</ul> : <p>No saved secrets.</p>}
+        {secrets === null ? <p>{error ? "Secret list unavailable." : "Loading secrets…"}</p> : secrets.length ? <ul>{secrets.map(secret => <li key={secret.name}>{secret.name} <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete secret ${secret.name}?`)) void run(() => invoke('secrets_delete', { name: secret.name })); }}>Delete</button></li>)}</ul> : <p>No saved secrets.</p>}
       </section>
       <section><h2>Context cache</h2>{cache && <p>{cache.files} files, {cache.bytes} bytes</p>}
         <button disabled={busy} type="button" onClick={() => { if (window.confirm('Clear the context cache?')) void run(() => invoke('ox_cache_clear')); }}>Clear cache</button>

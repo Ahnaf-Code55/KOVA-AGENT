@@ -14,7 +14,7 @@ export default function Checkpoints() {
   const repoCwd = path.trim();
   async function run(action: 'list' | 'save' | 'restore', id?: string) {
     if (!available || !repoCwd || busy) return;
-    if (action === 'restore' && (!id || loadedPath !== repoCwd || !window.confirm(`Restore checkpoint ${id} in ${repoCwd}? This overwrites tracked files and can discard current changes. Untracked files are not included. Make a backup first.`))) return;
+    if (action === 'restore' && (!id || loadedPath !== repoCwd || !window.confirm(`Restore checkpoint ${id} in ${repoCwd}? This can overwrite tracked and untracked files, change the staging area, and discard current changes. Make a backup first.`))) return;
     setBusy(true);
     setMessage('');
     let completed = false;
@@ -25,7 +25,7 @@ export default function Checkpoints() {
       const result = await invoke<Checkpoint[]>('checkpoint_list', { repoCwd });
       setItems(result);
       setLoadedPath(repoCwd);
-      setMessage(action === 'save' ? 'Checkpoint saved.' : action === 'restore' ? 'Tracked files restored.' : 'Checkpoints loaded.');
+      setMessage(action === 'save' ? 'Checkpoint saved.' : action === 'restore' ? 'Checkpoint files applied. Review the working tree and staging area.' : 'Checkpoints loaded.');
     } catch (error) {
       setItems([]);
       setLoadedPath('');
@@ -34,7 +34,7 @@ export default function Checkpoints() {
   }
   return <main className="kova-diagnostics">
     <h1>Checkpoints</h1>
-    <p>Save tracked changes in a Git repository. Untracked files are not included. Restoring can overwrite tracked changes.</p>
+    <p>Snapshots include tracked changes only. Restoring can overwrite tracked and untracked files and change the staging area. Descriptions and dates may reflect the underlying Git commit.</p>
     {!available && <p role="status">Available in the Tauri desktop app.</p>}
     <label>Repository path <input value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); }} disabled={busy} /></label>{' '}
     <button type="button" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>Load checkpoints</button>
