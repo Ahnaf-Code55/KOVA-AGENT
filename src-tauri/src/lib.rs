@@ -51,12 +51,13 @@ pub fn run() {
         comms::CommsDbState::init().expect("failed to initialize KOVA AGENT comms database");
     let usage_state =
         usage::UsageDbState::init().expect("failed to initialize KOVA AGENT usage database");
+    let relay_state =
+        relay::RelayState::init().expect("failed to initialize KOVA AGENT relay database");
 
     tauri::Builder::default()
         .manage(config::ConfigLock::default())
         .manage(audit::AuditLock::default())
         .manage(pty::PtyManager::default())
-        .manage(relay::RelayState::default())
         .manage(harness::HarnessLock::default())
         .manage(governor::GovernorLock::default())
         .manage(evals::EvalsLock::default())
@@ -67,6 +68,7 @@ pub fn run() {
         .manage(db_state)
         .manage(comms_state)
         .manage(usage_state)
+        .manage(relay_state)
         .invoke_handler(tauri::generate_handler![
             app_info,
             hive::hive_health,

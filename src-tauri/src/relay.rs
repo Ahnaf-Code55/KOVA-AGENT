@@ -1,9 +1,11 @@
 use crate::util::now_epoch_ms;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -17,8 +19,6 @@ const MAX_ROOMS: usize = 64;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 static RELAY_SEQ: AtomicU64 = AtomicU64::new(1);
 
-type RoomKey = (String, String);
-type RoomStore = HashMap<RoomKey, Vec<RelayMessage>>;
 type RequestParts = (String, String, Option<String>, Option<String>, String);
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -50,17 +50,40 @@ struct RelayThread {
     handle: Option<JoinHandle<()>>,
 }
 
-#[derive(Default)]
 pub struct RelayState {
     running: Arc<AtomicBool>,
     host: Arc<Mutex<String>>,
     port: Arc<Mutex<u16>>,
     auth_enabled: Arc<AtomicBool>,
-    rooms: Arc<Mutex<RoomStore>>,
+    db: Arc<Mutex<Connection>>,
     thread: Mutex<Option<RelayThread>>,
 }
 
 impl RelayState {
+    pub fn init() -> Result<Self, String> {
+        let base = dirs::data_local_dir()
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| "Unable to locate data directory".to_string())?;
+        let dir = base.join("kova-agent");
+        fs::create_dir_all(&dir).map_err(|e| format!("mkdir failed: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+        let db_path: PathBuf = dir.join("relay.db");
+        let conn = Connection::open(db_path).map_err(|e| format!("relay db open failed: {e}"))?;
+        init_schema(&conn).map_err(|e| format!("relay schema init failed: {e}"))?;
+        Ok(Self {
+            running: Arc::default(),
+            host: Arc::default(),
+            port: Arc::default(),
+            auth_enabled: Arc::default(),
+            db: Arc::new(Mutex::new(conn)),
+            thread: Mutex::new(None),
+        })
+    }
+
     pub fn stop(&self) {
         let taken = self.thread.lock().ok().and_then(|mut g| g.take());
         if let Some(mut t) = taken {
@@ -71,6 +94,26 @@ impl RelayState {
         }
         self.running.store(false, Ordering::Relaxed);
     }
+}
+
+fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA busy_timeout = 5000;
+
+         CREATE TABLE IF NOT EXISTS relay_messages (
+           seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+           id           TEXT NOT NULL UNIQUE,
+           workspace_id TEXT NOT NULL,
+           room_id      TEXT NOT NULL,
+           sender       TEXT NOT NULL,
+           body         TEXT NOT NULL,
+           sent_at      INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_relay_room_seq
+           ON relay_messages (workspace_id, room_id, seq DESC);",
+    )
 }
 
 struct RunningGuard(Arc<AtomicBool>);
@@ -96,8 +139,12 @@ fn valid_workspace_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+fn db_err(e: impl std::fmt::Display) -> String {
+    format!("relay db error: {e}")
+}
+
 fn push_room_message(
-    rooms: &Mutex<RoomStore>,
+    db: &Mutex<Connection>,
     workspace_id: &str,
     room_id: &str,
     sender: &str,
@@ -114,30 +161,65 @@ fn push_room_message(
         return Err("empty body".to_string());
     }
     let seq = RELAY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let now = now_epoch_ms();
     let msg = RelayMessage {
-        id: format!("rel-{}-{seq}", now_epoch_ms()),
+        id: format!("rel-{now}-{seq}"),
         workspace_id: workspace_id.to_string(),
         room_id: room_id.to_string(),
         sender: sender.chars().take(64).collect(),
         body: text.chars().take(8192).collect(),
-        sent_at: now_epoch_ms(),
+        sent_at: now,
     };
-    let mut map = rooms.lock().map_err(|_| "rooms lock poisoned".to_string())?;
-    let key = (workspace_id.to_string(), room_id.to_string());
-    if !map.contains_key(&key) && map.len() >= MAX_ROOMS {
-        return Err("room limit".to_string());
+    let conn = db
+        .lock()
+        .map_err(|_| "relay db lock poisoned".to_string())?;
+    let room_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = ?1 AND room_id = ?2",
+            params![workspace_id, room_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if room_rows == 0 {
+        let room_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM (SELECT DISTINCT workspace_id, room_id FROM relay_messages)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if room_count >= MAX_ROOMS as i64 {
+            return Err("room limit".to_string());
+        }
     }
-    let list = map.entry(key).or_default();
-    list.push(msg.clone());
-    if list.len() > MAX_MESSAGES_PER_ROOM {
-        let drop_n = list.len() - MAX_MESSAGES_PER_ROOM;
-        list.drain(0..drop_n);
-    }
+    conn.execute(
+        "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            msg.id,
+            msg.workspace_id,
+            msg.room_id,
+            msg.sender,
+            msg.body,
+            msg.sent_at as i64
+        ],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "DELETE FROM relay_messages
+         WHERE workspace_id = ?1 AND room_id = ?2 AND seq NOT IN (
+           SELECT seq FROM relay_messages
+           WHERE workspace_id = ?1 AND room_id = ?2
+           ORDER BY seq DESC LIMIT ?3
+         )",
+        params![workspace_id, room_id, MAX_MESSAGES_PER_ROOM as i64],
+    )
+    .map_err(db_err)?;
     Ok(msg)
 }
 
 fn read_room_messages(
-    rooms: &Mutex<RoomStore>,
+    db: &Mutex<Connection>,
     workspace_id: &str,
     room_id: &str,
     limit: usize,
@@ -149,30 +231,61 @@ fn read_room_messages(
         return Err("invalid room id".to_string());
     }
     let take = limit.clamp(1, MAX_MESSAGES_PER_ROOM);
-    let map = rooms.lock().map_err(|_| "rooms lock poisoned".to_string())?;
-    let msgs = map
-        .get(&(workspace_id.to_string(), room_id.to_string()))
-        .cloned()
-        .unwrap_or_default();
-    let start = msgs.len().saturating_sub(take);
-    Ok(msgs[start..].to_vec())
+    let conn = db
+        .lock()
+        .map_err(|_| "relay db lock poisoned".to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, room_id, sender, body, sent_at
+             FROM relay_messages
+             WHERE workspace_id = ?1 AND room_id = ?2
+             ORDER BY seq DESC LIMIT ?3",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![workspace_id, room_id, take as i64], |r| {
+            Ok(RelayMessage {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                room_id: r.get(2)?,
+                sender: r.get(3)?,
+                body: r.get(4)?,
+                sent_at: r.get::<_, i64>(5)? as u64,
+            })
+        })
+        .map_err(db_err)?;
+    let mut msgs = rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+    msgs.reverse();
+    Ok(msgs)
 }
 
-fn list_workspace_rooms(
-    rooms: &Mutex<RoomStore>,
-    workspace_id: &str,
-) -> Result<Vec<String>, String> {
+fn list_workspace_rooms(db: &Mutex<Connection>, workspace_id: &str) -> Result<Vec<String>, String> {
     if !valid_workspace_id(workspace_id) {
         return Err("invalid workspace id".to_string());
     }
-    let map = rooms.lock().map_err(|_| "rooms lock poisoned".to_string())?;
-    let mut ids: Vec<String> = map
-        .keys()
-        .filter_map(|(w, r)| if w == workspace_id { Some(r.clone()) } else { None })
-        .collect();
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
+    let conn = db
+        .lock()
+        .map_err(|_| "relay db lock poisoned".to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT room_id FROM relay_messages
+             WHERE workspace_id = ?1 ORDER BY room_id ASC",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![workspace_id], |r| r.get::<_, String>(0))
+        .map_err(db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+}
+
+fn status_counts(conn: &Connection) -> Result<(usize, usize), rusqlite::Error> {
+    let rooms: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM (SELECT DISTINCT workspace_id, room_id FROM relay_messages)",
+        [],
+        |r| r.get(0),
+    )?;
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))?;
+    Ok((rooms.max(0) as usize, total.max(0) as usize))
 }
 
 fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
@@ -289,7 +402,13 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
         }
     }
     body.truncate(content_len);
-    Some((method, path, auth_header, workspace, String::from_utf8_lossy(&body).to_string()))
+    Some((
+        method,
+        path,
+        auth_header,
+        workspace,
+        String::from_utf8_lossy(&body).to_string(),
+    ))
 }
 
 #[tauri::command]
@@ -305,9 +424,10 @@ pub fn relay_status(state: State<'_, RelayState>) -> RelayStatus {
     let port = state.port.lock().map(|p| *p).unwrap_or(DEFAULT_RELAY_PORT);
     let auth_enabled = state.auth_enabled.load(Ordering::Relaxed);
     let (rooms, total_messages) = state
-        .rooms
+        .db
         .lock()
-        .map(|m| (m.len(), m.values().map(|v| v.len()).sum()))
+        .ok()
+        .and_then(|conn| status_counts(&conn).ok())
         .unwrap_or((0, 0));
     RelayStatus {
         running,
@@ -331,7 +451,7 @@ pub fn relay_list_rooms(
     state: State<'_, RelayState>,
     workspace_id: String,
 ) -> Result<Vec<String>, String> {
-    list_workspace_rooms(&state.rooms, &workspace_id)
+    list_workspace_rooms(&state.db, &workspace_id)
 }
 
 #[tauri::command]
@@ -342,7 +462,7 @@ pub fn relay_list_messages(
     limit: Option<usize>,
 ) -> Result<Vec<RelayMessage>, String> {
     read_room_messages(
-        &state.rooms,
+        &state.db,
         &workspace_id,
         &room_id,
         limit.unwrap_or(MAX_MESSAGES_PER_ROOM),
@@ -358,8 +478,11 @@ pub fn relay_send_message(
     sender: String,
     body: String,
 ) -> Result<RelayMessage, String> {
-    let msg = push_room_message(&state.rooms, &workspace_id, &room_id, &sender, &body)?;
-    let _ = app.emit(format!("relay:message:{workspace_id}").as_str(), msg.clone());
+    let msg = push_room_message(&state.db, &workspace_id, &room_id, &sender, &body)?;
+    let _ = app.emit(
+        format!("relay:message:{workspace_id}").as_str(),
+        msg.clone(),
+    );
     let _ = app.emit("relay:message", msg.clone());
     Ok(msg)
 }
@@ -411,7 +534,7 @@ pub fn relay_start(
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = stop.clone();
     let running_flag = state.running.clone();
-    let rooms = state.rooms.clone();
+    let db = state.db.clone();
 
     let handle = std::thread::spawn(move || {
         let _guard = RunningGuard(running_flag);
@@ -453,24 +576,35 @@ pub fn relay_start(
                     if let Some(rest) = path.strip_prefix("/rooms/") {
                         let room_id = rest.trim_end_matches("/messages").trim_matches('/');
                         if !valid_workspace_id(workspace) || !valid_room_id(room_id) {
-                            send_json(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"invalid workspace or room id"}"#);
+                            send_json(
+                                &mut stream,
+                                "400 Bad Request",
+                                r#"{"ok":false,"error":"invalid workspace or room id"}"#,
+                            );
                         } else if method == "GET" {
-                            let msgs = rooms
-                                .lock()
-                                .ok()
-                                .and_then(|m| m.get(&(workspace.to_string(), room_id.to_string())).cloned())
-                                .unwrap_or_default();
-                            let out = json!({ "ok": true, "roomId": room_id, "messages": msgs }).to_string();
+                            let msgs =
+                                read_room_messages(&db, workspace, room_id, MAX_MESSAGES_PER_ROOM)
+                                    .unwrap_or_default();
+                            let out = json!({ "ok": true, "roomId": room_id, "messages": msgs })
+                                .to_string();
                             send_json(&mut stream, "200 OK", &out);
                         } else if method == "POST" {
-                            let v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                            let v: Value =
+                                serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
                             let sender = v.get("sender").and_then(|x| x.as_str()).unwrap_or("peer");
                             let text = v.get("body").and_then(|x| x.as_str()).unwrap_or("");
-                            match push_room_message(&rooms, workspace, room_id, sender, text) {
+                            match push_room_message(&db, workspace, room_id, sender, text) {
                                 Ok(msg) => {
-                                    let _ = app.emit(format!("relay:message:{workspace}").as_str(), msg.clone());
+                                    let _ = app.emit(
+                                        format!("relay:message:{workspace}").as_str(),
+                                        msg.clone(),
+                                    );
                                     let _ = app.emit("relay:message", msg.clone());
-                                    send_json(&mut stream, "202 Accepted", &json!({ "ok": true, "message": msg }).to_string());
+                                    send_json(
+                                        &mut stream,
+                                        "202 Accepted",
+                                        &json!({ "ok": true, "message": msg }).to_string(),
+                                    );
                                 }
                                 Err(err) => {
                                     let status = if err == "room limit" {
@@ -478,7 +612,11 @@ pub fn relay_start(
                                     } else {
                                         "400 Bad Request"
                                     };
-                                    send_json(&mut stream, status, &json!({ "ok": false, "error": err }).to_string());
+                                    send_json(
+                                        &mut stream,
+                                        status,
+                                        &json!({ "ok": false, "error": err }).to_string(),
+                                    );
                                 }
                             }
                         } else {
@@ -508,6 +646,32 @@ pub fn relay_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static TEST_DB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn test_db() -> Mutex<Connection> {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        Mutex::new(conn)
+    }
+
+    fn temp_db_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "kova-relay-test-{}-{}-{}.db",
+            std::process::id(),
+            now_epoch_ms(),
+            TEST_DB_SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn cleanup_db(path: &std::path::Path) {
+        let _ = fs::remove_file(path);
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
 
     #[test]
     fn valid_room_id_blocks_traversal() {
@@ -541,102 +705,185 @@ mod tests {
 
     #[test]
     fn room_isolation_and_message_validation() {
-        let rooms = Mutex::new(HashMap::new());
+        let db = test_db();
 
-        let m1 = push_room_message(&rooms, "ws-1", "room-a", "alice", "hello").unwrap();
+        let m1 = push_room_message(&db, "ws-1", "room-a", "alice", "hello").unwrap();
         assert_eq!(m1.workspace_id, "ws-1");
         assert_eq!(m1.room_id, "room-a");
         assert_eq!(m1.sender, "alice");
         assert_eq!(m1.body, "hello");
-        let m2 = push_room_message(&rooms, "ws-1", "room-b", "bob", "hi").unwrap();
+        let m2 = push_room_message(&db, "ws-1", "room-b", "bob", "hi").unwrap();
         assert_eq!(m2.workspace_id, "ws-1");
         assert_eq!(m2.room_id, "room-b");
 
         // room-b messages do not leak into room-a and vice versa
-        let a_msgs = read_room_messages(&rooms, "ws-1", "room-a", 10).unwrap();
+        let a_msgs = read_room_messages(&db, "ws-1", "room-a", 10).unwrap();
         assert_eq!(a_msgs.len(), 1);
         assert_eq!(a_msgs[0].id, m1.id);
-        let b_msgs = read_room_messages(&rooms, "ws-1", "room-b", 10).unwrap();
+        let b_msgs = read_room_messages(&db, "ws-1", "room-b", 10).unwrap();
         assert_eq!(b_msgs.len(), 1);
         assert_eq!(b_msgs[0].id, m2.id);
 
         // invalid workspace / room ids rejected for both write and read
-        assert!(push_room_message(&rooms, "../evil", "room-a", "x", "y").is_err());
-        assert!(push_room_message(&rooms, "", "room-a", "x", "y").is_err());
-        assert!(push_room_message(&rooms, "ws-1", "../evil", "x", "y").is_err());
-        assert!(read_room_messages(&rooms, "../evil", "room-a", 10).is_err());
-        assert!(read_room_messages(&rooms, "ws-1", "../evil", 10).is_err());
+        assert!(push_room_message(&db, "../evil", "room-a", "x", "y").is_err());
+        assert!(push_room_message(&db, "", "room-a", "x", "y").is_err());
+        assert!(push_room_message(&db, "ws-1", "../evil", "x", "y").is_err());
+        assert!(read_room_messages(&db, "../evil", "room-a", 10).is_err());
+        assert!(read_room_messages(&db, "ws-1", "../evil", 10).is_err());
 
         // empty / whitespace-only body rejected
-        assert!(push_room_message(&rooms, "ws-1", "room-a", "x", "").is_err());
-        assert!(push_room_message(&rooms, "ws-1", "room-a", "x", "   ").is_err());
+        assert!(push_room_message(&db, "ws-1", "room-a", "x", "").is_err());
+        assert!(push_room_message(&db, "ws-1", "room-a", "x", "   ").is_err());
 
         // sender truncated to 64 chars, body truncated to 8192 chars
         let long_sender = "x".repeat(100);
-        let m3 = push_room_message(&rooms, "ws-1", "room-a", &long_sender, "t").unwrap();
+        let m3 = push_room_message(&db, "ws-1", "room-a", &long_sender, "t").unwrap();
         assert_eq!(m3.sender.len(), 64);
         let long_body = "z".repeat(9000);
-        let m4 = push_room_message(&rooms, "ws-1", "room-a", "s", &long_body).unwrap();
+        let m4 = push_room_message(&db, "ws-1", "room-a", "s", &long_body).unwrap();
         assert_eq!(m4.body.len(), 8192);
     }
 
     #[test]
     fn room_message_limit_caps_history() {
-        let rooms = Mutex::new(HashMap::new());
+        let db = test_db();
         for i in 0..205u32 {
-            push_room_message(&rooms, "ws-1", "room-a", "sender", &format!("msg {i}")).unwrap();
+            push_room_message(&db, "ws-1", "room-a", "sender", &format!("msg {i}")).unwrap();
         }
 
-        let msgs = read_room_messages(&rooms, "ws-1", "room-a", 200).unwrap();
+        let msgs = read_room_messages(&db, "ws-1", "room-a", 200).unwrap();
         assert_eq!(msgs.len(), 200);
         assert_eq!(msgs[0].body, "msg 5");
         assert_eq!(msgs[199].body, "msg 204");
 
         // limit clamps: 0 -> 1, oversize -> MAX_MESSAGES_PER_ROOM
-        let one = read_room_messages(&rooms, "ws-1", "room-a", 0).unwrap();
+        let one = read_room_messages(&db, "ws-1", "room-a", 0).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].body, "msg 204");
-        let big = read_room_messages(&rooms, "ws-1", "room-a", 9999).unwrap();
+        let big = read_room_messages(&db, "ws-1", "room-a", 9999).unwrap();
         assert_eq!(big.len(), 200);
         assert_eq!(big[0].body, "msg 5");
     }
 
     #[test]
     fn workspace_boundary_isolates_rooms_and_messages() {
-        let rooms = Mutex::new(HashMap::new());
+        let db = test_db();
 
         // same room_id in two workspaces never leaks messages
-        push_room_message(&rooms, "company", "general", "alice", "secret-a").unwrap();
-        push_room_message(&rooms, "personal", "general", "bob", "secret-b").unwrap();
+        push_room_message(&db, "company", "general", "alice", "secret-a").unwrap();
+        push_room_message(&db, "personal", "general", "bob", "secret-b").unwrap();
 
-        let company_msgs = read_room_messages(&rooms, "company", "general", 10).unwrap();
+        let company_msgs = read_room_messages(&db, "company", "general", 10).unwrap();
         assert_eq!(company_msgs.len(), 1);
         assert_eq!(company_msgs[0].body, "secret-a");
         assert_eq!(company_msgs[0].workspace_id, "company");
-        let personal_msgs = read_room_messages(&rooms, "personal", "general", 10).unwrap();
+        let personal_msgs = read_room_messages(&db, "personal", "general", 10).unwrap();
         assert_eq!(personal_msgs.len(), 1);
         assert_eq!(personal_msgs[0].body, "secret-b");
         assert_eq!(personal_msgs[0].workspace_id, "personal");
 
         // list_workspace_rooms('company') never returns rooms created only in 'personal'
-        let company_rooms = list_workspace_rooms(&rooms, "company").unwrap();
+        let company_rooms = list_workspace_rooms(&db, "company").unwrap();
         assert_eq!(company_rooms, vec!["general".to_string()]);
-        push_room_message(&rooms, "personal", "personal-only", "bob", "x").unwrap();
-        let company_rooms = list_workspace_rooms(&rooms, "company").unwrap();
+        push_room_message(&db, "personal", "personal-only", "bob", "x").unwrap();
+        let company_rooms = list_workspace_rooms(&db, "company").unwrap();
         assert!(!company_rooms.contains(&"personal-only".to_string()));
-        let personal_rooms = list_workspace_rooms(&rooms, "personal").unwrap();
+        let personal_rooms = list_workspace_rooms(&db, "personal").unwrap();
         assert!(personal_rooms.contains(&"general".to_string()));
         assert!(personal_rooms.contains(&"personal-only".to_string()));
 
         // invalid workspace ids rejected on read, write, and list
-        assert!(push_room_message(&rooms, "../evil", "r", "x", "y").is_err());
-        assert!(push_room_message(&rooms, "", "r", "x", "y").is_err());
-        assert!(push_room_message(&rooms, "a/b", "r", "x", "y").is_err());
-        assert!(read_room_messages(&rooms, "../evil", "r", 10).is_err());
-        assert!(read_room_messages(&rooms, "", "r", 10).is_err());
-        assert!(read_room_messages(&rooms, "a/b", "r", 10).is_err());
-        assert!(list_workspace_rooms(&rooms, "../evil").is_err());
-        assert!(list_workspace_rooms(&rooms, "").is_err());
-        assert!(list_workspace_rooms(&rooms, "a/b").is_err());
+        assert!(push_room_message(&db, "../evil", "r", "x", "y").is_err());
+        assert!(push_room_message(&db, "", "r", "x", "y").is_err());
+        assert!(push_room_message(&db, "a/b", "r", "x", "y").is_err());
+        assert!(read_room_messages(&db, "../evil", "r", 10).is_err());
+        assert!(read_room_messages(&db, "", "r", 10).is_err());
+        assert!(read_room_messages(&db, "a/b", "r", 10).is_err());
+        assert!(list_workspace_rooms(&db, "../evil").is_err());
+        assert!(list_workspace_rooms(&db, "").is_err());
+        assert!(list_workspace_rooms(&db, "a/b").is_err());
+    }
+
+    #[test]
+    fn global_room_limit_caps_distinct_rooms() {
+        let db = test_db();
+        for i in 0..MAX_ROOMS {
+            push_room_message(&db, "ws-1", &format!("room-{i}"), "alice", "hi").unwrap();
+        }
+        assert_eq!(
+            push_room_message(&db, "ws-1", "room-overflow", "alice", "hi").unwrap_err(),
+            "room limit"
+        );
+        assert_eq!(
+            push_room_message(&db, "ws-2", "room-0", "alice", "hi").unwrap_err(),
+            "room limit"
+        );
+        // existing room still accepts messages at capacity
+        let msg = push_room_message(&db, "ws-1", "room-0", "alice", "still works").unwrap();
+        assert_eq!(msg.body, "still works");
+        let counts = status_counts(&db.lock().unwrap()).unwrap();
+        assert_eq!(counts, (MAX_ROOMS, MAX_ROOMS + 1));
+    }
+
+    #[test]
+    fn relay_persists_across_reopen() {
+        let path = temp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            push_room_message(&db, "ws-1", "room-a", "alice", "first").unwrap();
+            push_room_message(&db, "ws-1", "room-a", "bob", "second").unwrap();
+            push_room_message(&db, "ws-1", "room-b", "alice", "other").unwrap();
+            push_room_message(&db, "ws-2", "room-a", "carol", "elsewhere").unwrap();
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+
+            let msgs = read_room_messages(&db, "ws-1", "room-a", 10).unwrap();
+            let bodies: Vec<&str> = msgs.iter().map(|m| m.body.as_str()).collect();
+            assert_eq!(bodies, vec!["first", "second"]);
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-1").unwrap(),
+                vec!["room-a".to_string(), "room-b".to_string()]
+            );
+            let other_room = read_room_messages(&db, "ws-1", "room-b", 10).unwrap();
+            assert_eq!(other_room[0].body, "other");
+            let other_ws = read_room_messages(&db, "ws-2", "room-a", 10).unwrap();
+            assert_eq!(other_ws[0].body, "elsewhere");
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (3, 4));
+
+            push_room_message(&db, "ws-1", "room-a", "bob", "third").unwrap();
+            let msgs = read_room_messages(&db, "ws-1", "room-a", 10).unwrap();
+            assert_eq!(msgs.len(), 3);
+            assert_eq!(msgs[2].body, "third");
+        }
+        cleanup_db(&path);
+    }
+
+    #[test]
+    fn relay_pruning_persists_across_reopen() {
+        let path = temp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            for i in 0..205u32 {
+                push_room_message(&db, "ws-1", "room-a", "sender", &format!("m{i}")).unwrap();
+            }
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (1, 200));
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            let msgs = read_room_messages(&db, "ws-1", "room-a", 200).unwrap();
+            assert_eq!(msgs.len(), 200);
+            assert_eq!(msgs[0].body, "m5");
+            assert_eq!(msgs[199].body, "m204");
+        }
+        cleanup_db(&path);
     }
 }
