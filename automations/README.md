@@ -9,7 +9,7 @@ This folder holds ready-to-use templates for KOVA's local automation surfaces:
 | **Webhook Trigger Pack** | [`webhooks/`](webhooks/README.md) | Trigger metadata, sample payloads, and cross-platform send scripts for the local Rust webhook server (`127.0.0.1:47821`). |
 | **Scheduled Routines Pack** | [`routines.example.json`](routines.example.json) · [`ROUTINES.md`](ROUTINES.md) | Declarative recurring routines (daily repo health, cache stats, eval run, weekly scoreboard) for `<hive>/routines.json`. |
 | **End-to-End Smoke Checklist** | [`E2E-SMOKE-CHECKLIST.md`](E2E-SMOKE-CHECKLIST.md) · [`smoke-check.mjs`](smoke-check.mjs) | Release verification for `ox-ctx`, SSE stream, relay, webhooks, and checkpoint save/restore. |
-| **DeskDive / FreeFall recipes** | [`../docs/DESKTOP-CONTROL.md`](../docs/DESKTOP-CONTROL.md) | Opt-in desktop-control setup, safety rules, and workflow recipes. |
+| **DeskDive / FreeFall recipes** | [`../docs/DESKTOP-CONTROL.md`](../docs/DESKTOP-CONTROL.md) · [`desktop/`](desktop/README.md) | Opt-in desktop-control setup, safety rules, workflow recipes, and the reproducible Windows test kit (DeskDive MCP fixture test + FreeFall offline dry-run demo). |
 
 ## Current backend reality (read before using)
 

@@ -92,7 +92,7 @@ Use a coding agent with DeskDive connected to walk a running KOVA desktop build 
   3. Pause/resume with `session_status` / `session_resume` if the operator takes over; use `session_stop` as soon as the walkthrough ends or anything unexpected appears.
 - **Expected evidence:** list of screens visited, observed version string, screenshot/annotation references recorded by the operator, any errors reproduced. Cross-check with [`automations/E2E-SMOKE-CHECKLIST.md`](../automations/E2E-SMOKE-CHECKLIST.md) health checks.
 - **Stop / rollback:** physical mouse/keyboard takeover or double-`Escape`; close the QA build. The recipe is read-only for the repo (no terminal/file MCP tools required).
-- **Test status:** documented against DeskDive v0.4.2 upstream docs (2026-12-24); **not executed in this environment** (DeskDive is not installed and no interactive GUI session was automated).
+- **Test status:** **MCP mechanics tested on Windows 11 (2026-12-24, DeskDive v0.4.2)** against the controlled fixture [`automations/desktop/desktop-fixture.ps1`](../automations/desktop/desktop-fixture.ps1) with [`automations/desktop/deskdive-recipe-test.py`](../automations/desktop/deskdive-recipe-test.py) → **PASS**: `desktop_observe` read the focused fixture window, `desktop_act` key chord and text injection executed (marker written into the fixture state file), `overlay_annotate` executed, and `session_stop` → `terminated`. A newline-containing text action under `--headless` failed closed with `Action requires local confirmation, which is unavailable on the active overlay.` Full KOVA GUI walkthrough and macOS/Linux runs still need a packaged app session on each OS.
 
 ## Workflow Recipe 2 — DeskDive: reproduce a visual UI bug with annotated evidence (Linux / Windows / macOS)
 
@@ -108,7 +108,7 @@ Use DeskDive to reproduce a reported UI defect on a running KOVA build and hand 
   4. `session_stop` when evidence is collected or if the screen shows unrelated/private content.
 - **Expected evidence:** minimal numbered reproduction steps, screen name, expected vs observed behavior, annotated before/after observation references, and the app build/version visible in the window. Feed the repro into the [`bug-fixing` skill](../skills/bug-fixing/SKILL.md).
 - **Stop / rollback:** physical takeover, double-`Escape`, or HUD Stop. Because no repo/file tools are used and workspace data is left unchanged, there is nothing to roll back.
-- **Test status:** documented against DeskDive v0.4.2 upstream docs (2026-12-24); **not executed in this environment** (requires an interactive desktop session with DeskDive installed).
+- **Test status:** **documented; observe / key / text / annotate / stop mechanics were exercised by the same Windows fixture run** (`deskdive-recipe-test.py`, 2026-12-24, PASS). A bug-specific walkthrough against a running KOVA UI build on macOS/Linux/Windows is still pending.
 
 ## Workflow Recipe 3 — FreeFall: dry-run desktop task from an MCP agent (macOS primary; Windows/Linux preview)
 
@@ -124,7 +124,17 @@ Use FreeFall as the alternate desktop agent when your team prefers its voice/pla
   4. `freefall_observe` again to verify the outcome; leave FreeFall stopped/idle when done.
 - **Expected evidence:** dry-run plan (commands it would send), approval note, observed frames before/after, and task status. If no FreeFall app/brain is connected, MCP captures the screen itself and stays in dry-run only — do not label a dry-run as executed.
 - **Stop / rollback:** **Esc twice** within one second stops everything and releases held keys; `freefall_stop` cancels the task; touching mouse/keyboard pauses in Drive/Dry-run.
-- **Test status:** documented against FreeFall v0.3.0 upstream README (2026-12-24); **not executed in this environment** (FreeFall is not installed; live testing needs macOS/Windows/Linux desktop with permissions granted).
+- **Test status:** **offline dry-run/guide demo tested on Windows 11 (2026-12-24, FreeFall v0.3.0 Windows preview extracted from the SHA-256-verified MSI)** with [`automations/desktop/freefall-offline-demo.py`](../automations/desktop/freefall-offline-demo.py): bundled brain started with `--provider fake:demo --decider local`, and `freefall-windows.exe --fake --mode dry-run|guide --text hi` exited 0 with 5 / 2 `ok=true` planned commands plus the dry-run notice; the brain was stopped afterwards. The Windows preview is dry-run only (it does not click or type yet) and the two-terminal demo prints `brain not verified: this launch did not start the brain...`; live desktop action and macOS app testing remain pending.
+
+## Reproducible desktop-control test kit
+
+[`automations/desktop/`](../automations/desktop/README.md) contains the safe harnesses used for the Windows verification above:
+
+- `desktop-fixture.ps1` — tiny WinForms fixture window ("KOVA DeskDive Fixture") whose TextBox text is mirrored to a temp state file every 200 ms.
+- `deskdive-recipe-test.py` — starts the fixture and DeskDive `mcp --headless`, aborts if the fixture is not the focused window, then exercises `desktop_observe`, `desktop_act` (key chord + text), the fail-closed confirmation path, `overlay_annotate`, `session_status`, and `session_stop`; prints sanitized JSON (`result: PASS/FAIL`) and never saves/prints screen images.
+- `freefall-offline-demo.py` — starts the FreeFall Windows-preview bundled brain with the offline `fake:demo` provider and runs the fake client in `dry-run` and `guide` modes; reports exit codes, `ok=true` command counts and dry-run notices.
+
+Both scripts were run from the repo root on Windows 11 on 2026-12-24 and returned `result: PASS`.
 
 ---
 
@@ -134,4 +144,8 @@ Record each real test run here (do not mark a recipe tested until it was actuall
 
 | Date | Recipe | OS | DeskDive / FreeFall version | Result | Evidence / notes | Tester |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | 1–3 documented | — | upstream docs only | **Not run** (no binaries/GUI automation in this environment) | Upstream README/SKILL reviewed; KOVA `desktop.rs` contract checked | `@hsaif2208-a11y` |
+| 2026-12-24 | 1–3 documented | — | upstream docs only | **Not run** (initial docs pass) | Upstream README/SKILL reviewed; KOVA `desktop.rs` contract checked | `@hsaif2208-a11y` |
+| 2026-12-24 | Install + doctor | Windows 11 Home 10.0.26300 x64 | DeskDive v0.4.2 (SHA-256 verified release zip) | **PASS** | `deskdive doctor --json` → `status:"ok"`, 6/6 checks ok (physical input monitoring, input injection, monitor 1920×1080 @ 125% / 1.25x HUD, capture exclusion, Media Foundation H.264 screen recording) | `@hsaif2208-a11y` |
+| 2026-12-24 | 1 & 2 MCP mechanics (controlled fixture) | Windows 11 | DeskDive v0.4.2 | **PASS** | `python automations/desktop/deskdive-recipe-test.py` → `result:"PASS"`: key chord executed, text executed + marker in state file, newline text failed closed with local-confirmation reason, overlay annotate executed, stop → `terminated` | `@hsaif2208-a11y` |
+| 2026-12-24 | 3 offline dry-run/guide demo | Windows 11 | FreeFall v0.3.0 Windows preview (SHA-256 verified MSI, admin-extracted) | **PASS (dry-run only)** | `python automations/desktop/freefall-offline-demo.py --freefall-root <extracted>\\PFiles64\\Freefall` → brain listening on loopback, dry-run exit 0 / 5 `ok=true`, guide exit 0 / 2 `ok=true`, dry-run notice printed | `@hsaif2208-a11y` |
+| pending | Full KOVA-app walkthrough (recipe 1/2 live), live FreeFall action, macOS + Linux runs | — | — | **Not run** | Needs packaged KOVA app session, live FreeFall support/model keys, and macOS/Linux desktops | — |
