@@ -1,4 +1,4 @@
-# KOVA AGENT — Rust / Tauri v2 Backend (`v0.8.8`)
+# KOVA AGENT — Rust / Tauri v2 Backend (`v0.8.12`)
 
 This directory is the native **Rust** backend for **KOVA AGENT**, built with **Tauri v2**.  
 Full command contract for the frontend team (**Turjo / `TRahman2414`**): **[`docs/BACKEND-API.md`](../docs/BACKEND-API.md)**.
@@ -52,7 +52,7 @@ Cross-platform installers (Linux `.AppImage`/`.deb`, Windows `.msi`/`.exe`, macO
 - [x] `evals.rs` — benchmark suite (`evals_run`, `evals_history`, `evals_compare`)
 - [x] `audit.rs` — append-only `audit.jsonl` (`0o600`)
 - [x] `usage.rs` — workspace-isolated token/cache-hit/cost tracker (`usage.db`)
-- [x] `relay.rs` — native Rust local Shared Office room relay (`127.0.0.1:48120`)
+- [x] `relay.rs` — native Rust local Shared Office room relay (`127.0.0.1:48120`) with SQLite persistence (`relay.db`)
 - [x] `util.rs` — shared hardened atomic JSON writes, `0o700` dir helper, `strip_ansi`, timestamps
-- [ ] OS keychain backend (`keyring` crate) for encrypted-at-rest secrets
-- [ ] Retire legacy Electron `src/main/` once `frontend-upgrade/` migrates onto Tauri IPC
+- [x] OS keychain backend (with file-vault fallback) for encrypted-at-rest secrets
+- [x] Retire legacy Electron `src/main/` once `frontend-upgrade/` migrates onto Tauri IPC

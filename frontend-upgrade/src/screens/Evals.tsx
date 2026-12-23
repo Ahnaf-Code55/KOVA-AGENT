@@ -169,7 +169,7 @@ export default function Evals() {
           <div className="kova-ops-fields">
             <div className="kova-ops-field">
               <label htmlFor="eval-label">Run label (optional)</label>
-              <input id="eval-label" value={label} placeholder="baseline-v0.8.11" onChange={e => setLabel(e.target.value)} />
+              <input id="eval-label" value={label} placeholder="baseline-v0.8.12" onChange={e => setLabel(e.target.value)} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="eval-cwd">Repository path (optional)</label>

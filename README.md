@@ -4,10 +4,10 @@
   <br /><br />
 
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/RELEASE-v0.8.11-f5b727?style=for-the-badge&labelColor=0f1115" />
+    <img alt="Version" src="https://img.shields.io/badge/RELEASE-v0.8.12-f5b727?style=for-the-badge&labelColor=0f1115" />
     <img alt="Rust" src="https://img.shields.io/badge/BACKEND-RUST%20%2F%20TAURI%20v2-ea8a00?style=for-the-badge&logo=rust&logoColor=white&labelColor=0f1115" />
     <img alt="MCP" src="https://img.shields.io/badge/MCP-ox--ctx%20STDIO-3b82f6?style=for-the-badge&labelColor=0f1115" />
-    <img alt="Tests" src="https://img.shields.io/badge/TESTS-38%2F38%20PASS-16a34a?style=for-the-badge&labelColor=0f1115" />
+    <img alt="Tests" src="https://img.shields.io/badge/TESTS-61%2F61%20PASS-16a34a?style=for-the-badge&labelColor=0f1115" />
     <img alt="License" src="https://img.shields.io/badge/LICENSE-MIT-64748b?style=for-the-badge&labelColor=0f1115" />
   </p>
 
@@ -29,12 +29,12 @@
 
 <img src="docs/kova-divider.svg" width="100%" alt="" />
 
-## Core Capabilities (`v0.8.11`)
+## Core Capabilities (`v0.8.12`)
 
 - **Token-Saving `ox-ctx` MCP Server** — one-click install for **Claude Code, Codex, Cursor, and Gemini CLI** (`ox-ctx --install <host>`, creates `.ox-bak` backup).
 - **Closed-Loop Agent Harness** — git worktree isolation (`.ox-worktrees/<task>`), trusted-repo verification gates (60s timeout), normalized file-ownership leases, loop/thrashing detector, turn/cost budgets, typed handoff packets, checkpoints & instant rollback (`checkpoint.rs`), and auto-runner (`runner.rs`).
 - **Isolated Workspaces** — strict `Company` vs `Personal` separation across Hive, People, Messaging (with Vault-backed SMTP email), Meetings, and live token/cache-hit/cost tracking (`usage.db`).
-- **Built-in Native Services** — fail-closed local HTTP webhook server (`127.0.0.1:47821`), write-only `0o600` Secret Vault, append-only `audit.jsonl`, Eval/Benchmark runner, and local Shared Office relay (`127.0.0.1:48120`).
+- **Built-in Native Services** — fail-closed local HTTP webhook server (`127.0.0.1:47821`), write-only `0o600` Secret Vault with OS keychain support, append-only `audit.jsonl`, Eval/Benchmark runner, and SQLite-persisted local Shared Office relay (`127.0.0.1:48120`).
 - **Cross-Platform Desktop Control** — opt-in **DeskDive** & **FreeFall** MCP support on Linux, Windows, and macOS ([`docs/DESKTOP-CONTROL.md`](docs/DESKTOP-CONTROL.md)).
 
 <img src="docs/kova-divider.svg" width="100%" alt="" />
