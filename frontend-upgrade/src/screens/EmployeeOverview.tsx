@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import OverviewBackend from './OverviewBackend';
-import './people.css';
+import { Icon } from './work-icons';
+import type { WorkIconName } from './work-icons';
+import { formatOverviewDate } from '../overview';
+import './overview.css';
 
 export type Workspace = 'company' | 'personal';
 
@@ -51,6 +54,15 @@ interface StatusMember {
 }
 
 const NAV_ITEMS = ['Overview', 'My tasks', 'My agents', 'Messages', 'Approvals', 'Saved'] as const;
+
+const NAV_ICONS: Record<(typeof NAV_ITEMS)[number], WorkIconName> = {
+  Overview: 'home',
+  'My tasks': 'check-square',
+  'My agents': 'sparkle',
+  Messages: 'message',
+  Approvals: 'shield',
+  Saved: 'flag',
+};
 
 // Replace these demo records with backend/IPC queries during integration.
 const INITIAL_TASKS: Record<Workspace, PriorityTask[]> = {
@@ -257,6 +269,12 @@ const AGENT_STATUS: Record<Workspace, StatusMember[]> = {
   ],
 };
 
+function statusPillClass(status: PriorityTask['status']): string {
+  if (status === 'In progress') return 'ov-pill ov-pill--info';
+  if (status === 'In review') return 'ov-pill ov-pill--warn';
+  return 'ov-pill ov-pill--neutral';
+}
+
 function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
   const [tasksBySpace, setTasksBySpace] = useState(INITIAL_TASKS);
   const [activeNav, setActiveNav] = useState<string>('Overview');
@@ -265,7 +283,10 @@ function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
 
   const tasks = tasksBySpace[workspace];
   const openCount = tasks.filter((t) => !t.done).length;
+  const doneCount = tasks.length - openCount;
   const visibleTasks = showDoneOnly ? tasks.filter((t) => t.done) : tasks;
+  const team = TEAM_STATUS[workspace];
+  const agents = AGENT_STATUS[workspace];
 
   function toggleTask(id: string) {
     setTasksBySpace((prev) => ({
@@ -275,21 +296,20 @@ function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
   }
 
   return (
-    <div className="people-screen people-overview" data-screen="employee-overview">
-      <aside className="people-side" aria-label="Personal workspace navigation">
-        <div>
-          <h2 className="people-side-title">My workspace</h2>
-          <p className="people-side-sub">
-            {workspace === 'company' ? 'OQVIAN employee' : 'Private personal space'}
-          </p>
+    <div className="ov-screen" data-screen="employee-overview">
+      <aside className="ov-side" aria-label="Personal workspace navigation">
+        <div className="ov-side-head">
+          <span className="ov-eyebrow">Workspace</span>
+          <h2>My workspace</h2>
+          <p>{workspace === 'company' ? 'OQVIAN employee' : 'Private personal space'}</p>
         </div>
 
-        <nav className="people-nav-list" aria-label="Overview sections">
+        <nav className="ov-nav" aria-label="Overview sections">
           {NAV_ITEMS.map((item) => (
             <button
               type="button"
               key={item}
-              className={`people-nav-item ${activeNav === item ? 'active' : ''}`}
+              className={`ov-nav-item ${activeNav === item ? 'active' : ''}`}
               onClick={() => {
                 setActiveNav(item);
                 if (item !== 'Overview') {
@@ -298,19 +318,22 @@ function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
               }}
               aria-current={activeNav === item ? 'page' : undefined}
             >
-              {item}
+              <Icon name={NAV_ICONS[item]} size={16} />
+              <span>{item}</span>
             </button>
           ))}
         </nav>
 
-        <p className="people-demo-note" style={{ marginTop: 'auto' }}>
+        <p className="ov-side-foot">
+          <span className="ov-dot" aria-hidden="true" />
           Demo data · Local only · No company sync
         </p>
       </aside>
 
-      <section className="people-main" aria-label="Employee overview">
-        <header className="people-overview-head">
+      <section className="ov-main" aria-label="Employee overview">
+        <header className="ov-head">
           <div>
+            <span className="ov-eyebrow">{workspace === 'company' ? 'Company workspace' : 'Personal workspace'}</span>
             <h1>Good morning, Ahnaf</h1>
             <p>
               {workspace === 'company'
@@ -318,82 +341,98 @@ function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
                 : 'Personal workspace · Private local demo'}
             </p>
           </div>
-          <div className="people-overview-head-right">
-            <span>Tue, Jan 28, 2025</span>
+          <div className="ov-head-actions">
+            <span className="ov-date">
+              <Icon name="calendar" size={15} />
+              {formatOverviewDate()}
+            </span>
             <button
               type="button"
-              className="people-btn primary"
+              className="ov-btn ov-btn--primary"
               onClick={() => {
                 setShowDoneOnly(false);
                 setNotice('Showing your current demo assignments.');
               }}
             >
+              <Icon name="check-square" size={15} />
               My assignments
             </button>
           </div>
         </header>
 
         {notice && (
-          <div className="people-demo-banner" role="status">
+          <div className="ov-banner" role="status">
             <span>
               <strong>Demo:</strong> {notice}
             </span>
             <button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')}>
-              ×
+              <Icon name="close" size={14} />
             </button>
           </div>
         )}
 
-        <div className="people-kpi-bar" role="region" aria-label="Summary metrics">
-          <div className="people-kpi-cell">
+        <div className="ov-kpis" role="region" aria-label="Summary metrics">
+          <div className="ov-kpi">
+            <span className="ov-kpi-icon" aria-hidden="true"><Icon name="check-square" size={17} /></span>
             <div>
-              <div className="people-kpi-label">My tasks</div>
-              <div className="people-kpi-value">{workspace === 'company' ? openCount + 1 : openCount}</div>
+              <span className="ov-kpi-label">My tasks</span>
+              <strong className="ov-kpi-value">{workspace === 'company' ? openCount + 1 : openCount}</strong>
+              <small>Open assignments</small>
             </div>
           </div>
-          <div className="people-kpi-cell">
+          <div className="ov-kpi">
+            <span className="ov-kpi-icon" aria-hidden="true"><Icon name="shield" size={17} /></span>
             <div>
-              <div className="people-kpi-label">Approvals</div>
-              <div className="people-kpi-value">{workspace === 'company' ? 2 : 0}</div>
+              <span className="ov-kpi-label">Approvals</span>
+              <strong className="ov-kpi-value">{workspace === 'company' ? 2 : 0}</strong>
+              <small>Awaiting review</small>
             </div>
           </div>
-          <div className="people-kpi-cell">
+          <div className="ov-kpi">
+            <span className="ov-kpi-icon" aria-hidden="true"><Icon name="sparkle" size={17} /></span>
             <div>
-              <div className="people-kpi-label">
-                {workspace === 'company' ? 'Active agents' : 'Personal AI'}
-              </div>
-              <div className="people-kpi-value">{AGENT_STATUS[workspace].length}</div>
+              <span className="ov-kpi-label">{workspace === 'company' ? 'Active agents' : 'Personal AI'}</span>
+              <strong className="ov-kpi-value">{agents.length}</strong>
+              <small>Working in this workspace</small>
             </div>
           </div>
-          <div className="people-kpi-cell">
+          <div className="ov-kpi">
+            <span className="ov-kpi-icon" aria-hidden="true"><Icon name="calendar" size={17} /></span>
             <div>
-              <div className="people-kpi-label">Meetings today</div>
-              <div className="people-kpi-value">{MEETINGS[workspace].length}</div>
+              <span className="ov-kpi-label">Meetings today</span>
+              <strong className="ov-kpi-value">{MEETINGS[workspace].length}</strong>
+              <small>On your calendar</small>
             </div>
           </div>
         </div>
 
-        <div>
-          <div className="people-block-head">
+        <section className="ov-panel" aria-labelledby="ov-priority-title">
+          <div className="ov-panel-head">
             <div>
-              <h2 className="people-block-title">Priority work</h2>
-              <p className="people-block-sub" style={{ marginLeft: 0 }}>
+              <h2 className="ov-panel-title" id="ov-priority-title">
+                <Icon name="flag" size={17} />
+                Priority work
+              </h2>
+              <p className="ov-panel-sub">
                 {workspace === 'company'
                   ? 'Key work for this release and near-term delivery'
                   : 'Private priorities in your personal workspace'}
               </p>
             </div>
-            <button
-              type="button"
-              className="people-btn"
-              onClick={() => setShowDoneOnly((prev) => !prev)}
-            >
-              {showDoneOnly ? 'Show all tasks' : 'View completed'}
-            </button>
+            <div className="ov-head-actions">
+              <span className="ov-chip">{doneCount} done · {openCount} open</span>
+              <button
+                type="button"
+                className="ov-btn ov-btn--sm"
+                onClick={() => setShowDoneOnly((prev) => !prev)}
+              >
+                {showDoneOnly ? 'Show all tasks' : 'View completed'}
+              </button>
+            </div>
           </div>
 
-          <div className="people-table-wrap" style={{ marginTop: 12 }}>
-            <table className="people-table">
+          <div className="ov-table-wrap">
+            <table className="ov-table">
               <thead>
                 <tr>
                   <th>Task</th>
@@ -409,46 +448,36 @@ function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
                   visibleTasks.map((task) => (
                     <tr key={task.id}>
                       <td>
-                        <label className="people-task-cell">
+                        <label className="ov-task-cell">
                           <input
                             type="checkbox"
                             checked={Boolean(task.done)}
                             onChange={() => toggleTask(task.id)}
                           />
-                          <span className={task.done ? 'people-task-done' : ''}>{task.title}</span>
+                          <span className={task.done ? 'ov-task-done' : ''}>{task.title}</span>
                         </label>
                       </td>
                       <td>{task.department}</td>
                       <td>
-                        <span className="people-assignee-cell">
-                          <span className="people-avatar sm" aria-hidden="true">
-                            {task.initials}
-                          </span>
+                        <span className="ov-assignee">
+                          <span className="ov-avatar" aria-hidden="true">{task.initials}</span>
                           {task.assignee}
                         </span>
                       </td>
-                      <td>
-                        <span
-                          className={`people-badge ${
-                            task.status === 'In review' ? 'amber' : 'blue'
-                          }`}
-                        >
-                          {task.status}
-                        </span>
-                      </td>
-                      <td>{task.due}</td>
+                      <td><span className={statusPillClass(task.status)}>{task.status}</span></td>
+                      <td className="ov-num">{task.due}</td>
                       <td>
                         {task.atRisk ? (
-                          <span className="people-badge amber">{task.releaseNote}</span>
+                          <span className="ov-pill ov-pill--warn">{task.releaseNote}</span>
                         ) : (
-                          task.releaseNote
+                          <span className="ov-muted">{task.releaseNote}</span>
                         )}
                       </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={6} className="people-empty">
+                    <td colSpan={6} className="ov-table-empty">
                       No completed demo tasks yet. Check a box above to mark one done.
                     </td>
                   </tr>
@@ -456,140 +485,149 @@ function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
 
-        <div>
-          <div className="people-block-head">
+        <section className="ov-panel" aria-labelledby="ov-activity-title">
+          <div className="ov-panel-head">
             <div>
-              <h2 className="people-block-title">Recent activity</h2>
-              <p className="people-block-sub" style={{ marginLeft: 0 }}>
-                Latest updates from your team, agents, and work
-              </p>
+              <h2 className="ov-panel-title" id="ov-activity-title">
+                <Icon name="activity" size={17} />
+                Recent activity
+              </h2>
+              <p className="ov-panel-sub">Latest updates from your team, agents, and work</p>
             </div>
             <button
               type="button"
-              className="people-btn"
+              className="ov-btn ov-btn--sm"
               onClick={() => setNotice('Full activity history is mock data in this demo.')}
             >
               All activity
             </button>
           </div>
 
-          <div className="people-activity" style={{ marginTop: 8 }}>
+          <div className="ov-activity">
             {ACTIVITY[workspace].map((item) => (
-              <div key={item.id} className="people-activity-row">
-                <span className="people-activity-time">{item.time}</span>
+              <div key={item.id} className="ov-activity-row">
+                <span className="ov-activity-time">{item.time}</span>
                 <span
-                  className={`people-avatar sm ${item.isAi ? 'agent-soft' : ''}`}
+                  className={`ov-avatar ${item.isAi ? 'ov-avatar--agent' : ''}`}
                   aria-hidden="true"
                 >
                   {item.initials}
                 </span>
-                <span className="people-activity-text">
+                <span className="ov-activity-body">
                   <strong>{item.actor}</strong> {item.text}
                 </span>
+                <span className="ov-activity-action">
+                  <button
+                    type="button"
+                    className="ov-link-btn"
+                    onClick={() =>
+                      setNotice(`"${item.action}" is a local demo link (no backend connected).`)
+                    }
+                  >
+                    {item.action}
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      </section>
+
+      <aside className="ov-inspector" aria-label="Meetings and team status">
+        <section className="ov-panel" aria-labelledby="ov-meetings-title">
+          <div className="ov-panel-head">
+            <div>
+              <h2 className="ov-panel-title" id="ov-meetings-title">
+                <Icon name="calendar" size={17} />
+                Today&apos;s meetings
+              </h2>
+              <p className="ov-panel-sub">Your scheduled meetings for today</p>
+            </div>
+            <span className="ov-chip">{MEETINGS[workspace].length}</span>
+          </div>
+
+          <div className="ov-list">
+            {MEETINGS[workspace].map((meet) => (
+              <div key={meet.id} className="ov-meet-card">
+                <div className="ov-meet-info">
+                  <span className="ov-meet-time" style={{ whiteSpace: 'pre-line' }}>{meet.time}</span>
+                  <strong>{meet.title}</strong>
+                  <small>{meet.meta}</small>
+                  <small>{meet.participants} participants</small>
+                </div>
                 <button
                   type="button"
-                  className="people-link-btn"
+                  className="ov-btn ov-btn--primary ov-btn--sm"
                   onClick={() =>
-                    setNotice(`"${item.action}" is a local demo link (no backend connected).`)
+                    setNotice(`Joined "${meet.title}" in visual demo mode only. Open Meetings tab for controls.`)
                   }
                 >
-                  {item.action}
+                  Join
                 </button>
               </div>
             ))}
           </div>
-        </div>
-      </section>
+        </section>
 
-      <aside className="people-inspector" aria-label="Meetings and team status">
-        <div>
-          <h2 className="people-side-title">Today&apos;s meetings</h2>
-          <p className="people-side-sub">Your scheduled meetings for today</p>
-        </div>
-
-        <div className="people-status-list">
-          {MEETINGS[workspace].map((meet) => (
-            <div key={meet.id} className="people-meet-card">
-              <div className="people-meet-time" style={{ whiteSpace: 'pre-line' }}>
-                {meet.time}
-              </div>
-              <div className="people-meet-info">
-                <strong>{meet.title}</strong>
-                <small>{meet.meta}</small>
-                <small>{meet.participants} participants</small>
-              </div>
-              <button
-                type="button"
-                className="people-btn primary"
-                onClick={() =>
-                  setNotice(`Joined "${meet.title}" in visual demo mode only. Open Meetings tab for controls.`)
-                }
-              >
-                Join
-              </button>
+        <section className="ov-panel" aria-labelledby="ov-team-title">
+          <div className="ov-panel-head">
+            <div>
+              <h2 className="ov-panel-title" id="ov-team-title">
+                <Icon name="users" size={17} />
+                Team status
+              </h2>
+              <p className="ov-panel-sub">
+                {workspace === 'company'
+                  ? 'Engineering team and active AI agents'
+                  : 'Your personal AI assistant'}
+              </p>
             </div>
-          ))}
-        </div>
+          </div>
 
-        <hr className="people-divider" />
-
-        <div>
-          <h2 className="people-side-title">Team status</h2>
-          <p className="people-side-sub">
-            {workspace === 'company'
-              ? 'Engineering team and active AI agents'
-              : 'Your personal AI assistant'}
-          </p>
-        </div>
-
-        <div className="people-status-list">
-          {TEAM_STATUS[workspace].map((member) => (
-            <div key={member.id} className="people-status-row">
-              <div className="people-status-person">
-                <span className="people-avatar sm" aria-hidden="true">
-                  {member.initials}
-                </span>
-                <div>
-                  <strong>{member.name}</strong>
-                  <small>{member.role}</small>
+          <div className="ov-list">
+            {team.map((member) => (
+              <div key={member.id} className="ov-person-row">
+                <div className="ov-person">
+                  <span className="ov-avatar" aria-hidden="true">{member.initials}</span>
+                  <div>
+                    <strong>{member.name}</strong>
+                    <small>{member.role}</small>
+                  </div>
                 </div>
-              </div>
-              <span className="people-status-label">
-                <span
-                  className={`people-dot ${member.status === 'In a meeting' ? 'amber' : ''}`}
-                  aria-hidden="true"
-                />
-                {member.status}
-              </span>
-            </div>
-          ))}
-        </div>
-
-        <hr className="people-divider" />
-
-        <div className="people-status-list">
-          {AGENT_STATUS[workspace].map((agent) => (
-            <div key={agent.id} className="people-status-row">
-              <div className="people-status-person">
-                <span className="people-avatar sm agent" aria-hidden="true">
-                  {agent.initials}
+                <span className="ov-presence">
+                  <span
+                    className={`ov-dot ${member.status === 'In a meeting' ? 'ov-dot--warn' : 'ov-dot--ok'}`}
+                    aria-hidden="true"
+                  />
+                  {member.status}
                 </span>
-                <div>
-                  <strong>
-                    {agent.name} <span className="people-badge blue">AI</span>
-                  </strong>
-                  <small>{agent.role}</small>
-                </div>
               </div>
-              <span className="people-status-label">
-                <span className="people-dot" aria-hidden="true" />
-                {agent.status}
-              </span>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+
+          <span className="ov-eyebrow">AI agents · {agents.length}</span>
+          <div className="ov-list">
+            {agents.map((agent) => (
+              <div key={agent.id} className="ov-person-row">
+                <div className="ov-person">
+                  <span className="ov-avatar ov-avatar--agent" aria-hidden="true">{agent.initials}</span>
+                  <div>
+                    <strong>
+                      {agent.name} <span className="ov-pill ov-pill--neutral">AI</span>
+                    </strong>
+                    <small>{agent.role}</small>
+                  </div>
+                </div>
+                <span className="ov-presence">
+                  <span className="ov-dot ov-dot--ok" aria-hidden="true" />
+                  {agent.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       </aside>
     </div>
   );

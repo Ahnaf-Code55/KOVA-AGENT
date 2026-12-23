@@ -1,0 +1,780 @@
+/* KOVA v1 Relay chat screen.
+ * Scoped to .relay-v1 (applied on the existing .relay-chat main element) and
+ * uses v1 token fallbacks so it harmonizes with tokens.css when present. */
+
+.relay-chat.relay-v1 {
+  --rv-radius-sm: var(--radius-sm, 7px);
+  --rv-radius-md: var(--radius-md, 10px);
+  --rv-radius-lg: var(--radius-lg, 14px);
+  --rv-pill: var(--radius-pill, 999px);
+  --rv-surface: var(--surface);
+  --rv-bg: var(--bg);
+  --rv-line: var(--line);
+  --rv-line-soft: var(--line-soft, var(--line));
+  --rv-text: var(--text);
+  --rv-muted: var(--muted);
+  --rv-accent: var(--accent);
+  --rv-accent-ink: var(--accent-ink, var(--surface));
+  --rv-soft: var(--soft);
+  --rv-hover: var(--hover);
+  --rv-success: var(--success, #0f6b3a);
+  --rv-success-bg: var(--success-bg, #e4f4e9);
+  --rv-success-line: var(--success-line, #a6d8b7);
+  --rv-warning: var(--warning, #7a4b00);
+  --rv-warning-bg: var(--warning-bg, #fbf0d5);
+  --rv-warning-line: var(--warning-line, #e6c36f);
+  --rv-danger: var(--danger, #a3281f);
+  --rv-danger-bg: var(--danger-bg, #fdebe9);
+  --rv-danger-line: var(--danger-line, #edb0aa);
+  --rv-shadow-xs: var(--shadow-xs, 0 1px 2px rgba(11, 12, 14, 0.05));
+  --rv-shadow-sm: var(--shadow-sm, 0 1px 3px rgba(11, 12, 14, 0.07), 0 1px 2px rgba(11, 12, 14, 0.04));
+
+  display: grid;
+  gap: 16px;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 24px 28px 42px;
+  color: var(--rv-text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+[data-theme="dark"] .relay-chat.relay-v1 {
+  --rv-success: var(--success, #7de2a4);
+  --rv-success-bg: var(--success-bg, #123020);
+  --rv-success-line: var(--success-line, #23603d);
+  --rv-warning: var(--warning, #f4c15d);
+  --rv-warning-bg: var(--warning-bg, #33270f);
+  --rv-warning-line: var(--warning-line, #6a5121);
+  --rv-danger: var(--danger, #ff9b90);
+  --rv-danger-bg: var(--danger-bg, #3a1715);
+  --rv-danger-line: var(--danger-line, #72302a);
+}
+
+.relay-v1 button:focus-visible,
+.relay-v1 input:focus-visible,
+.relay-v1 textarea:focus-visible {
+  outline: 2px solid var(--rv-accent);
+  outline-offset: 2px;
+}
+
+.relay-v1 .relay-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.relay-v1 .relay-eyebrow {
+  display: block;
+  color: var(--rv-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ── Header ──────────────────────────────────────────────── */
+
+.relay-v1 > header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.relay-v1 > header h1 {
+  margin: 3px 0 4px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.relay-v1 > header p {
+  margin: 0;
+  color: var(--rv-muted);
+  font-size: 13.5px;
+}
+
+.relay-v1 .relay-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── Buttons ─────────────────────────────────────────────── */
+
+.relay-v1 .relay-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 7px 12px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-radius-sm);
+  background: var(--rv-surface);
+  color: var(--rv-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast, 120ms) ease, border-color var(--duration-fast, 120ms) ease;
+}
+
+.relay-v1 .relay-btn:hover:not(:disabled) {
+  background: var(--rv-hover);
+}
+
+.relay-v1 .relay-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.relay-v1 .relay-btn--sm {
+  min-height: 28px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.relay-v1 .relay-primary,
+.relay-chat.relay-v1 .relay-primary {
+  border-color: var(--rv-accent);
+  background: var(--rv-accent);
+  color: var(--rv-accent-ink);
+  font-weight: 700;
+}
+
+.relay-v1 .relay-primary:hover:not(:disabled),
+.relay-chat.relay-v1 .relay-primary:hover:not(:disabled) {
+  border-color: var(--accent-hover, var(--rv-accent));
+  background: var(--accent-hover, var(--rv-accent));
+}
+
+/* ── Panels ──────────────────────────────────────────────── */
+
+.relay-v1 .relay-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-radius-lg);
+  background: var(--rv-surface);
+  box-shadow: var(--rv-shadow-xs);
+}
+
+.relay-v1 .relay-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.relay-v1 .relay-panel-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.relay-v1 .relay-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 3px 0 0;
+  color: var(--rv-muted);
+  font-size: 12px;
+}
+
+.relay-v1 .relay-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-pill);
+  background: var(--rv-soft);
+  color: var(--rv-text);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* ── Status card ─────────────────────────────────────────── */
+
+.relay-v1 .relay-status {
+  display: grid;
+  gap: 12px;
+}
+
+.relay-v1 .relay-status-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.relay-v1 .relay-status-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.relay-v1 .relay-icon-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--rv-line-soft);
+  border-radius: var(--rv-radius-md);
+  background: var(--rv-soft);
+  color: var(--rv-accent);
+}
+
+.relay-v1 .relay-status-title h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.relay-v1 .relay-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-pill);
+  background: var(--rv-bg);
+  color: var(--rv-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.relay-v1 .relay-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.relay-v1 .relay-badge[data-state="running"] {
+  border-color: var(--rv-success-line);
+  background: var(--rv-success-bg);
+  color: var(--rv-success);
+}
+
+.relay-v1 .relay-badge[data-state="stopped"] {
+  border-color: var(--rv-line);
+  background: var(--rv-hover);
+  color: var(--rv-muted);
+}
+
+.relay-v1 .relay-badge[data-state="unknown"] {
+  border-color: var(--rv-warning-line);
+  background: var(--rv-warning-bg);
+  color: var(--rv-warning);
+}
+
+.relay-v1 .relay-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.relay-v1 .relay-stat {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--rv-line-soft);
+  border-radius: var(--rv-radius-md);
+  background: var(--rv-bg);
+}
+
+.relay-v1 .relay-stat span {
+  color: var(--rv-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.relay-v1 .relay-stat strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.relay-v1 .relay-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.relay-v1 .relay-hint {
+  color: var(--rv-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+@media (min-width: 760px) {
+  .relay-v1 .relay-status .relay-toolbar .relay-hint {
+    flex: 1 1 260px;
+  }
+}
+
+/* ── Alerts & loading skeletons ──────────────────────────── */
+
+.relay-v1 .relay-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--rv-danger-line);
+  border-radius: var(--rv-radius-md);
+  background: var(--rv-danger-bg);
+  color: var(--rv-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.relay-v1 .relay-success {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--rv-success-line);
+  border-radius: var(--rv-radius-md);
+  background: var(--rv-success-bg);
+  color: var(--rv-success);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.relay-v1 .relay-notice {
+  margin: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-radius-lg);
+  background: var(--rv-surface);
+  color: var(--rv-muted);
+  font-size: 13px;
+}
+
+.relay-v1 .relay-loading-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--rv-muted);
+  font-size: 12.5px;
+}
+
+.relay-v1 .relay-skeleton-stack {
+  display: grid;
+  gap: 8px;
+}
+
+.relay-v1 .relay-skeleton {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--rv-hover) 25%, var(--rv-soft) 37%, var(--rv-hover) 63%);
+  background-size: 400% 100%;
+  animation: relay-shimmer 1.4s ease infinite;
+}
+
+.relay-v1 .relay-skeleton--line {
+  width: 100%;
+  height: 30px;
+}
+
+.relay-v1 .relay-skeleton--row {
+  width: 100%;
+  height: 32px;
+  border-radius: var(--rv-radius-sm);
+}
+
+.relay-v1 .relay-skeleton--bubble {
+  width: 100%;
+  height: 64px;
+  border-radius: var(--rv-radius-md);
+}
+
+.relay-v1 .relay-skeleton--bubble.relay-skeleton--short {
+  width: 72%;
+}
+
+@keyframes relay-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+
+/* ── Grid: rooms + conversation ──────────────────────────── */
+
+.relay-v1 .relay-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 270px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+  margin: 0;
+}
+
+.relay-v1 .relay-rooms-panel {
+  gap: 12px;
+}
+
+.relay-v1 .relay-rooms {
+  display: grid;
+  gap: 3px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.relay-v1 .relay-rooms li {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.relay-v1 .relay-rooms button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--rv-radius-sm);
+  background: transparent;
+  color: var(--rv-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.relay-v1 .relay-rooms button:hover {
+  background: var(--rv-hover);
+  color: var(--rv-text);
+}
+
+.relay-v1 .relay-rooms button[aria-current="true"] {
+  border-color: var(--rv-line);
+  background: var(--rv-soft);
+  color: var(--rv-text);
+  font-weight: 700;
+  box-shadow: inset 2px 0 0 var(--rv-accent);
+}
+
+.relay-v1 .relay-open-room {
+  display: grid;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rv-line-soft);
+}
+
+.relay-v1 label {
+  color: var(--rv-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.relay-v1 .relay-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.relay-chat.relay-v1 input,
+.relay-chat.relay-v1 textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-radius-sm);
+  background: var(--rv-bg);
+  color: var(--rv-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.relay-chat.relay-v1 input::placeholder,
+.relay-chat.relay-v1 textarea::placeholder {
+  color: var(--rv-muted);
+  opacity: 0.85;
+}
+
+.relay-v1 .relay-open-room .relay-inline input {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.relay-v1 .relay-open-room button {
+  flex: none;
+  min-height: 34px;
+  padding: 7px 12px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-radius-sm);
+  background: var(--rv-surface);
+  color: var(--rv-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.relay-v1 .relay-open-room button:hover:not(:disabled) {
+  background: var(--rv-hover);
+}
+
+.relay-v1 .relay-open-room button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.relay-v1 .relay-empty-state-text {
+  margin: 0;
+  padding: 8px 2px;
+  color: var(--rv-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ── Conversation ────────────────────────────────────────── */
+
+.relay-v1 .relay-conversation {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.relay-v1 .relay-room-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.relay-v1 .relay-room-head h2 {
+  margin: 3px 0 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.relay-v1 .relay-log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 430px;
+  overflow-y: auto;
+  padding: 4px 6px 4px 2px;
+}
+
+.relay-v1 .relay-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--rv-line-soft);
+  border-radius: var(--rv-radius-md);
+  background: var(--rv-bg);
+}
+
+.relay-v1 .relay-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--rv-line);
+  border-radius: 50%;
+  background: var(--rv-soft);
+  color: var(--rv-accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.relay-v1 .relay-message-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.relay-v1 .relay-message-body header,
+.kova-diagnostics .relay-v1 .relay-message header {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 3px;
+}
+
+.relay-v1 .relay-message-body strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.relay-v1 .relay-message time {
+  color: var(--rv-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.relay-v1 .relay-message p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.relay-v1 .relay-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 32px 18px;
+  border: 1px dashed var(--rv-line);
+  border-radius: var(--rv-radius-md);
+  background: var(--rv-bg);
+  color: var(--rv-muted);
+  text-align: center;
+}
+
+.relay-v1 .relay-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 2px;
+  border: 1px solid var(--rv-line-soft);
+  border-radius: 12px;
+  background: var(--rv-soft);
+  color: var(--rv-accent);
+}
+
+.relay-v1 .relay-empty-state strong {
+  color: var(--rv-text);
+  font-size: 13.5px;
+}
+
+.relay-v1 .relay-empty-state p {
+  max-width: 46ch;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ── Composer ────────────────────────────────────────────── */
+
+.relay-v1 .relay-composer {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--rv-line-soft);
+}
+
+.relay-v1 .relay-composer textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.relay-v1 .relay-composer .relay-inline input {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+
+/* ── Responsive ──────────────────────────────────────────── */
+
+@media (max-width: 980px) {
+  .relay-chat.relay-v1 {
+    padding: 20px 18px 34px;
+  }
+
+  .relay-v1 .relay-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .relay-v1 .relay-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .relay-chat.relay-v1 {
+    padding: 16px 14px 30px;
+  }
+
+  .relay-v1 > header h1 {
+    font-size: 22px;
+  }
+
+  .relay-v1 .relay-panel {
+    padding: 14px;
+  }
+
+  .relay-v1 .relay-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .relay-v1 .relay-composer .relay-inline input {
+    flex: 1 1 auto;
+  }
+
+  .relay-v1 .relay-log {
+    max-height: 360px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .relay-v1 .relay-skeleton {
+    animation: none;
+  }
+
+  .relay-v1 .relay-btn {
+    transition: none;
+  }
+}

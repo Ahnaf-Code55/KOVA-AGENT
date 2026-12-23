@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  formatOverviewDate,
   formatOverviewTime,
   isUsageRecord,
   isUsageSummary,
   sortUsageRecords,
+  usageBreakdown,
   usageRecordTokens,
 } from '../src/overview.ts';
 
@@ -71,4 +73,25 @@ test('usage ordering and token totals stay deterministic', () => {
   );
   assert.equal(usageRecordTokens(record), 175);
   assert.equal(formatOverviewTime(Number.NaN), 'Unknown time');
+  assert.equal(formatOverviewDate(Number.NaN), 'Today');
+  assert.equal(formatOverviewDate(new Date(2025, 0, 28).getTime()), 'Tue, Jan 28, 2025');
+});
+
+test('usage breakdown sorts buckets and computes token share percentages', () => {
+  const rows = usageBreakdown([
+    { ...bucket, key: 'beta', turns: 2, inputTokens: 10, outputTokens: 5, cacheReadTokens: 5, costUsd: 0.05 },
+    { ...bucket, key: 'alpha', turns: 5, inputTokens: 60, outputTokens: 20, cacheReadTokens: 20, costUsd: 0.4 },
+    { ...bucket, key: 'gamma', turns: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 },
+  ]);
+  assert.deepEqual(rows.map((row) => row.key), ['alpha', 'beta', 'gamma']);
+  assert.deepEqual(rows.map((row) => row.tokens), [100, 20, 0]);
+  assert.deepEqual(rows.map((row) => row.sharePct), [83.3, 16.7, 0]);
+  assert.deepEqual(rows.map((row) => row.costUsd), [0.4, 0.05, 0]);
+  assert.deepEqual(usageBreakdown([]), []);
+  const turnOnly = usageBreakdown([
+    { ...bucket, key: 'one', turns: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+    { ...bucket, key: 'three', turns: 3, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+  ]);
+  assert.deepEqual(turnOnly.map((row) => row.key), ['three', 'one']);
+  assert.deepEqual(turnOnly.map((row) => row.sharePct), [75, 25]);
 });

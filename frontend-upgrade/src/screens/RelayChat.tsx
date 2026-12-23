@@ -18,8 +18,11 @@ import {
   RELAY_MAX_SENDER,
 } from '../relayChat';
 import type { RelayStatus } from '../relayChat';
+import { personInitials } from '../comms';
+import { Icon } from './work-icons';
 import './diagnostics.css';
 import './relay.css';
+import './relay-v1.css';
 
 const SENDER_KEY = 'kova-relay-sender';
 const ROOM_ID_HELP = 'Room IDs must be 1–64 characters using letters, numbers, hyphens or underscores.';
@@ -276,54 +279,101 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
     }
   }
 
-  return <main className="kova-diagnostics relay-chat">
+  return <main className="kova-diagnostics relay-chat relay-v1">
     <header>
       <div>
+        <span className="relay-eyebrow">Operations · Shared office</span>
         <h1>Shared office relay</h1>
         <p>Workspace-scoped chat for people and agents on the local relay.</p>
       </div>
-      <button type="button" disabled={!available} onClick={refresh}>Refresh</button>
+      <div className="relay-head-actions">
+        <button type="button" className="relay-btn" disabled={!available} onClick={refresh}>
+          <Icon name="activity" size={15} />
+          Refresh
+        </button>
+      </div>
     </header>
-    {!available ? <p role="status">Open the Tauri desktop app to connect to the shared office relay.</p> : <>
+    {!available ? <p role="status" className="relay-notice">Open the Tauri desktop app to connect to the shared office relay.</p> : <>
       <section className="relay-panel relay-status" aria-labelledby="relay-status-heading">
-        <div className="relay-status-head">
-          <h2 id="relay-status-heading">Relay status</h2>
+        <div className="relay-status-top">
+          <div className="relay-status-title">
+            <span className="relay-icon-tile" aria-hidden="true"><Icon name="activity" size={18} /></span>
+            <div>
+              <h2 id="relay-status-heading">Relay status</h2>
+              <p className="relay-meta">
+                <span>{status ? status.url : 'Checking local relay endpoint'}</span>
+                {status && <span>{status.authEnabled ? 'Vault relay_token active' : 'No relay token · loopback only'}</span>}
+              </p>
+            </div>
+          </div>
           <span className="relay-badge" data-state={status ? (status.running ? 'running' : 'stopped') : 'unknown'}>
             {status ? (status.running ? 'Running' : 'Stopped') : 'Checking'}
           </span>
         </div>
-        {statusLoadError && <p role="alert">Could not load relay status. {statusLoadError}</p>}
-        {!status && !statusLoadError && <p role="status">Checking relay status…</p>}
-        {status && <p className="relay-meta">
-          <span>{status.url}</span>
-          <span>Relay totals: {status.rooms} {status.rooms === 1 ? 'room' : 'rooms'} · {status.totalMessages} {status.totalMessages === 1 ? 'message' : 'messages'}</span>
-          <span>{status.authEnabled ? 'Vault relay_token active' : 'No relay token · loopback only'}</span>
-        </p>}
+        {statusLoadError && <div className="relay-alert" role="alert">
+          <span>Could not load relay status. {statusLoadError}</span>
+          <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry status</button>
+        </div>}
+        {!status && !statusLoadError && <div className="relay-status-skeleton" role="status">
+          <span className="relay-loading-label">Checking relay status…</span>
+          <div className="relay-skeleton-stack" aria-hidden="true">
+            <span className="relay-skeleton relay-skeleton--line" />
+            <span className="relay-skeleton relay-skeleton--line" />
+          </div>
+        </div>}
+        {status && <div className="relay-stats">
+          <div className="relay-stat"><span>Endpoint</span><strong>{status.url}</strong></div>
+          <div className="relay-stat"><span>Rooms</span><strong>{status.rooms} {status.rooms === 1 ? 'room' : 'rooms'}</strong></div>
+          <div className="relay-stat"><span>Messages</span><strong>{status.totalMessages} {status.totalMessages === 1 ? 'message' : 'messages'}</strong></div>
+          <div className="relay-stat"><span>Access</span><strong>{status.authEnabled ? 'Vault relay_token' : 'Loopback only'}</strong></div>
+        </div>}
         <div className="relay-toolbar">
-          <button type="button" className={status?.running ? '' : 'relay-primary'}
+          <button type="button" className={status?.running ? 'relay-btn' : 'relay-btn relay-primary'}
             disabled={!status || statusAction !== null} onClick={() => void toggleRelay()}>
+            <Icon name={status?.running ? 'close' : 'play'} size={15} />
             {statusAction === 'start' ? 'Starting…' : statusAction === 'stop' ? 'Stopping…' : status?.running ? 'Stop relay' : 'Start relay'}
           </button>
           <span className="relay-hint">Starts on loopback using the backend default (127.0.0.1:48120). Non-loopback binds require the relay_token vault secret.</span>
         </div>
-        {actionError && <p role="alert">{actionError}</p>}
-        {actionMessage && <p role="status">{actionMessage}</p>}
+        {actionError && <p className="relay-alert" role="alert">{actionError}</p>}
+        {actionMessage && <p className="relay-success" role="status">{actionMessage}</p>}
       </section>
 
       {!workspaceId
-        ? <p role="status">Connect a workspace in Workspace settings to load relay rooms and messages.</p>
+        ? <div className="relay-panel">
+          <div className="relay-empty-state" role="status">
+            <span className="relay-empty-icon" aria-hidden="true"><Icon name="laptop" size={20} /></span>
+            <strong>Connect a workspace</strong>
+            <p>Connect a workspace in Workspace settings to load relay rooms and messages.</p>
+          </div>
+        </div>
         : <div className="relay-grid">
-          <section className="relay-panel" aria-labelledby="relay-rooms-heading">
-            <h2 id="relay-rooms-heading">Rooms</h2>
-            <p className="relay-meta"><span>Workspace: {workspaceId}</span></p>
-            {roomsStatus === 'error' ? <p role="alert">Could not load rooms. {workspaceRooms?.error}</p>
+          <section className="relay-panel relay-rooms-panel" aria-labelledby="relay-rooms-heading">
+            <div className="relay-panel-head">
+              <div>
+                <h2 id="relay-rooms-heading">Rooms</h2>
+                <p className="relay-meta"><span>Workspace: {workspaceId}</span></p>
+              </div>
+              {roomsStatus === 'loaded' && <span className="relay-count">{rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}</span>}
+            </div>
+            {roomsStatus === 'error' ? <div className="relay-alert" role="alert">
+              <span>Could not load rooms. {workspaceRooms?.error}</span>
+              <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry rooms</button>
+            </div>
               : roomsStatus === 'loaded' && rooms.length ? <ul className="relay-rooms">{rooms.map(room => <li key={room}>
                 <button type="button" aria-current={selectedRoom === room ? 'true' : undefined} onClick={() => selectRoom(room)}>
                   <span aria-hidden="true">#</span> {room}
                 </button>
               </li>)}</ul>
-              : roomsStatus === 'loaded' ? <p>No rooms in this workspace yet. Send the first message or open a room by ID.</p>
-              : <p role="status">Loading rooms…</p>}
+              : roomsStatus === 'loaded' ? <p className="relay-empty-state-text">No rooms in this workspace yet. Send the first message or open a room by ID.</p>
+              : <div role="status">
+                <span className="relay-loading-label">Loading rooms…</span>
+                <div className="relay-skeleton-stack" aria-hidden="true">
+                  <span className="relay-skeleton relay-skeleton--row" />
+                  <span className="relay-skeleton relay-skeleton--row" />
+                  <span className="relay-skeleton relay-skeleton--row" />
+                </div>
+              </div>}
             <form className="relay-open-room" onSubmit={openRoom} noValidate>
               <label htmlFor="relay-room-input">Open room</label>
               <div className="relay-inline">
@@ -332,31 +382,60 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                 <button type="submit" disabled={!roomInput.trim()}>Open</button>
               </div>
             </form>
-            {roomError && <p role="alert">{roomError}</p>}
+            {roomError && <p className="relay-alert" role="alert">{roomError}</p>}
           </section>
 
           <section className="relay-panel relay-conversation" aria-labelledby="relay-room-heading">
             <div className="relay-room-head">
-              <h2 id="relay-room-heading">{selectedRoom ? `# ${selectedRoom}` : 'No room selected'}</h2>
-              <p className="relay-meta">{selectedRoom
-                ? `${visibleMessages.length} shown · workspace ${workspaceId}`
-                : 'Pick an existing room or open one by ID.'}</p>
+              <div>
+                <span className="relay-eyebrow">Conversation</span>
+                <h2 id="relay-room-heading">{selectedRoom ? `# ${selectedRoom}` : 'No room selected'}</h2>
+                <p className="relay-meta">{selectedRoom
+                  ? `${visibleMessages.length} shown · workspace ${workspaceId}`
+                  : 'Pick an existing room or open one by ID.'}</p>
+              </div>
+              {selectedRoom && messagesLoaded && <span className="relay-count">
+                {visibleMessages.length} {visibleMessages.length === 1 ? 'message' : 'messages'}
+              </span>}
             </div>
-            {listenerError && <p role="alert">Live updates unavailable. {listenerError}</p>}
-            {!selectedRoom ? <p role="status">Choose a room to load its message history.</p> : <>
-              {messagesPhase === 'error' ? <p role="alert">Could not load messages. {roomMessages?.error}</p>
-                : !messagesLoaded ? <p role="status">Loading messages…</p>
+            {listenerError && <div className="relay-alert" role="alert">
+              <span>Live updates unavailable. {listenerError}</span>
+            </div>}
+            {!selectedRoom ? <div className="relay-empty-state">
+              <span className="relay-empty-icon" aria-hidden="true"><Icon name="message" size={20} /></span>
+              <strong>Choose a room</strong>
+              <p>Select a room from the list or open one by ID to load its message history.</p>
+            </div> : <>
+              {messagesPhase === 'error' ? <div className="relay-alert" role="alert">
+                <span>Could not load messages. {roomMessages?.error}</span>
+                <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry messages</button>
+              </div>
+                : !messagesLoaded ? <div className="relay-log relay-log--loading" role="status">
+                  <span className="relay-loading-label">Loading messages…</span>
+                  <div className="relay-skeleton-stack" aria-hidden="true">
+                    <span className="relay-skeleton relay-skeleton--bubble" />
+                    <span className="relay-skeleton relay-skeleton--bubble relay-skeleton--short" />
+                    <span className="relay-skeleton relay-skeleton--bubble" />
+                  </div>
+                </div>
                 : visibleMessages.length ? <div className="relay-log" ref={logRef} role="log" aria-live="polite"
                   aria-label={`Messages in ${selectedRoom}`} onScroll={handleLogScroll}>
                   {visibleMessages.map(message => <article key={message.id} className="relay-message">
-                    <header>
-                      <strong>{message.sender}</strong>
-                      <time dateTime={relayDateTime(message.sentAt)}>{formatRelayTime(message.sentAt)}</time>
-                    </header>
-                    <p>{message.body}</p>
+                    <span className="relay-avatar" aria-hidden="true">{personInitials(message.sender)}</span>
+                    <div className="relay-message-body">
+                      <header>
+                        <strong>{message.sender}</strong>
+                        <time dateTime={relayDateTime(message.sentAt)}>{formatRelayTime(message.sentAt)}</time>
+                      </header>
+                      <p>{message.body}</p>
+                    </div>
                   </article>)}
                 </div>
-                : <p role="status" className="relay-empty">No messages in #{selectedRoom} yet. Start the conversation below.</p>}
+                : <div className="relay-empty-state">
+                  <span className="relay-empty-icon" aria-hidden="true"><Icon name="message" size={20} /></span>
+                  <strong>No messages in #{selectedRoom} yet</strong>
+                  <p>Start the conversation below. Messages stay scoped to workspace {workspaceId}.</p>
+                </div>}
               <form className="relay-composer" onSubmit={sendMessage} noValidate>
                 <label htmlFor="relay-sender-input">Sender</label>
                 <div className="relay-inline">
@@ -368,12 +447,13 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                   placeholder={`Message #${selectedRoom}…`}
                   onChange={event => updateDraft(event.target.value)} onKeyDown={onBodyKeyDown} />
                 <div className="relay-toolbar">
-                  <button type="submit" className="relay-primary" disabled={sending || !sender.trim() || !body.trim()}>
+                  <button type="submit" className="relay-btn relay-primary" disabled={sending || !sender.trim() || !body.trim()}>
+                    <Icon name="send" size={14} />
                     {sending ? 'Sending…' : 'Send message'}
                   </button>
                   <span className="relay-hint">Enter sends · Shift+Enter adds a new line · {body.length}/{RELAY_MAX_BODY}</span>
                 </div>
-                {sendError && <p role="alert">{sendError}</p>}
+                {sendError && <p className="relay-alert" role="alert">{sendError}</p>}
               </form>
             </>}
           </section>
