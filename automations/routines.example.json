@@ -89,7 +89,8 @@
       "steps": [
         { "action": "Confirm task suite self-check is green", "command": "python evals/run_evals.py self-check" },
         { "action": "Run the weekly model sweep (JSON checkpoint after every run; provider quota blocks are recorded as BLOCKED)", "command": "python evals/run_scoreboard.py --out evals/scoreboard/runs/<YYYY-MM-DD>-weekly.json --timeout 240" },
-        { "action": "Summarize real results in SCOREBOARD.md and append aggregated rows to the CSV", "command": "edit evals/SCOREBOARD.md evals/scoreboard/weekly-scoreboard.csv" }
+        { "action": "Update the cost-per-task efficiency tracker and print best-value recommendations", "command": "python evals/cost_efficiency.py --run evals/scoreboard/runs/<YYYY-MM-DD>-weekly.json" },
+        { "action": "Summarize real results in SCOREBOARD.md / COST-EFFICIENCY.md and append aggregated rows to the weekly CSV", "command": "edit evals/SCOREBOARD.md evals/COST-EFFICIENCY.md evals/scoreboard/weekly-scoreboard.csv" }
       ],
       "successCriteria": [
         "Every recorded row has a real verify result and token telemetry source.",
