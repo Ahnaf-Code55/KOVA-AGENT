@@ -1,0 +1,12 @@
+{
+  "id": "pull-request-opened",
+  "name": "Pull request opened",
+  "description": "A PR was opened or marked ready for review; run the PR review workflow.",
+  "vaultSecretName": "webhook_pull-request-opened",
+  "samplePayload": "../payloads/pull-request-opened.json",
+  "suggestedRoutineId": "weekly-eval-run",
+  "suggestedActions": [
+    "Review with skills/pr-review/SKILL.md and post severity-tagged findings.",
+    "Check lane ownership and required checks before approving."
+  ]
+}

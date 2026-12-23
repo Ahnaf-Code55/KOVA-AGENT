@@ -1,0 +1,9 @@
+{
+  "_comment": "Fallback-only template for config.json webhookTriggers. Preferred path: store secrets in the vault as webhook_<hook_id>. Entries below stay disabled with empty secrets so copying this file cannot accidentally accept requests; set a real random secret and enabled=true locally, and never commit real secrets.",
+  "webhookTriggers": [
+    { "id": "build-failed", "enabled": false, "secret": "" },
+    { "id": "test-regression", "enabled": false, "secret": "" },
+    { "id": "pull-request-opened", "enabled": false, "secret": "" },
+    { "id": "eval-regression", "enabled": false, "secret": "" }
+  ]
+}

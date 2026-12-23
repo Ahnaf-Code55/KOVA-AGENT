@@ -1,0 +1,24 @@
+# KOVA AGENT — Automations Pack
+
+Owner: `@hsaif2208-a11y` (Desktop Control & Automations lane, [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4)).
+
+This folder holds ready-to-use templates for KOVA's local automation surfaces:
+
+| Pack | Path | What it is |
+| --- | --- | --- |
+| **Webhook Trigger Pack** | [`webhooks/`](webhooks/README.md) | Trigger metadata, sample payloads, and cross-platform send scripts for the local Rust webhook server (`127.0.0.1:47821`). |
+| **Scheduled Routines Pack** | [`routines.example.json`](routines.example.json) · [`ROUTINES.md`](ROUTINES.md) | Declarative recurring routines (daily repo health, cache stats, eval run, weekly scoreboard) for `<hive>/routines.json`. |
+| **End-to-End Smoke Checklist** | [`E2E-SMOKE-CHECKLIST.md`](E2E-SMOKE-CHECKLIST.md) · [`smoke-check.mjs`](smoke-check.mjs) | Release verification for `ox-ctx`, SSE stream, relay, webhooks, and checkpoint save/restore. |
+| **DeskDive / FreeFall recipes** | [`../docs/DESKTOP-CONTROL.md`](../docs/DESKTOP-CONTROL.md) | Opt-in desktop-control setup, safety rules, and workflow recipes. |
+
+## Current backend reality (read before using)
+
+- **Webhook server:** Rust HTTP server on `127.0.0.1:47821`, started via Tauri IPC `webhook_server_start` (fail-closed auth, `Host` check, 1 MB body cap). There is no dedicated webhook screen in `frontend-upgrade` at the time of writing — invoke the IPC from the app/devtools or an automation shell.
+- **Routines:** the backend reads `<hive>/routines.json` via `routines_read` / `routines_write`, and the background scheduler emits a `routine:tick` event (`{ activeCount, checkedAt }`) **every 60 seconds when at least one routine is enabled**. The backend does **not** execute routine steps itself; a host/agent listening for `routine:tick` is responsible for running due routines. Templates are declarative so a scheduler/host can adopt them without schema churn.
+- **Smoke script:** checks the HTTP health endpoints while the app is running; it reports `SKIP` for servers that are not started and never starts/stops KOVA services itself.
+
+## Safety
+
+- Never commit real webhook secrets, tokens, or SMTP/API credentials. Vault secret names are documented; values stay in the OS keychain / `0o600` vault.
+- All servers are loopback-only by design. Do not expose them through tunnels or bind non-loopback addresses without `relay_token` and a deliberate review.
+- Desktop-control recipes are opt-in and require physical takeover/emergency-stop awareness; see [`docs/DESKTOP-CONTROL.md`](../docs/DESKTOP-CONTROL.md).

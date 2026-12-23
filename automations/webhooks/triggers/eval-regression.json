@@ -1,0 +1,13 @@
+{
+  "id": "eval-regression",
+  "name": "Eval regression",
+  "description": "Eval pass rate or context-compression metrics dropped; compare against the recorded baseline.",
+  "vaultSecretName": "webhook_eval-regression",
+  "samplePayload": "../payloads/eval-regression.json",
+  "suggestedRoutineId": "weekly-eval-run",
+  "suggestedActions": [
+    "Run evals_run / evals_benchmark_context on the reported commit.",
+    "Compare with evals/baselines/context-baseline.json and run_evals.py self-check.",
+    "Record the new result in evals/scoreboard/weekly-scoreboard.csv if it is a real run."
+  ]
+}

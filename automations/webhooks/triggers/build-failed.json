@@ -1,0 +1,13 @@
+{
+  "id": "build-failed",
+  "name": "Build failed",
+  "description": "CI or local build failed; inspect the failing job and open a scoped bug-fix run.",
+  "vaultSecretName": "webhook_build-failed",
+  "samplePayload": "../payloads/build-failed.json",
+  "suggestedRoutineId": "daily-repo-health",
+  "suggestedActions": [
+    "Read the failing job summary and trim logs with ox_trim_output.",
+    "Run the bug-fixing skill with the failing command as reproduction.",
+    "Only comment on the PR/issue after verification."
+  ]
+}

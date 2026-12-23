@@ -1,0 +1,9 @@
+{
+  "event": "test.regression",
+  "suite": "frontend-upgrade",
+  "command": "npm --prefix frontend-upgrade test",
+  "passed": 0,
+  "failed": 1,
+  "firstFailure": "Example payload — replace with the real failing test name and trimmed assertion output.",
+  "commit": "a80617d"
+}
