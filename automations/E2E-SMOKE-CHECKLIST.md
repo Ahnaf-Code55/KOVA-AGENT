@@ -150,37 +150,40 @@ cargo test --manifest-path src-tauri/Cargo.toml checkpoint
 | Result | `PASS / FAIL — list failed items` |
 | Notes / follow-ups | `<links>` |
 
-### Recorded execution — 2026-12-24 (v0.8.12)
+### Recorded execution - 2026-12-24 (v0.8.12, includes Issue #68 follow-up)
 
-Full raw evidence: [`automations/evidence/e2e-smoke-2026-12-24.json`](evidence/e2e-smoke-2026-12-24.json). Driver: [`automations/e2e-cdp-driver.mjs`](e2e-cdp-driver.mjs). Run against a locally built debug `kova-agent.exe` (`app_info`: `KOVA AGENT 0.8.12`, `rust-tauri-v2`, `windows`/`x86_64`) with the Vite dev page on `127.0.0.1:5173`, driven over WebView2 CDP.
+Full raw evidence: [`automations/evidence/e2e-smoke-2026-12-24-issue68.json`](evidence/e2e-smoke-2026-12-24-issue68.json) (Issue #68 live run; supersedes the earlier [`e2e-smoke-2026-12-24.json`](evidence/e2e-smoke-2026-12-24.json) by adding rebuilt `ox-ctx` + relay auth + restart persistence). Drivers: [`automations/e2e-cdp-driver.mjs`](e2e-cdp-driver.mjs) and [`automations/e2e-relay-auth-restart.mjs`](e2e-relay-auth-restart.mjs). Run against the current debug `kova-agent.exe` (`app_info`: `KOVA AGENT 0.8.12`, `rust-tauri-v2`, `windows`/`x86_64`) with the Vite dev page on `127.0.0.1:5173`, driven over WebView2 CDP. `ox-ctx` was rebuilt before this run (`ox-ctx v0.8.12 doctor`).
 
 | Field | Value |
 | --- | --- |
 | Date | 2026-12-24 (UTC+06) |
-| Commit / tag | base `c2abd22` (v0.8.12) + this smoke PR; local debug build |
+| Commit / tag | base `00467fd` (v0.8.12) + this smoke PR; local debug build |
 | OS / arch | Windows 11 Home 10.0.26300 x64 |
 | App build | debug `kova-agent.exe` + `frontend-upgrade` Vite dev server; local-only GNU build workaround (`crate-type = ["rlib"]`, restored; no repo change) |
 | Tester | `@hsaif2208-a11y` |
 | `smoke-check.mjs` | **6 pass, 0 fail, 0 skip** (exit 0) |
-| Result | **PASS** — all checked items below; relay restart-persistence and live untracked-collision negative case were not exercised this run (covered by unit tests) |
-| Cleanup | test vault secret deleted `true`; webhook stopped `true`; relay stopped `true`; SSE stopped `true`; lease released |
+| Result | **PASS** - all checklist areas including relay `relay_token` auth and SQLite restart persistence; live untracked-collision negative case not repeated (covered by Rust unit tests); packaged release installer not tested (debug build used) |
+| Cleanup | test vault secrets deleted (`webhook_smoke-e2e-20261224`, `relay_token`); webhook stopped `true`; relay stopped `true`; SSE stopped `true`; lease released; relay test rows cleaned from local `relay.db` |
 
 | Area | Observed result |
 | --- | --- |
-| **ox-ctx** | `smoke-check.mjs`: `PASS ox-ctx --doctor` (`ox-ctx v0.8.11` binary built in this workspace; app `0.8.12`). |
+| **ox-ctx** | Rebuilt before run: `ox-ctx v0.8.12 doctor` (cache 2 files, 99,541 bytes); `smoke-check.mjs` → `PASS ox-ctx --doctor — ox-ctx v0.8.12 doctor`. |
 | **SSE (`48125`)** | `event_stream_start({port:48125})` → running, URL `http://127.0.0.1:48125/events`; `/health` 200 `{ok:true,running:true,port:48125}`; `/events` 200 `text/event-stream`, reflected `Access-Control-Allow-Origin: http://127.0.0.1:5173`, `Vary: Origin`; unlisted Origin → **403**; real IPC lease actions streamed `lease_claimed` + `lease_released` frames; `event_stream_recent` shows kinds in newest-first order; status after: `subscribers:1, buffered:3`. |
-| **Relay (`48120`)** | `relay_start({port:48120})` → running `127.0.0.1`, `authEnabled:false`; `/health` 200 `{ok:true,service:"kova-agent-relay-rust"}`; `POST /rooms/smoke-e2e-20261224/messages?workspace=qa` → **202**, message `workspaceId:"qa"`, `roomId`, body marker matched; `GET` same room/workspace contains marker; `GET ?workspace=personal` does **not** contain marker (isolation); IPC `relay_list_rooms` / `relay_list_messages` include room + marker. |
+| **Relay (`48120`) — health/isolation** | `relay_start({port:48120})` → running `127.0.0.1`, `authEnabled:false`; `/health` 200 `{ok:true,service:"kova-agent-relay-rust"}`; `POST /rooms/smoke-e2e-20261224/messages?workspace=qa` → **202**, body marker matched; `GET` same room/workspace contains marker; `GET ?workspace=personal` does **not** contain marker (isolation); IPC `relay_list_rooms` / `relay_list_messages` include room + marker. |
+| **Relay (`48120`) — `relay_token` auth (Issue #68)** | Test secret `relay_token` set in vault (none existed before); `relay_start` → `running:true, authEnabled:true`; `/health` 200 without auth; unauthenticated `GET`/`POST` → **401** `{"ok":false,"error":"unauthorized"}`; authenticated `GET` with `Authorization: Bearer <token>` → **200**; authenticated `POST` → **202** `{ok:true,...}`; authenticated `GET` + IPC `relay_list_messages` contain marker; token never returned by `relay_status`. |
+| **Relay SQLite restart persistence (Issue #68)** | Killed app process and relaunched a fresh `kova-agent.exe`; vault still had `relay_token`; `relay_start` → `authEnabled:true`; unauthenticated GET **401**, authenticated GET **200** with **1 persisted message** (workspace `smoke-auth-20261224`, room `relay-persist-20261224`, body marker matched), IPC list also contains it; `relay.db` exists (20,480 bytes at verification). Cleanup: relay stopped, `relay_token` deleted, absent from vault; test rows cleaned from local `relay.db`. |
 | **Webhook (`47821`)** | Test vault secret `webhook_smoke-e2e-20261224` set (`present:true`); `webhook_server_start({port:47821})` running; `/health` 200 `{ok:true,backend:"rust"}`; wrong secret → **401** `unauthorized webhook`; correct secret → **202** `{ok:true,queued:true}`; `webhook_events_list()` newest event matched hook ID + payload marker; secret deleted and server stopped after. |
-| **Checkpoint** | Scratch git repo: `checkpoint_save` → `cp-1798057263410-1` (`smoke-e2e`); edit tracked `three` + untracked `keep me`; `checkpoint_restore` returned id; `tracked.txt` restored to `two\n`; `untracked.txt` preserved; `git log --oneline` still **1 commit** (history unpolluted); `refs/kova-checkpoints` contains id; `checkpoint_list` includes id. Collision negative case covered by Rust unit tests, not repeated live. |
-| **Evals (live IPC)** | `evals_benchmark_context`: 145 files, 12,264 bytes, first **200 ms**, cached **87 ms**, `secondCallWasCached:true`, trim saved **90.53607%**; `evals_run({label:"smoke-e2e-20261224"})`: **3/3 passed (100%)** — `repo_map` ok (145 files, 12,264 bytes capped), `trim_output` ok (90.5%, 1,511→143 B), `symbol_search` ok (30 hits), run duration 231 ms. |
+| **Checkpoint** | Scratch git repo: `checkpoint_save` → `cp-1798058286242-1` (`smoke-e2e`); edit tracked `three` + untracked `keep me`; `checkpoint_restore` returned id; `tracked.txt` restored to `two\n`; `untracked.txt` preserved; `git log --oneline` still **1 commit** (history unpolluted); `refs/kova-checkpoints` contains id; `checkpoint_list` includes id. Collision negative case covered by Rust unit tests, not repeated live. |
+| **Evals (live IPC)** | `evals_benchmark_context`: 148 files, 11,861 bytes, first **113 ms**, cached **130 ms**, `secondCallWasCached:true`, trim saved **90.53607%**; `evals_run({label:"smoke-e2e-20261224"})`: **3/3 passed (100%)**, run duration 228 ms (`repo_map`, `trim_output`, `symbol_search` all ok). |
 
 #### Reproduce the live run (Windows debug build)
 
-1. Start the frontend dev server (debug binary loads `devUrl` `http://127.0.0.1:5173`): `npm --prefix frontend-upgrade run dev`.
-2. Launch `src-tauri/target/debug/kova-agent.exe` with WebView2 remote debugging enabled:
+1. Rebuild `ox-ctx` first: `cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx` (then `./src-tauri/target/debug/ox-ctx --doctor` should report the current version).
+2. Start the frontend dev server (debug binary loads `devUrl` `http://127.0.0.1:5173`): `npm --prefix frontend-upgrade run dev`.
+3. Launch `src-tauri/target/debug/kova-agent.exe` with WebView2 remote debugging enabled:
    `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222 --remote-allow-origins=*"`, `WEBVIEW2_USER_DATA_FOLDER=<temp folder>`.
-3. From the repo root run `node automations/e2e-cdp-driver.mjs automations/evidence/e2e-smoke-<date>.json`.
-   The driver connects over CDP, starts/stops SSE, relay, and webhook servers, runs `node automations/smoke-check.mjs` while they are live, executes the checkpoint round-trip on a temp git repo, runs `evals_benchmark_context` + `evals_run`, cleans up its test secret/lease/servers, and prints `result: PASS/FAIL`.
+4. From the repo root run `node automations/e2e-cdp-driver.mjs automations/evidence/e2e-smoke-<date>.json` for SSE/relay/webhook/checkpoint/evals + smoke-check.
+5. Relay auth + restart persistence (Issue #68): with the app running, set `KOVA_RELAY_TOKEN=<random secret>` and run `node automations/e2e-relay-auth-restart.mjs setup --state <state.json> --report <relay-report.json>`, then kill and relaunch `kova-agent.exe`, then run `node automations/e2e-relay-auth-restart.mjs verify --state <state.json> --report <relay-report.json>`. The script refuses to overwrite an existing `relay_token`, never writes the token to evidence, deletes it afterwards, and expects the persisted room message after restart. Clean the test rows from local `relay.db` separately if desired.
 
 ## Known gaps observed while writing this checklist (v0.8.11, updated 2026-12-24)
 
