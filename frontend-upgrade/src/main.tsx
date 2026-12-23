@@ -77,7 +77,7 @@ function App() {
           setDepartment(selected.kind === 'company' ? 'Engineering' : 'Personal');
         }} />
       </div>
-      {section === 'Diagnostics' && (workspaceId ? <Diagnostics workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
+      {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}
       {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} />}
       {section === 'Checkpoints' && <Checkpoints />}
