@@ -88,13 +88,12 @@
       },
       "steps": [
         { "action": "Confirm task suite self-check is green", "command": "python evals/run_evals.py self-check" },
-        { "action": "Prepare a fresh workspace per task/model and run the model", "command": "python evals/run_evals.py prepare <task-id> <empty-dir>" },
-        { "action": "Verify outcomes", "command": "python evals/run_evals.py verify <task-id> <workspace>" },
-        { "action": "Append real usage and results to the CSV", "command": "edit evals/scoreboard/weekly-scoreboard.csv" }
+        { "action": "Run the weekly model sweep (JSON checkpoint after every run; provider quota blocks are recorded as BLOCKED)", "command": "python evals/run_scoreboard.py --out evals/scoreboard/runs/<YYYY-MM-DD>-weekly.json --timeout 240" },
+        { "action": "Summarize real results in SCOREBOARD.md and append aggregated rows to the CSV", "command": "edit evals/SCOREBOARD.md evals/scoreboard/weekly-scoreboard.csv" }
       ],
       "successCriteria": [
         "Every recorded row has a real verify result and token telemetry source.",
-        "Skipped/unavailable runs are labelled, not estimated.",
+        "Blocked provider calls (e.g. HTTP 402 quota) are labelled BLOCKED and excluded from pass-rate denominators, never estimated.",
         "No secrets or personal paths are committed."
       ],
       "reportTo": "evals/SCOREBOARD.md"

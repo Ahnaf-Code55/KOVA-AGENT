@@ -4,20 +4,22 @@ Owner: `@hsaif2208-a11y` (`evals/` lane, [Issue #4](https://github.com/Ahnaf-Cod
 
 This folder contains two complementary evaluation layers:
 
-1. **Built-in context benchmarks (Rust backend):** `evals_run`, `evals_benchmark_context`, `evals_history`, and `evals_compare` in `src-tauri/src/evals.rs`, surfaced in the **Evals** screen. `evals_run` executes a fixed 3-case suite (`repo_map`, `trim_output`, `symbol_search`) and persists runs to `<hive>/eval-history.json`; `evals_benchmark_context` measures cold vs cached `ox_repo_map` latency and `ox_trim_output` byte savings. The latest recorded baseline for this repository lives in [`baselines/context-baseline.md`](baselines/context-baseline.md).
-2. **Reproducible coding-task suite (this folder):** a self-contained benchmark of small coding tasks for comparing coding agents/models (Claude, Codex, Gemini, OpenCode, …). It is intentionally **not** wired into the backend IPC yet — the suite is plain JSON/Python/JS with no external dependencies, so it can run anywhere Python 3 and Node are available.
+1. **Built-in context benchmarks (Rust backend):** `evals_run`, `evals_benchmark_context`, `evals_history`, and `evals_compare` in `src-tauri/src/evals.rs`, surfaced in the **Evals** screen. `evals_run` executes a fixed 3-case suite (`repo_map`, `trim_output`, `symbol_search`) and persists runs to `<hive>/eval-history.json`; `evals_benchmark_context` measures cold vs cached `ox_repo_map` latency and `ox_trim_output` byte savings. The latest recorded baseline lives in [`baselines/context-baseline.md`](baselines/context-baseline.md).
+2. **Reproducible coding-task suite (this folder):** six self-contained coding tasks for comparing models/CLIs (Claude, Codex, Gemini, OpenCode, ...). It is plain JSON/Python/JS with no external dependencies, so it runs anywhere Python 3 and Node are available and is **not** wired into the backend IPC.
 
-> No model scores are claimed in this repo until a real run is recorded in [`SCOREBOARD.md`](SCOREBOARD.md) with tokens and commands. Templates stay visibly empty rather than containing invented numbers.
+> No model score is claimed unless it comes from a real run recorded in [`SCOREBOARD.md`](SCOREBOARD.md) / [`scoreboard/runs/`](scoreboard/runs/) with commands and telemetry. Blocked provider calls are recorded as `BLOCKED`, never as 0% task failures.
 
 ## Coding-task suite layout
 
 ```text
 evals/
 ├── README.md                  ← this file
-├── run_evals.py               ← runner: list / self-check / prepare / verify
-├── SCOREBOARD.md              ← weekly model scoreboard (template + rules)
+├── run_evals.py               ← task runner: list / self-check / prepare / verify
+├── run_scoreboard.py          ← weekly automated model sweep via OpenCode CLI
+├── SCOREBOARD.md              ← weekly model scoreboard + rules
 ├── scoreboard/
-│   └── weekly-scoreboard.csv  ← append-only CSV for weekly runs
+│   ├── weekly-scoreboard.csv  ← append-only CSV for weekly runs
+│   └── runs/                  ← raw per-run JSON telemetry (sanitized)
 ├── baselines/
 │   ├── context-baseline.json  ← raw evals_run / evals_benchmark_context data
 │   └── context-baseline.md    ← human-readable baseline summary
@@ -26,7 +28,7 @@ evals/
         ├── task.json          ← prompt, tokenTarget, checks
         ├── fixture/           ← starting workspace given to the model
         ├── solution/          ← reference solution (never copied by `prepare`)
-        └── tests/             ← checks copied into the workspace by `prepare`
+        └── tests/             ← hidden checks; overlaid only by `verify`/`self-check`
 ```
 
 ### Task suite (6 tasks)
@@ -42,7 +44,7 @@ evals/
 
 ### Token targets
 
-`tokenTarget.maxTotalTokens` is the per-attempt budget for **input + output tokens reported by the agent harness**; `tokenTarget.maxOutputTokens` is the output-token budget. Correctness is decided only by `checks`; token targets are a scoring budget used to compare efficiency (a task can pass but exceed its token target). Targets are initial estimates from task size — update them transparently in the PR/notes if real baselines show they are unrealistic.
+`tokenTarget.maxTotalTokens` is the per-attempt budget for total tokens reported by the harness (input + output + cache read); `tokenTarget.maxOutputTokens` is the output-token budget. Correctness is decided only by `checks`; token targets are a scoring budget used to compare efficiency (a task can pass but exceed its token target). Targets are initial estimates from task size — update them transparently in PR notes if real baselines show they are unrealistic.
 
 ## Runner commands
 
@@ -51,38 +53,65 @@ evals/
 python evals/run_evals.py list
 python evals/run_evals.py list --json
 
-# Validate the whole suite: every fixture must FAIL its checks and every
-# reference solution must PASS them (no model/API needed)
+# Validate the suite: every fixture must FAIL its checks and every reference
+# solution must PASS them (no model/API needed)
 python evals/run_evals.py self-check
 
-# Materialize a clean workspace for one model attempt (fixture + tests only)
+# Materialize a clean model workspace (fixture ONLY — tests and solution are hidden)
 python evals/run_evals.py prepare js-log-trimmer /tmp/kova-eval-trimmer
 
-# Run the task's checks against a workspace after the agent finishes
+# Verify a workspace after the model finishes (overlays hidden tests, then runs checks)
 python evals/run_evals.py verify js-log-trimmer /tmp/kova-eval-trimmer
+
+# Automated weekly sweep via OpenCode CLI (checkpoints JSON after every run)
+python evals/run_scoreboard.py \
+  --out evals/scoreboard/runs/2026-12-24-weekly.json --timeout 240
+
+# Free-only subset / single task / resumed run
+python evals/run_scoreboard.py --families OpenCode --tasks js-request-gate \
+  --out /tmp/scoreboard-smoke.json
+python evals/run_scoreboard.py --out evals/scoreboard/runs/2026-12-24-weekly.json --resume
 ```
 
 Notes:
 
 - On Windows use `py` or `python`; `<placeholder>` commands are resolved by the runner (`{python}` → current interpreter, `{node}` → `node` on `PATH`).
-- `prepare` refuses to write into a non-empty directory so attempts never contaminate each other or the reference solution.
+- `prepare` copies **only** `fixture/` into the workspace, so a model never sees `tests/` or the reference `solution/`; `verify` overlays `tests/` after the model exits. `prepare` refuses to write into a non-empty directory.
 - `self-check` is the reproducibility gate for this suite; run it before changing any task.
+- `run_scoreboard.py` runs each model in a fresh temp workspace with `opencode run --standalone --format json --auto`, sums `step_finish` tokens/cost, then verifies with hidden tests. Provider quota errors (`provider.quota` / HTTP 402 before any step) are recorded as `status: "blocked"` and excluded from pass-rate denominators; the model is not retried for remaining tasks in that sweep.
 
-## Model run protocol (for the weekly scoreboard)
+## Weekly auto-run model set
 
-1. Pick a task and prepare a fresh workspace with `run_evals.py prepare <task> <dest>`.
-2. Start the model/CLI inside `<dest>` with the printed prompt as the task. Do not give it `solution/` or `tests/`.
-3. Capture token usage from the harness:
-   - KOVA: ingest the agent's JSONL log with `usage_ingest_jsonl({ workspaceId, agentId, path, modelHint })` and read `usage_summary({ workspaceId })` for `totalTokens`, `cacheReadTokens`, `cacheHitPct`, `totalCostUsd`.
-   - Other CLIs: use their reported usage totals (or JSONL telemetry) for `input_tokens`, `output_tokens`, `cache_read_tokens`.
-4. Run `run_evals.py verify <task> <dest>` and record pass/fail. If a test was skipped (for example symlink creation is unavailable on Windows without privileges), record the skip in `notes` rather than counting it silently.
-5. Append one row per model/run to [`scoreboard/weekly-scoreboard.csv`](scoreboard/weekly-scoreboard.csv) and summarize the week in [`SCOREBOARD.md`](SCOREBOARD.md).
+`run_scoreboard.py` defaults to these models (edit `DEFAULT_MODELS` or pass `--families` to narrow):
+
+| Scoreboard family | Default model | CLI route |
+| --- | --- | --- |
+| Claude | `tokenharbor/claude-sonnet-5.5` | OpenCode CLI (tokenharbor) |
+| Codex (OpenAI GPT family) | `tokenharbor/gpt-6-luna` | OpenCode CLI (tokenharbor) |
+| Gemini | `tokenharbor/gemini-3.8-flash` | OpenCode CLI (tokenharbor) |
+| OpenCode | `opencode/deepseek-v4.1-flash-free` | OpenCode CLI (free) |
+| OpenCode | `opencode/mimo-v2.6-flash-free` | OpenCode CLI (free) |
+| OpenCode | `opencode/big-pickle` | OpenCode CLI (free) |
+
+No literal Codex CLI / GPT-5-Codex model is present on this machine; the Codex-family row uses an OpenAI GPT model through the OpenCode CLI and records the exact model ID. Paid tokenharbor models require an active plan or wallet balance; when the account balance cannot cover a model the provider returns HTTP 402 (`provider.quota`) and the scoreboard marks that family **BLOCKED** rather than faking a score. Free OpenCode models still run normally.
 
 ### Metric definitions
 
-- **Pass rate (%)** = verified task passes ÷ tasks attempted × 100.
-- **Cache hit %** = `cacheReadTokens ÷ (inputTokens + cacheReadTokens) × 100` from the harness usage summary (state the source if a CLI reports it differently).
-- **Tokens saved (%)** = `(1 − totalTokens ÷ referenceTokens) × 100`, where `referenceTokens` is the recorded token total of a baseline run for the same task set (record which baseline was used). For context-only measurements, `ox_trim_output` savings are reported separately as `trim_saved_pct` from `evals_run` / ox-ctx output.
+- **Pass rate (%)** = verified task passes ÷ tasks attempted × 100 (blocked-before-execution probes are excluded from both numerator and denominator and shown as BLOCKED).
+- **Total tokens** = `inputTokens + outputTokens + reasoningTokens (folded into outputTokens) + cacheReadTokens`, matching the fields in `src-tauri/src/usage.rs`.
+- **Cache hit %** = `cacheReadTokens ÷ (inputTokens + cacheReadTokens) × 100` from the CLI `step_finish` telemetry.
+- **Tokens saved (%)** = `(1 − totalTokens ÷ referenceTokens) × 100`, where `referenceTokens` is the recorded total tokens for the same task from `--reference-model` (default `opencode/deepseek-v4.1-flash-free`; record any different baseline explicitly). Negative values mean the run used more tokens than the baseline. This is a relative efficiency metric, not an absolute cost guarantee. For context-only measurements, `ox_trim_output` savings are reported separately as `trim_saved_pct` from `evals_run` / ox-ctx output.
+
+## Model run protocol (manual or custom CLI)
+
+1. Pick a task and prepare a fresh workspace with `run_evals.py prepare <task> <dest>` (fixture only).
+2. Start the model/CLI inside `<dest>` with the task prompt from `evals/tasks/<task>/task.json` (plus the short workspace/budget instruction used by `run_scoreboard.py`). Do not give it `solution/` or `tests/`.
+3. Capture token usage from the harness:
+   - OpenCode JSON events: sum `step_finish.part.tokens` (`input`, `output`, `reasoning`, `cache.read`, `cache.write`) and `cost`.
+   - KOVA: ingest the agent's JSONL log with `usage_ingest_jsonl({ workspaceId, agentId, path, modelHint })` and read `usage_summary({ workspaceId })` for `totalTokens`, `cacheReadTokens`, `cacheHitPct`, `totalCostUsd`.
+   - Other CLIs: use their reported usage totals for `input_tokens`, `output_tokens`, `cache_read_tokens`.
+4. Run `run_evals.py verify <task> <dest>` and record pass/fail. If a test was skipped (for example symlink creation is unavailable on Windows without privileges), record the skip in `notes` rather than counting it silently.
+5. Append one row per model/run to [`scoreboard/weekly-scoreboard.csv`](scoreboard/weekly-scoreboard.csv), save raw JSON under [`scoreboard/runs/`](scoreboard/runs/), and summarize the week in [`SCOREBOARD.md`](SCOREBOARD.md).
 
 ## Baseline
 

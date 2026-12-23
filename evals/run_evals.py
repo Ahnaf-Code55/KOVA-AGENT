@@ -104,15 +104,26 @@ def copy_overlay(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination, dirs_exist_ok=True)
 
 
-def prepare_workspace(task: dict, destination: Path, include_solution: bool = False) -> None:
+def prepare_workspace(
+    task: dict,
+    destination: Path,
+    include_solution: bool = False,
+    include_tests: bool = False,
+) -> None:
     if destination.exists() and any(destination.iterdir()):
         raise TaskError(f"destination is not empty: {destination}")
     destination.mkdir(parents=True, exist_ok=True)
     task_dir: Path = task["_dir"]
     copy_overlay(task_dir / "fixture", destination)
-    copy_overlay(task_dir / "tests", destination / "tests")
+    if include_tests:
+        copy_overlay(task_dir / "tests", destination / "tests")
     if include_solution:
         copy_overlay(task_dir / "solution", destination)
+
+
+def ensure_tests(task: dict, workspace: Path) -> None:
+    """Overlay hidden task tests just before verification (models never see them)."""
+    copy_overlay(task["_dir"] / "tests", workspace / "tests")
 
 
 def run_checks(task: dict, workspace: Path, verbose: bool = False) -> list[dict]:
@@ -183,11 +194,11 @@ def cmd_self_check(tasks: list[dict], verbose: bool) -> int:
             tmp_path = Path(tmp)
             unsolved = tmp_path / "unsolved"
             solved = tmp_path / "solved"
-            prepare_workspace(task, unsolved, include_solution=False)
+            prepare_workspace(task, unsolved, include_solution=False, include_tests=True)
             unsolved_results = run_checks(task, unsolved, verbose=verbose)
             fixture_failed = any(r["returncode"] != 0 for r in unsolved_results)
 
-            prepare_workspace(task, solved, include_solution=True)
+            prepare_workspace(task, solved, include_solution=True, include_tests=True)
             solved_results = run_checks(task, solved, verbose=verbose)
             solution_passed = all(r["returncode"] == 0 for r in solved_results)
 
@@ -232,6 +243,7 @@ def cmd_verify(tasks: list[dict], task_id: str, workspace: str, verbose: bool) -
     work = Path(workspace).resolve()
     if not work.is_dir():
         raise TaskError(f"workspace not found: {work}")
+    ensure_tests(task, work)
     results = run_checks(task, work, verbose=verbose)
     passed = all(r["returncode"] == 0 for r in results)
     for result in results:
