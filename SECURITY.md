@@ -19,12 +19,17 @@ Report privately to the **OQVIAN** team via GitHub Security Advisories or email 
 
 ## Frontend security review
 
-- The Tauri CSP in `src-tauri/tauri.conf.json` restricts scripts to the application origin. Inline styles are allowed for the UI. The default capability is limited to the main window and `core:default`.
-- Render agent output, logs and webhook data as React text. Do not pass untrusted content to HTML injection APIs. Validate IPC inputs at the backend boundary and treat event payloads as untrusted.
-- Review new dependencies and changed files for committed credentials in each PR. Keep secrets in the vault and rotate any exposed credentials.
+Audited on 2026-12-23 against `frontend-upgrade/` and `src-tauri/tauri.conf.json`:
+
+- **CSP (`src-tauri/tauri.conf.json`):** `script-src 'self'` with no inline scripts, eval, or remote script hosts. `connect-src` is limited to the app origin and the loopback SSE endpoints (`127.0.0.1:48125`, `localhost:48125`); no wildcard or external API hosts are allowed. `object-src 'none'`, `base-uri 'self'`, `frame-src 'none'`, `frame-ancestors 'none'`, and `form-action 'self'` block embedding and base-tag abuse. `style-src` allows `'unsafe-inline'` for the existing React inline styles and is the only relaxed script-adjacent directive.
+- **Tauri capability (`src-tauri/capabilities/default.json`):** only the `main` window exists and only `core:default` is granted. No shell, filesystem, HTTP, or global Tauri permissions are exposed to the renderer.
+- **Rendering:** all agent output, audit entries, handoffs, eval details, relay messages, and webhook-derived data render as React text nodes. There are no `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, or `javascript:` sinks in `frontend-upgrade/src`. Audit `detail` values are stringified with `JSON.stringify` inside a `<pre>` element and remain escaped. The frontend does not render raw Markdown/HTML.
+- **Untrusted events and IPC input:** SSE events in `LiveDashboard.tsx` are shape-checked and the stream URL is pinned to the expected loopback endpoint. Relay live events validate message shape and workspace scope again before rendering; room IDs, sender names, and message lengths are validated before invoking relay commands. Workspace IDs have a client pattern/length limit, and other form values are trimmed and validated before IPC (for example positive finite budget values and non-empty required fields); the Rust backend remains the trust boundary and re-validates every command. People and message responses are shape-checked and filtered to the active workspace/person before rendering, and message bodies are byte-limited to the backend cap (`16384` bytes). Browser preview keeps its explicitly labelled demo data.
+- **Secrets in the renderer:** Vault values are never returned by `secrets_list` and the secret input is `type="password"` with `autocomplete="off"`/`new-password`. The relay token stays in the Rust vault and is never handled by the frontend. Browser storage only holds the non-secret UI theme and relay sender name.
+- **Regression guard:** `frontend-upgrade/test/security.test.mjs` fails CI if an HTML/dynamic-code sink is added, if the CSP/capability relaxes, or if Electron returns to the frontend dependencies.
 
 ## Dependency audit
 
-On 2026-12-23, `npm audit` reported no vulnerabilities in `frontend-upgrade/`, and the root production audit reported none. The full root audit reported nine development findings, including five high. See [the dependency advisory report](docs/DEPENDENCY-ADVISORIES.md) and issue #13 for the remaining legacy build dependencies.
+After retiring legacy Electron (`src/main/` and root Electron packages) on 2026-12-23, `npm audit` (including `npm audit --omit=dev`) reports **0 vulnerabilities** in the repository root, `frontend-upgrade/`, and `relay/`. The relay lockfile also pins `ws` 8.23.4 to clear GHSA-37g9-w4hg-h9qr. The previous advisory history is retained in [the dependency advisory report](docs/DEPENDENCY-ADVISORIES.md).
 
-Run both audits from their respective directories after dependency changes. Audit results change as advisories are updated.
+Run `npm audit` and `npm audit --omit=dev` in the root, `frontend-upgrade/`, and `relay/` after dependency changes. Audit results change as advisories are updated.

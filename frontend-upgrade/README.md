@@ -1,12 +1,14 @@
 # OFFICE-X upgrade frontend
 
-A standalone Electron and React interface preview for the proposed OFFICE-X upgrade. It uses in-memory demo data and does not connect accounts, agents, messages or meetings to a backend. Changes in the preview are lost when it reloads.
+The KOVA AGENT Tauri desktop UI built with React, TypeScript and Vite. Inside the Tauri app it connects to the Rust backend through IPC and the loopback event stream; the plain browser preview uses in-memory demo data.
 
 Requires Node.js 22.22 or newer.
 
 ```sh
 npm ci
 npm run dev
+npm test
+npm run build
 ```
 
-To run the desktop preview, run `npm run build` followed by `npm run desktop`. This preview is separate from the existing OFFICE-X app. A future integration must connect real services and preserve workspace permissions and data.
+To run it inside the desktop shell, use the Tauri CLI from the repository root (`cargo tauri dev`) or build the renderer with `npm run build` before packaging.

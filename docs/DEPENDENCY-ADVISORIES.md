@@ -1,31 +1,26 @@
-# Legacy Dependency Advisories (Issue #13)
+# Dependency Advisories (Issue #13 — Retired)
 
-> Last audited: **2026-12-23** against the updated lockfiles.
+> Final status after legacy Electron retirement: **2026-12-23**.
 > Audit counts change over time as upstream advisories are published.
 
 ## Current Snapshot
 
 | Scope | Total | Critical | High | Moderate | Low |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Root prod (`npm audit --omit=dev`) | **0** | **0** | 0 | 0 | 0 |
-| Root full (`npm audit`) | **9** | **0** | 5 | 4 | 0 |
-| `frontend-upgrade/` | **0** | **0** | **0** | **0** | **0** |
+| Root (`npm audit`, `--omit=dev`) | **0** | **0** | **0** | **0** | **0** |
+| `frontend-upgrade/` (`npm audit`) | **0** | **0** | **0** | **0** | **0** |
+| `relay/` (`npm audit`) | **0** | **0** | **0** | **0** | **0** |
 
-## Production findings addressed
+## Resolution
 
-The unused `localtunnel` dependency and its type declarations were removed. The application uses `tunnelmole` for its legacy tunnel features. `toml` was updated to 5.0.1 for both the direct dependency and the `tunnelmole` override. The direct dependency is also used by the Codex project trust configuration parser. The update addresses the four TOML advisories that affected versions through 5.0.0.
+Issue #13 tracked advisories in the legacy Electron application dependency chains (`localtunnel` → `axios`, `tunnelmole` → `toml`, `electron-builder` / `app-builder-lib`, and other build-only packages). Those paths were addressed in stages:
 
-The `app-builder-lib` override uses `semver` 7.8.6 to address its range-parsing advisory.
+1. The unused `localtunnel` dependency was removed and `toml` was upgraded for both direct and transitive usage (PR #22).
+2. The `app-builder-lib` semver override was updated to a fixed version (PR #23).
+3. Legacy Electron packaging and root Electron dependencies were retired (PR #38), along with the legacy `src/main/` renderer (PR #36).
+4. The last Electron preview dependency and `desktop.cjs` were removed from `frontend-upgrade/`.
+5. The relay lockfile was refreshed to `ws` 8.23.4, clearing GHSA-37g9-w4hg-h9qr.
 
-## Remaining Dev/Build Findings (9 — 5 high, 4 moderate)
+## Ongoing Hygiene
 
-| Chain | Count | Fix Status | Mitigation & Retirement Plan |
-| --- | ---: | --- | --- |
-| `electron-builder` (`@electron/osx-sign`, `@electron/universal`, `app-builder-lib`, `dmg-builder`, `electron-builder-squirrel-windows`, `minimatch`, `plist`) | 8 | Breaking semver-major (`electron-builder@25.1.0`) | Build-time only (legacy Electron packaging). Not shipped at runtime. Remove these dependencies when legacy Electron packaging is retired. |
-| `tar` | 1 | Transitive | Build/install-time only. `node-gyp` also brings this through `@electron/rebuild`; review both paths when retiring the legacy build. |
-
-## Planned Resolution Path
-
-1. Complete **#3 / #11 / #14** so `frontend-upgrade/` runs fully on the Tauri/Rust backend (`src-tauri/`).
-2. Retire legacy `src/main/` and review `tunnelmole`, `electron`, `electron-builder`, `@electron/rebuild`, and their scripts for removal from root `package.json`.
-3. Re-run `npm audit` and `cargo audit` to confirm clean baselines across both runtimes.
+Run `npm audit` and `npm audit --omit=dev` in the repository root, `frontend-upgrade/`, and `relay/` after dependency changes. Keep new frontend dependencies minimal and review them in PRs alongside the CSP/capability checks in `frontend-upgrade/test/security.test.mjs`.
