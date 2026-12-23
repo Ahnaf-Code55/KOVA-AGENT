@@ -3,11 +3,16 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use serde_json::Value;
 use tauri::State;
+
+const MAX_INGEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_INGEST_LINES: usize = 5000;
 
 static USAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -305,9 +310,197 @@ pub fn usage_summary(
     Ok(aggregate(workspace_id, &collected))
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestReport {
+    pub path: String,
+    pub scanned_lines: usize,
+    pub inserted: usize,
+    pub skipped_duplicates: usize,
+    pub total_tokens_added: u64,
+}
+
+fn fnv1a_str(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Extracts `(model, input_tokens, output_tokens, cache_read_tokens, cost_usd, ts_ms)`
+/// from a Claude Code, Codex, or generic session JSONL line.
+fn parse_usage_jsonl_line(line: &str, model_hint: &str) -> Option<(String, u64, u64, u64, f64, i64)> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let usage = v
+        .get("usage")
+        .or_else(|| v.pointer("/message/usage"))
+        .or_else(|| v.pointer("/response/usage"))?;
+
+    let input = usage
+        .get("input_tokens")
+        .or_else(|| usage.get("prompt_tokens"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let output = usage
+        .get("output_tokens")
+        .or_else(|| usage.get("completion_tokens"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let cache_read = usage
+        .get("cache_read_input_tokens")
+        .or_else(|| usage.get("cached_tokens"))
+        .or_else(|| usage.pointer("/prompt_tokens_details/cached_tokens"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+
+    if input == 0 && output == 0 && cache_read == 0 {
+        return None;
+    }
+
+    let model = v
+        .get("model")
+        .or_else(|| v.pointer("/message/model"))
+        .or_else(|| v.pointer("/response/model"))
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(model_hint)
+        .trim()
+        .chars()
+        .take(96)
+        .collect::<String>();
+
+    let cost = v
+        .get("cost_usd")
+        .or_else(|| v.get("costUSD"))
+        .or_else(|| usage.get("cost_usd"))
+        .and_then(|x| x.as_f64())
+        .filter(|c| c.is_finite() && *c >= 0.0)
+        .unwrap_or(0.0);
+
+    let ts = v
+        .get("timestamp_ms")
+        .or_else(|| v.get("ts"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or_else(now_epoch_ms);
+
+    Some((model, input, output, cache_read, cost, ts))
+}
+
+/// Auto-ingests token/cost records from a local JSONL session log file into `usage.db`.
+/// Deduplicates deterministically via `INSERT OR IGNORE` so re-ingesting the same file is safe.
+#[tauri::command]
+pub fn usage_ingest_jsonl(
+    state: State<'_, UsageDbState>,
+    workspace_id: String,
+    agent_id: String,
+    path: String,
+    model_hint: Option<String>,
+) -> Result<IngestReport, String> {
+    if !valid_id(&workspace_id) || !valid_id(&agent_id) {
+        return Err("invalid workspace_id or agent_id".to_string());
+    }
+    let meta = fs::metadata(&path).map_err(|e| format!("failed reading log file: {e}"))?;
+    if !meta.is_file() {
+        return Err("path is not a regular file".to_string());
+    }
+    if meta.len() > MAX_INGEST_BYTES {
+        return Err("JSONL log exceeds 16 MB limit".to_string());
+    }
+    let file = File::open(&path).map_err(|e| format!("failed opening log file: {e}"))?;
+    let hint = model_hint
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("unknown");
+
+    let conn = state.conn.lock().map_err(|_| "usage db lock poisoned")?;
+    let mut scanned = 0usize;
+    let mut inserted = 0usize;
+    let mut skipped = 0usize;
+    let mut tokens_added = 0u64;
+
+    for line_res in BufReader::new(file).lines().take(MAX_INGEST_LINES) {
+        let Ok(line) = line_res else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        scanned += 1;
+        let Some((model, input, output, cache_read, cost, ts)) = parse_usage_jsonl_line(trimmed, hint)
+        else {
+            continue;
+        };
+        let det_id = format!(
+            "ing-{:016x}",
+            fnv1a_str(&format!("{workspace_id}|{agent_id}|{ts}|{input}|{output}|{cache_read}|{trimmed}"))
+        );
+        let changed = conn
+            .execute(
+                "INSERT OR IGNORE INTO usage_events (id, workspace_id, agent_id, model, task_id, input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    det_id,
+                    workspace_id,
+                    agent_id,
+                    model,
+                    "jsonl-ingest",
+                    input as i64,
+                    output as i64,
+                    cache_read as i64,
+                    cost,
+                    ts
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed > 0 {
+            inserted += 1;
+            tokens_added = tokens_added.saturating_add(input + output + cache_read);
+        } else {
+            skipped += 1;
+        }
+    }
+
+    if inserted > 0 {
+        crate::events::publish(
+            "usage_ingested",
+            &agent_id,
+            json!({ "workspaceId": workspace_id, "inserted": inserted, "tokensAdded": tokens_added }),
+        );
+    }
+
+    Ok(IngestReport {
+        path,
+        scanned_lines: scanned,
+        inserted,
+        skipped_duplicates: skipped,
+        total_tokens_added: tokens_added,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_claude_and_openai_usage_jsonl_lines() {
+        let claude = r#"{"message":{"model":"claude-sonnet-4","usage":{"input_tokens":120,"output_tokens":80,"cache_read_input_tokens":500}},"cost_usd":0.02,"timestamp_ms":1700000000}"#;
+        let parsed = parse_usage_jsonl_line(claude, "fallback").expect("claude line");
+        assert_eq!(parsed.0, "claude-sonnet-4");
+        assert_eq!(parsed.1, 120);
+        assert_eq!(parsed.2, 80);
+        assert_eq!(parsed.3, 500);
+        assert!((parsed.4 - 0.02).abs() < 1e-6);
+
+        let openai = r#"{"model":"gpt-5","usage":{"prompt_tokens":200,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":100}}}"#;
+        let parsed2 = parse_usage_jsonl_line(openai, "fallback").expect("openai line");
+        assert_eq!(parsed2.0, "gpt-5");
+        assert_eq!(parsed2.1, 200);
+        assert_eq!(parsed2.2, 50);
+        assert_eq!(parsed2.3, 100);
+
+        assert!(parse_usage_jsonl_line(r#"{"type":"ping"}"#, "fallback").is_none());
+    }
 
     #[test]
     fn aggregate_computes_cache_hit_and_cost() {

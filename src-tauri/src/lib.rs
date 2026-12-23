@@ -149,6 +149,7 @@ pub fn run() {
             usage::usage_record,
             usage::usage_list,
             usage::usage_summary,
+            usage::usage_ingest_jsonl,
             relay::relay_status,
             relay::relay_start,
             relay::relay_stop,
