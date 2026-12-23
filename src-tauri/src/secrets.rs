@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,24 +12,44 @@ use tauri::State;
 const MAX_VAULT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_VAULT_ENTRIES: usize = 128;
 const MAX_SECRET_BYTES: usize = 16 * 1024;
+const KEYCHAIN_SERVICE: &str = "kova-agent";
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 pub struct SecretVaultLock(Mutex<()>);
 
-#[derive(Serialize, Deserialize, Clone)]
-struct VaultEntry {
-    value: String,
-    updated_at: u64,
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum StorageKind {
+    #[default]
+    FileVault,
+    OsKeychain,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
+struct VaultEntry {
+    #[serde(default)]
+    value: String,
+    updated_at: u64,
+    #[serde(default)]
+    storage: StorageKind,
+}
+
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretMeta {
     pub name: String,
     pub present: bool,
     pub updated_at: u64,
+    pub storage: &'static str,
+}
+
+fn storage_label(kind: &StorageKind) -> &'static str {
+    match kind {
+        StorageKind::OsKeychain => "os-keychain",
+        StorageKind::FileVault => "file-vault",
+    }
 }
 
 fn now_epoch_ms() -> u64 {
@@ -51,7 +72,7 @@ fn vault_path() -> Result<PathBuf, String> {
     Ok(base.join("kova-agent").join("secrets.vault.json"))
 }
 
-fn read_vault(path: &PathBuf) -> Result<BTreeMap<String, VaultEntry>, String> {
+fn read_vault(path: &Path) -> Result<BTreeMap<String, VaultEntry>, String> {
     if !path.exists() {
         return Ok(BTreeMap::new());
     }
@@ -66,7 +87,7 @@ fn read_vault(path: &PathBuf) -> Result<BTreeMap<String, VaultEntry>, String> {
     serde_json::from_slice(&buf).map_err(|e| format!("Invalid secret vault JSON: {e}"))
 }
 
-fn write_vault(path: &PathBuf, map: &BTreeMap<String, VaultEntry>) -> Result<(), String> {
+fn write_vault(path: &Path, map: &BTreeMap<String, VaultEntry>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed creating config dir: {e}"))?;
         #[cfg(unix)]
@@ -92,7 +113,10 @@ fn write_vault(path: &PathBuf, map: &BTreeMap<String, VaultEntry>) -> Result<(),
     let mut file = opts
         .open(&tmp)
         .map_err(|e| format!("Failed creating secure temp vault: {e}"))?;
-    if let Err(e) = file.write_all(serialized.as_bytes()).and_then(|_| file.sync_all()) {
+    if let Err(e) = file
+        .write_all(serialized.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Temp vault write failed: {e}"));
     }
@@ -104,6 +128,113 @@ fn write_vault(path: &PathBuf, map: &BTreeMap<String, VaultEntry>) -> Result<(),
     })
 }
 
+fn detect_keychain_backend() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = Command::new("secret-tool")
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .ok();
+        if status.is_some() {
+            return Some("secret-tool");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/usr/bin/security").exists() {
+            return Some("macos-keychain");
+        }
+    }
+    None
+}
+
+fn keychain_store(name: &str, value: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut child = Command::new("secret-tool")
+            .args([
+                "store",
+                "--label",
+                &format!("KOVA AGENT: {name}"),
+                "service",
+                KEYCHAIN_SERVICE,
+                "name",
+                name,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("secret-tool spawn failed: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(value.as_bytes())
+                .map_err(|e| format!("secret-tool stdin failed: {e}"))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("secret-tool wait failed: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (name, value, KEYCHAIN_SERVICE);
+        Err("macOS keychain write not yet wired; using 0600 file-vault".to_string())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (name, value, KEYCHAIN_SERVICE);
+        Err("OS keychain unavailable; using file-vault".to_string())
+    }
+}
+
+fn keychain_lookup(name: &str) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("secret-tool")
+            .args(["lookup", "service", KEYCHAIN_SERVICE, "name", name])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let val = String::from_utf8(out.stdout).ok()?;
+        let trimmed = val.trim_end_matches(&['\r', '\n'][..]).to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (name, KEYCHAIN_SERVICE);
+        None
+    }
+}
+
+fn keychain_clear(name: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("secret-tool")
+            .args(["clear", "service", KEYCHAIN_SERVICE, "name", name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (name, KEYCHAIN_SERVICE);
+    }
+}
+
 /// Rust-only helper to read a secret value without ever exposing it over Tauri IPC.
 pub(crate) fn read_secret_internal(name: &str) -> Option<String> {
     if !valid_secret_name(name) {
@@ -111,9 +242,17 @@ pub(crate) fn read_secret_internal(name: &str) -> Option<String> {
     }
     let path = vault_path().ok()?;
     let map = read_vault(&path).ok()?;
-    map.get(name)
-        .map(|e| e.value.clone())
-        .filter(|v| !v.is_empty())
+    let entry = map.get(name)?;
+    match entry.storage {
+        StorageKind::OsKeychain => keychain_lookup(name),
+        StorageKind::FileVault => {
+            if entry.value.is_empty() {
+                None
+            } else {
+                Some(entry.value.clone())
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -122,17 +261,40 @@ pub struct SecretBackendInfo {
     pub backend: &'static str,
     pub permissions: &'static str,
     pub returns_values_to_renderer: bool,
+    pub os_keychain_available: bool,
+    pub os_keychain_backend: Option<&'static str>,
     pub os_keychain_planned: bool,
 }
 
 #[tauri::command]
 pub fn secrets_backend_info() -> SecretBackendInfo {
+    let kc = detect_keychain_backend();
     SecretBackendInfo {
-        backend: "file-vault",
+        backend: if kc.is_some() {
+            "os-keychain+file-vault"
+        } else {
+            "file-vault"
+        },
         permissions: "0600 (unix) / user-config-dir",
         returns_values_to_renderer: false,
-        os_keychain_planned: true,
+        os_keychain_available: kc.is_some(),
+        os_keychain_backend: kc,
+        os_keychain_planned: false,
     }
+}
+
+fn list_meta(map: BTreeMap<String, VaultEntry>) -> Vec<SecretMeta> {
+    map.into_iter()
+        .map(|(name, entry)| SecretMeta {
+            name,
+            present: match entry.storage {
+                StorageKind::OsKeychain => true,
+                StorageKind::FileVault => !entry.value.is_empty(),
+            },
+            updated_at: entry.updated_at,
+            storage: storage_label(&entry.storage),
+        })
+        .collect()
 }
 
 /// Lists secret metadata only — raw values are never returned to the renderer.
@@ -140,14 +302,7 @@ pub fn secrets_backend_info() -> SecretBackendInfo {
 pub fn secrets_list(lock: State<'_, SecretVaultLock>) -> Result<Vec<SecretMeta>, String> {
     let _guard = lock.0.lock().map_err(|_| "vault lock poisoned")?;
     let map = read_vault(&vault_path()?)?;
-    Ok(map
-        .into_iter()
-        .map(|(name, entry)| SecretMeta {
-            name,
-            present: !entry.value.is_empty(),
-            updated_at: entry.updated_at,
-        })
-        .collect())
+    Ok(list_meta(map))
 }
 
 #[tauri::command]
@@ -168,12 +323,24 @@ pub fn secrets_set(
     if !map.contains_key(&name) && map.len() >= MAX_VAULT_ENTRIES {
         return Err("Vault entry limit reached".to_string());
     }
+
     let ts = now_epoch_ms();
+    // Prefer OS keychain when available; never leave plaintext in vault JSON on success.
+    let (storage, stored_value) = if detect_keychain_backend().is_some()
+        && keychain_store(&name, &value).is_ok()
+    {
+        (StorageKind::OsKeychain, String::new())
+    } else {
+        (StorageKind::FileVault, value)
+    };
+
+    let storage_str = storage_label(&storage);
     map.insert(
         name.clone(),
         VaultEntry {
-            value,
+            value: stored_value,
             updated_at: ts,
+            storage,
         },
     );
     write_vault(&path, &map)?;
@@ -181,6 +348,7 @@ pub fn secrets_set(
         name,
         present: true,
         updated_at: ts,
+        storage: storage_str,
     })
 }
 
@@ -192,9 +360,95 @@ pub fn secrets_delete(lock: State<'_, SecretVaultLock>, name: String) -> Result<
     let _guard = lock.0.lock().map_err(|_| "vault lock poisoned")?;
     let path = vault_path()?;
     let mut map = read_vault(&path)?;
-    let removed = map.remove(&name).is_some();
-    if removed {
+    let removed = map.remove(&name);
+    if let Some(entry) = removed {
+        if entry.storage == StorageKind::OsKeychain {
+            keychain_clear(&name);
+        }
         write_vault(&path, &map)?;
+        Ok(true)
+    } else {
+        Ok(false)
     }
-    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_vault_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir()
+            .join(format!("kova-secrets-test-{tag}-{}-{nanos}", std::process::id()))
+            .join("secrets.vault.json")
+    }
+
+    #[test]
+    fn validates_secret_names() {
+        assert!(valid_secret_name("smtp_pass"));
+        assert!(valid_secret_name("webhook-1.token"));
+        assert!(!valid_secret_name(""));
+        assert!(!valid_secret_name("bad name with spaces"));
+        assert!(!valid_secret_name("../escape"));
+        assert!(!valid_secret_name(&"a".repeat(97)));
+    }
+
+    #[test]
+    fn vault_round_trip_and_unix_mode_0600() {
+        let path = temp_vault_path("roundtrip");
+        let mut map = BTreeMap::new();
+        map.insert(
+            "api_key".to_string(),
+            VaultEntry {
+                value: "super-secret-value".to_string(),
+                updated_at: 42,
+                storage: StorageKind::FileVault,
+            },
+        );
+        write_vault(&path, &map).expect("write vault");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "vault file must be mode 0600");
+        }
+
+        let loaded = read_vault(&path).expect("read vault");
+        assert_eq!(loaded.get("api_key").map(|e| e.value.as_str()), Some("super-secret-value"));
+
+        let meta = list_meta(loaded);
+        assert_eq!(meta.len(), 1);
+        assert!(meta[0].present);
+        assert_eq!(meta[0].storage, "file-vault");
+        let serialized = serde_json::to_string(&meta).expect("serialize meta");
+        assert!(!serialized.contains("super-secret-value"));
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn keychain_entry_keeps_no_plaintext_on_disk() {
+        let path = temp_vault_path("keychain");
+        let mut map = BTreeMap::new();
+        map.insert(
+            "kc_token".to_string(),
+            VaultEntry {
+                value: String::new(),
+                updated_at: 99,
+                storage: StorageKind::OsKeychain,
+            },
+        );
+        write_vault(&path, &map).expect("write vault");
+        let raw = fs::read_to_string(&path).expect("read raw");
+        assert!(raw.contains("os-keychain"));
+        let meta = list_meta(read_vault(&path).expect("read vault"));
+        assert!(meta[0].present);
+        assert_eq!(meta[0].storage, "os-keychain");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
 }

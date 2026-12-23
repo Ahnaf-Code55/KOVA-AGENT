@@ -1,7 +1,8 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -128,35 +129,99 @@ fn collect_source_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoMapResult {
     pub files_scanned: usize,
     pub bytes: usize,
     pub truncated: bool,
+    #[serde(default)]
+    pub cached: bool,
     pub map: String,
 }
 
-/// Generates a deterministic, byte-stable Repo Map (files + top-level symbols)
-/// ideal as a cacheable prompt prefix for Claude Code / Codex / Gemini.
-#[tauri::command]
-pub fn ox_repo_map(
-    repo_cwd: Option<String>,
-    max_bytes: Option<usize>,
-) -> Result<RepoMapResult, String> {
-    let root = resolve_repo(repo_cwd)?;
-    let cap = max_bytes.unwrap_or(DEFAULT_MAX_MAP_BYTES).clamp(512, 64 * 1024);
+#[derive(Serialize, Deserialize)]
+struct CachedRepoMap {
+    fingerprint: String,
+    result: RepoMapResult,
+}
 
-    let mut files = Vec::new();
-    collect_source_files(&root, &mut files);
-    files.sort();
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
 
+fn cache_file_path(root: &Path, cap: usize) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_update(h, root.to_string_lossy().as_bytes());
+    h = fnv1a_update(h, &cap.to_le_bytes());
+    Some(base.join("kova-agent").join("ox-ctx").join(format!("map-{h:016x}.json")))
+}
+
+fn compute_files_fingerprint(files: &[PathBuf]) -> String {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut total_bytes: u64 = 0;
+    for path in files {
+        h = fnv1a_update(h, path.to_string_lossy().as_bytes());
+        if let Ok(meta) = fs::metadata(path) {
+            let sz = meta.len();
+            total_bytes = total_bytes.saturating_add(sz);
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            h = fnv1a_update(h, &sz.to_le_bytes());
+            h = fnv1a_update(h, &mtime_ns.to_le_bytes());
+        }
+    }
+    format!("{}:{total_bytes}:{h:016x}", files.len())
+}
+
+fn read_cached_map(cache_path: &Path, fingerprint: &str) -> Option<RepoMapResult> {
+    let raw = fs::read_to_string(cache_path).ok()?;
+    let entry: CachedRepoMap = serde_json::from_str(&raw).ok()?;
+    if entry.fingerprint == fingerprint {
+        let mut res = entry.result;
+        res.cached = true;
+        return Some(res);
+    }
+    None
+}
+
+fn write_cached_map(cache_path: &Path, fingerprint: &str, result: &RepoMapResult) {
+    let Some(parent) = cache_path.parent() else { return };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let entry = CachedRepoMap {
+        fingerprint: fingerprint.to_string(),
+        result: result.clone(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&entry) else { return };
+    let tmp = cache_path.with_extension(format!("tmp-{}", std::process::id()));
+    if let Ok(mut f) = File::create(&tmp) {
+        if f.write_all(&bytes).is_ok() {
+            drop(f);
+            let _ = fs::rename(&tmp, cache_path);
+            return;
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+}
+
+fn build_repo_map_uncached(root: &Path, files: &[PathBuf], cap: usize) -> RepoMapResult {
     let mut out = String::new();
     let mut truncated = false;
 
-    for path in &files {
+    for path in files {
         let rel = path
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
@@ -189,12 +254,43 @@ pub fn ox_repo_map(
         out.push_str(&section);
     }
 
-    Ok(RepoMapResult {
+    RepoMapResult {
         files_scanned: files.len(),
         bytes: out.len(),
         truncated,
+        cached: false,
         map: out,
-    })
+    }
+}
+
+/// Generates a deterministic, byte-stable Repo Map (files + top-level symbols)
+/// ideal as a cacheable prompt prefix for Claude Code / Codex / Gemini.
+/// Uses a persistent fingerprint-keyed disk cache under `<cache_dir>/kova-agent/ox-ctx/`.
+#[tauri::command]
+pub fn ox_repo_map(
+    repo_cwd: Option<String>,
+    max_bytes: Option<usize>,
+) -> Result<RepoMapResult, String> {
+    let root = resolve_repo(repo_cwd)?;
+    let cap = max_bytes.unwrap_or(DEFAULT_MAX_MAP_BYTES).clamp(512, 64 * 1024);
+
+    let mut files = Vec::new();
+    collect_source_files(&root, &mut files);
+    files.sort();
+
+    let fingerprint = compute_files_fingerprint(&files);
+    let cache_path = cache_file_path(&root, cap);
+    if let Some(ref cp) = cache_path {
+        if let Some(hit) = read_cached_map(cp, &fingerprint) {
+            return Ok(hit);
+        }
+    }
+
+    let result = build_repo_map_uncached(&root, &files, cap);
+    if let Some(ref cp) = cache_path {
+        write_cached_map(cp, &fingerprint, &result);
+    }
+    Ok(result)
 }
 
 #[derive(Serialize)]
@@ -444,5 +540,32 @@ mod tests {
         assert!(is_symbol_line("pub fn ox_repo_map() {}", "rs"));
         assert!(is_symbol_line("export interface Foo {", "ts"));
         assert!(!is_symbol_line("const local = 1;", "ts"));
+    }
+
+    #[test]
+    fn repo_map_cache_hits_and_invalidates_on_change() {
+        let dir = std::env::temp_dir().join(format!("kova-ctx-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("sample.rs");
+        fs::write(&file, "pub fn alpha() {}\n").expect("write");
+
+        let first = ox_repo_map(Some(dir.to_string_lossy().to_string()), Some(4096)).expect("first");
+        assert!(!first.cached);
+        assert!(first.map.contains("pub fn alpha()"));
+
+        let second = ox_repo_map(Some(dir.to_string_lossy().to_string()), Some(4096)).expect("second");
+        assert!(second.cached);
+        assert_eq!(second.map, first.map);
+
+        fs::write(&file, "pub fn alpha() {}\npub fn beta() {}\n").expect("rewrite");
+        let third = ox_repo_map(Some(dir.to_string_lossy().to_string()), Some(4096)).expect("third");
+        assert!(!third.cached);
+        assert!(third.map.contains("pub fn beta()"));
+
+        if let Some(cp) = cache_file_path(&fs::canonicalize(&dir).unwrap(), 4096) {
+            let _ = fs::remove_file(cp);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -2,7 +2,7 @@ name: Rust Check
 
 on:
   push:
-    branches: [main, 'officex/**']
+    branches: [main, 'kova/**']
     paths:
       - 'src-tauri/**'
       - '.github/workflows/rust-check.yml'

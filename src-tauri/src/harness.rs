@@ -296,6 +296,11 @@ pub fn harness_verify(
         ));
     }
     let ok = !checks.is_empty() && checks.iter().all(|c| c.ok);
+    crate::events::publish(
+        "verify_finished",
+        "harness",
+        json!({ "cwd": dir_str, "ok": ok, "checkCount": checks.len() }),
+    );
     Ok(VerifyReport {
         ok,
         cwd: dir_str,
@@ -533,12 +538,17 @@ pub fn harness_lease_claim(
     }
     list.retain(|l| l.task_id != task_id);
     list.push(FileLease {
-        task_id,
-        agent_id,
-        patterns: clean_patterns,
+        task_id: task_id.clone(),
+        agent_id: agent_id.clone(),
+        patterns: clean_patterns.clone(),
         claimed_at: now_epoch_ms(),
     });
     write_json_atomic(&path, &json!({ "leases": list }), MAX_HARNESS_JSON_BYTES)?;
+    crate::events::publish(
+        "lease_claimed",
+        &agent_id,
+        json!({ "taskId": task_id, "patterns": clean_patterns }),
+    );
     Ok(list)
 }
 
@@ -558,6 +568,7 @@ pub fn harness_lease_release(
             .map_err(|e| format!("corrupt leases.json: {e}"))?;
     list.retain(|l| l.task_id != task_id);
     write_json_atomic(&path, &json!({ "leases": list }), MAX_HARNESS_JSON_BYTES)?;
+    crate::events::publish("lease_released", "harness", json!({ "taskId": task_id }));
     Ok(list)
 }
 
@@ -647,6 +658,11 @@ pub fn harness_handoff_write(
         &packet.from_agent,
         json!({ "taskId": packet.task_id, "to": packet.to_agent, "status": packet.verify_status }),
     );
+    crate::events::publish(
+        "handoff_write",
+        &packet.from_agent,
+        json!({ "taskId": packet.task_id, "to": packet.to_agent, "status": packet.verify_status }),
+    );
     Ok(packet)
 }
 
@@ -693,4 +709,57 @@ pub fn spawn_routine_scheduler(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_harness_ids() {
+        assert!(valid_id("task-123_abc"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("../escape"));
+        assert!(!valid_id("has spaces"));
+        assert!(!valid_id(&"x".repeat(65)));
+    }
+
+    #[test]
+    fn parses_ts_and_rust_compiler_errors() {
+        let sample = "\
+src/app.ts(12,4): error TS2339: Property 'foo' does not exist.
+--> src-tauri/src/lib.rs:42:5
+src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
+        let errs = parse_compiler_errors(sample);
+        assert_eq!(errs.len(), 3);
+        assert_eq!(errs[0].file, "src/app.ts");
+        assert_eq!(errs[0].line, Some(12));
+        assert_eq!(errs[1].file, "src-tauri/src/lib.rs");
+        assert_eq!(errs[1].line, Some(42));
+        assert_eq!(errs[2].file, "src/other.ts");
+        assert_eq!(errs[2].line, Some(9));
+    }
+
+    #[test]
+    fn detects_repeat_and_oscillating_loops() {
+        let rep = harness_check_loop(vec!["run".into(), "run".into(), "run".into()]);
+        assert!(rep.thrashing);
+        assert!(rep.pattern.unwrap_or_default().contains("repeat×3"));
+
+        let osc = harness_check_loop(vec!["a".into(), "b".into(), "a".into(), "b".into()]);
+        assert!(osc.thrashing);
+        assert!(osc.pattern.unwrap_or_default().contains("oscillating"));
+
+        let ok = harness_check_loop(vec!["read".into(), "edit".into(), "test".into()]);
+        assert!(!ok.thrashing);
+    }
+
+    #[test]
+    fn normalizes_and_detects_overlapping_leases() {
+        assert_eq!(normalize_pattern("./src\\main/"), "src/main");
+        assert!(patterns_overlap("./src/main/", "src/main"));
+        assert!(patterns_overlap("src-tauri/**", "src-tauri/src/lib.rs"));
+        assert!(patterns_overlap("src/main/*", "src/main/index.ts"));
+        assert!(!patterns_overlap("src-tauri/src/lib.rs", "frontend-upgrade/src/App.tsx"));
+    }
 }

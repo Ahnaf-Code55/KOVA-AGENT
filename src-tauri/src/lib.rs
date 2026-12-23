@@ -6,6 +6,7 @@ pub mod context;
 mod db;
 mod desktop;
 mod evals;
+mod events;
 mod features;
 mod fs_ops;
 mod harness;
@@ -57,6 +58,7 @@ pub fn run() {
         .manage(relay::RelayState::default())
         .manage(harness::HarnessLock::default())
         .manage(evals::EvalsLock::default())
+        .manage(events::EventStreamState::default())
         .manage(workspaces::WorkspaceLock::default())
         .manage(secrets::SecretVaultLock::default())
         .manage(webhooks::WebhookServerState::default())
@@ -137,6 +139,10 @@ pub fn run() {
             evals::evals_run,
             evals::evals_history,
             evals::evals_compare,
+            events::event_stream_start,
+            events::event_stream_stop,
+            events::event_stream_status,
+            events::event_stream_recent,
             audit::audit_append,
             audit::audit_list,
             audit::audit_export,
@@ -163,6 +169,9 @@ pub fn run() {
                 }
                 if let Some(rl) = app_handle.try_state::<relay::RelayState>() {
                     rl.stop();
+                }
+                if let Some(es) = app_handle.try_state::<events::EventStreamState>() {
+                    es.stop();
                 }
             }
         });
