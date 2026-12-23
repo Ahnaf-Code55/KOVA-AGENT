@@ -31,8 +31,10 @@ pub struct RelayMessage {
 #[serde(rename_all = "camelCase")]
 pub struct RelayStatus {
     pub running: bool,
+    pub host: String,
     pub port: u16,
     pub url: String,
+    pub auth_enabled: bool,
     pub rooms: usize,
     pub total_messages: usize,
 }
@@ -45,7 +47,9 @@ struct RelayThread {
 #[derive(Default)]
 pub struct RelayState {
     running: Arc<AtomicBool>,
+    host: Arc<Mutex<String>>,
     port: Arc<Mutex<u16>>,
+    auth_enabled: Arc<AtomicBool>,
     rooms: Arc<Mutex<HashMap<String, Vec<RelayMessage>>>>,
     thread: Mutex<Option<RelayThread>>,
 }
@@ -87,7 +91,36 @@ fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host.trim(), "127.0.0.1" | "localhost" | "::1")
+}
+
+fn bearer_matches(auth_header: Option<&str>, expected: &str) -> bool {
+    let Some(raw) = auth_header else {
+        return false;
+    };
+    let Some(token) = raw
+        .trim()
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.trim().strip_prefix("bearer "))
+    else {
+        return false;
+    };
+    constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<(String, String, Option<String>, String)> {
     let deadline = Instant::now() + REQUEST_DEADLINE;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let mut buf = Vec::new();
@@ -127,13 +160,17 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
     let path = parts.next()?.split('?').next().unwrap_or("/").to_string();
 
     let mut content_len = 0usize;
+    let mut auth_header: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("content-length") {
                 content_len = v.trim().parse::<usize>().ok()?;
                 if content_len > MAX_BODY_BYTES {
                     return None;
                 }
+            } else if key.eq_ignore_ascii_case("authorization") {
+                auth_header = Some(v.trim().to_string());
             }
         }
     }
@@ -149,13 +186,21 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
         }
     }
     body.truncate(content_len);
-    Some((method, path, String::from_utf8_lossy(&body).to_string()))
+    Some((method, path, auth_header, String::from_utf8_lossy(&body).to_string()))
 }
 
 #[tauri::command]
 pub fn relay_status(state: State<'_, RelayState>) -> RelayStatus {
     let running = state.running.load(Ordering::Relaxed);
+    let host = state
+        .host
+        .lock()
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| h.clone())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
     let port = state.port.lock().map(|p| *p).unwrap_or(DEFAULT_RELAY_PORT);
+    let auth_enabled = state.auth_enabled.load(Ordering::Relaxed);
     let (rooms, total_messages) = state
         .rooms
         .lock()
@@ -163,8 +208,10 @@ pub fn relay_status(state: State<'_, RelayState>) -> RelayStatus {
         .unwrap_or((0, 0));
     RelayStatus {
         running,
+        url: format!("http://{host}:{port}"),
+        host,
         port,
-        url: format!("http://127.0.0.1:{port}"),
+        auth_enabled,
         rooms,
         total_messages,
     }
@@ -181,6 +228,7 @@ pub fn relay_start(
     app: AppHandle,
     state: State<'_, RelayState>,
     port: Option<u16>,
+    bind_host: Option<String>,
 ) -> Result<RelayStatus, String> {
     if state.running.load(Ordering::Relaxed) {
         return Ok(relay_status(state));
@@ -190,15 +238,33 @@ pub fn relay_start(
     if bind_port < 1024 {
         return Err("port must be >= 1024".to_string());
     }
-    let listener = TcpListener::bind(("127.0.0.1", bind_port))
-        .map_err(|e| format!("failed to bind relay on 127.0.0.1:{bind_port}: {e}"))?;
+    let host = bind_host
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let auth_token = crate::secrets::read_secret_internal("relay_token");
+    if !is_loopback_host(&host) && auth_token.is_none() {
+        return Err(
+            "non-loopback relay bind requires secret 'relay_token' in vault (fail-closed)"
+                .to_string(),
+        );
+    }
+
+    let listener = TcpListener::bind((host.as_str(), bind_port))
+        .map_err(|e| format!("failed to bind relay on {host}:{bind_port}: {e}"))?;
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("nonblocking failed: {e}"))?;
 
+    if let Ok(mut h) = state.host.lock() {
+        *h = host;
+    }
     if let Ok(mut p) = state.port.lock() {
         *p = bind_port;
     }
+    state
+        .auth_enabled
+        .store(auth_token.is_some(), Ordering::Relaxed);
     state.running.store(true, Ordering::Relaxed);
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -211,7 +277,7 @@ pub fn relay_start(
         while !stop_flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let Some((method, path, body)) = read_request(&mut stream) else {
+                    let Some((method, path, auth_hdr, body)) = read_request(&mut stream) else {
                         send_json(&mut stream, "400 Bad Request", r#"{"ok":false}"#);
                         continue;
                     };
@@ -221,7 +287,19 @@ pub fn relay_start(
                             "200 OK",
                             r#"{"ok":true,"service":"kova-agent-relay-rust"}"#,
                         );
-                    } else if let Some(rest) = path.strip_prefix("/rooms/") {
+                        continue;
+                    }
+                    if let Some(ref expected) = auth_token {
+                        if !bearer_matches(auth_hdr.as_deref(), expected) {
+                            send_json(
+                                &mut stream,
+                                "401 Unauthorized",
+                                r#"{"ok":false,"error":"unauthorized"}"#,
+                            );
+                            continue;
+                        }
+                    }
+                    if let Some(rest) = path.strip_prefix("/rooms/") {
                         let room_id = rest.trim_end_matches("/messages").trim_matches('/');
                         if !valid_room_id(room_id) {
                             send_json(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"invalid room id"}"#);
@@ -297,5 +375,18 @@ mod tests {
         assert!(!valid_room_id("../escape"));
         assert!(!valid_room_id("a/b"));
         assert!(!valid_room_id(""));
+    }
+
+    #[test]
+    fn relay_auth_helpers_fail_closed() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("192.168.1.50"));
+
+        assert!(bearer_matches(Some("Bearer secret-123"), "secret-123"));
+        assert!(!bearer_matches(Some("Bearer wrong"), "secret-123"));
+        assert!(!bearer_matches(Some("Basic secret-123"), "secret-123"));
+        assert!(!bearer_matches(None, "secret-123"));
     }
 }

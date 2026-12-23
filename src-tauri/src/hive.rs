@@ -114,3 +114,17 @@ pub fn hive_health() -> Value {
         "hiveRoot": root.map(|p| p.to_string_lossy().to_string())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_agent_id_blocks_traversal() {
+        assert!(valid_agent_id("agent-01_core"));
+        assert!(!valid_agent_id(""));
+        assert!(!valid_agent_id("../secret"));
+        assert!(!valid_agent_id("a/b"));
+        assert!(!valid_agent_id(&"x".repeat(129)));
+    }
+}

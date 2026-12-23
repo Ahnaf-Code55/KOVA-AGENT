@@ -118,7 +118,7 @@
       <circle cx="18" cy="15" r="4.5" fill="#4ade80">
         <animate attributeName="opacity" values="1;0.35;1" dur="1.6s" repeatCount="indefinite" />
       </circle>
-      <text x="32" y="19.5" fill="#fde68a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" letter-spacing="1.2">v0.8.9 · RUST CORE</text>
+      <text x="32" y="19.5" fill="#fde68a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" letter-spacing="1.2">v0.8.10 · RUST CORE</text>
     </g>
 
     <!-- Main title -->

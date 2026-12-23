@@ -455,7 +455,7 @@ pub fn ox_read_slice(
     })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SymbolHit {
     pub file: String,
@@ -463,7 +463,83 @@ pub struct SymbolHit {
     pub signature: String,
 }
 
+#[derive(Serialize, Deserialize)]
+struct CachedSymbolIndex {
+    fingerprint: String,
+    symbols: Vec<SymbolHit>,
+}
+
+fn sym_cache_file_path(root: &Path) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_update(h, root.to_string_lossy().as_bytes());
+    Some(base.join("kova-agent").join("ox-ctx").join(format!("sym-{h:016x}.json")))
+}
+
+fn load_or_build_symbol_index(root: &Path, files: &[PathBuf]) -> Vec<SymbolHit> {
+    let fingerprint = compute_files_fingerprint(files);
+    let cache_path = sym_cache_file_path(root);
+    if let Some(ref cp) = cache_path {
+        if let Ok(raw) = fs::read_to_string(cp) {
+            if let Ok(entry) = serde_json::from_str::<CachedSymbolIndex>(&raw) {
+                if entry.fingerprint == fingerprint {
+                    return entry.symbols;
+                }
+            }
+        }
+    }
+
+    let mut symbols = Vec::new();
+    for path in files {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !matches!(ext, "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
+            continue;
+        }
+        let Ok(file) = File::open(path) else { continue };
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (idx, line) in BufReader::new(file).lines().enumerate() {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if is_symbol_line(trimmed, ext) {
+                symbols.push(SymbolHit {
+                    file: rel.clone(),
+                    line: idx + 1,
+                    signature: trimmed.chars().take(120).collect(),
+                });
+            }
+        }
+    }
+
+    if let Some(ref cp) = cache_path {
+        if let Some(parent) = cp.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let entry = CachedSymbolIndex {
+                    fingerprint,
+                    symbols: symbols.clone(),
+                };
+                if let Ok(bytes) = serde_json::to_vec(&entry) {
+                    let tmp = cp.with_extension(format!("sym-tmp-{}", std::process::id()));
+                    if let Ok(mut f) = File::create(&tmp) {
+                        if f.write_all(&bytes).is_ok() {
+                            drop(f);
+                            let _ = fs::rename(&tmp, cp);
+                        } else {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    symbols
+}
+
 /// Bounded symbol search returning compact `{ file, line, signature }` hits.
+/// Uses a persistent fingerprint-keyed disk index under `<cache_dir>/kova-agent/ox-ctx/`.
 #[tauri::command]
 pub fn ox_symbol_search(
     query: String,
@@ -481,34 +557,82 @@ pub fn ox_symbol_search(
     collect_source_files(&root, &mut files);
     files.sort();
 
-    let mut hits = Vec::new();
-    for path in &files {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !matches!(ext, "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
-            continue;
-        }
-        let Ok(file) = File::open(path) else { continue };
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        for (idx, line) in BufReader::new(file).lines().enumerate() {
-            let Ok(line) = line else { break };
-            let trimmed = line.trim();
-            if is_symbol_line(trimmed, ext) && trimmed.to_ascii_lowercase().contains(&q) {
-                hits.push(SymbolHit {
-                    file: rel.clone(),
-                    line: idx + 1,
-                    signature: trimmed.chars().take(120).collect(),
-                });
-                if hits.len() >= MAX_SEARCH_HITS {
-                    return Ok(hits);
+    let index = load_or_build_symbol_index(&root, &files);
+    Ok(index
+        .into_iter()
+        .filter(|sym| sym.signature.to_ascii_lowercase().contains(&q))
+        .take(MAX_SEARCH_HITS)
+        .collect())
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStats {
+    pub cache_dir: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+fn cache_dir_path() -> Option<PathBuf> {
+    dirs::cache_dir().map(|c| c.join("kova-agent").join("ox-ctx"))
+}
+
+/// Returns current disk usage of `<cache_dir>/kova-agent/ox-ctx/`.
+#[tauri::command]
+pub fn ox_cache_stats() -> CacheStats {
+    let Some(dir) = cache_dir_path() else {
+        return CacheStats {
+            cache_dir: String::new(),
+            files: 0,
+            bytes: 0,
+        };
+    };
+    let (files, bytes) = fs::read_dir(&dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .fold((0usize, 0u64), |(c, b), e| {
+            let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
+            (c + 1, b + sz)
+        });
+    CacheStats {
+        cache_dir: dir.to_string_lossy().to_string(),
+        files,
+        bytes,
+    }
+}
+
+/// Removes all cached repo-map and symbol-index JSON files under `<cache_dir>/kova-agent/ox-ctx/`.
+#[tauri::command]
+pub fn ox_cache_clear() -> Result<CacheStats, String> {
+    let Some(dir) = cache_dir_path() else {
+        return Ok(CacheStats {
+            cache_dir: String::new(),
+            files: 0,
+            bytes: 0,
+        });
+    };
+    let mut removed_files = 0usize;
+    let mut removed_bytes = 0u64;
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("read cache dir failed: {e}"))? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if fs::remove_file(&path).is_ok() {
+                    removed_files += 1;
+                    removed_bytes += sz;
                 }
             }
         }
     }
-    Ok(hits)
+    Ok(CacheStats {
+        cache_dir: dir.to_string_lossy().to_string(),
+        files: removed_files,
+        bytes: removed_bytes,
+    })
 }
 
 #[cfg(test)]
@@ -564,6 +688,30 @@ mod tests {
         assert!(third.map.contains("pub fn beta()"));
 
         if let Some(cp) = cache_file_path(&fs::canonicalize(&dir).unwrap(), 4096) {
+            let _ = fs::remove_file(cp);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symbol_index_cache_hits_and_invalidates() {
+        let dir = std::env::temp_dir().join(format!("kova-sym-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("mod.rs");
+        fs::write(&file, "pub fn first_sym() {}\n").expect("write");
+
+        let hits1 = ox_symbol_search("first_sym".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("first search");
+        assert_eq!(hits1.len(), 1);
+        assert!(sym_cache_file_path(&fs::canonicalize(&dir).unwrap()).unwrap().exists());
+
+        fs::write(&file, "pub fn first_sym() {}\npub fn second_sym() {}\n").expect("rewrite");
+        let hits2 = ox_symbol_search("second_sym".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("second search");
+        assert_eq!(hits2.len(), 1);
+
+        if let Some(cp) = sym_cache_file_path(&fs::canonicalize(&dir).unwrap()) {
             let _ = fs::remove_file(cp);
         }
         let _ = fs::remove_dir_all(&dir);

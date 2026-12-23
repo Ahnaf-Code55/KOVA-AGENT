@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -170,9 +171,88 @@ pub fn audit_export(lock: State<'_, AuditLock>) -> Result<String, String> {
     Ok(raw)
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditStats {
+    pub total_events: usize,
+    pub earliest_ms: Option<u64>,
+    pub latest_ms: Option<u64>,
+    pub by_category: BTreeMap<String, usize>,
+}
+
+fn summarize_entries(entries: &[AuditEntry]) -> AuditStats {
+    let mut by_category: BTreeMap<String, usize> = BTreeMap::new();
+    let mut earliest: Option<u64> = None;
+    let mut latest: Option<u64> = None;
+    for e in entries {
+        *by_category.entry(e.category.clone()).or_insert(0) += 1;
+        earliest = Some(earliest.map_or(e.timestamp_ms, |m| m.min(e.timestamp_ms)));
+        latest = Some(latest.map_or(e.timestamp_ms, |m| m.max(e.timestamp_ms)));
+    }
+    AuditStats {
+        total_events: entries.len(),
+        earliest_ms: earliest,
+        latest_ms: latest,
+        by_category,
+    }
+}
+
+#[tauri::command]
+pub fn audit_stats(lock: State<'_, AuditLock>) -> Result<AuditStats, String> {
+    let _g = lock.0.lock().map_err(|_| "audit lock poisoned")?;
+    let path = audit_path()?;
+    if !path.exists() {
+        return Ok(summarize_entries(&[]));
+    }
+    let file = File::open(path).map_err(|e| format!("audit open failed: {e}"))?;
+    let mut entries = Vec::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if let Ok(entry) = serde_json::from_str::<AuditEntry>(&line) {
+            entries.push(entry);
+        }
+    }
+    Ok(summarize_entries(&entries))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summarize_entries_counts_categories_and_bounds() {
+        let entries = vec![
+            AuditEntry {
+                id: "1".into(),
+                timestamp_ms: 100,
+                category: "harness".into(),
+                action: "lease_claim".into(),
+                actor: "a".into(),
+                detail: json!({}),
+            },
+            AuditEntry {
+                id: "2".into(),
+                timestamp_ms: 250,
+                category: "harness".into(),
+                action: "handoff".into(),
+                actor: "a".into(),
+                detail: json!({}),
+            },
+            AuditEntry {
+                id: "3".into(),
+                timestamp_ms: 175,
+                category: "runner".into(),
+                action: "start".into(),
+                actor: "b".into(),
+                detail: json!({}),
+            },
+        ];
+        let stats = summarize_entries(&entries);
+        assert_eq!(stats.total_events, 3);
+        assert_eq!(stats.earliest_ms, Some(100));
+        assert_eq!(stats.latest_ms, Some(250));
+        assert_eq!(stats.by_category.get("harness"), Some(&2));
+        assert_eq!(stats.by_category.get("runner"), Some(&1));
+    }
 
     #[test]
     fn truncate_str_respects_utf8_boundaries() {

@@ -207,6 +207,54 @@ pub fn evals_compare(
     Ok(compute_comparison(base, cand))
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextBenchmark {
+    pub repo_cwd: String,
+    pub files_scanned: usize,
+    pub repo_map_bytes: usize,
+    pub first_call_ms: u64,
+    pub cached_call_ms: u64,
+    pub second_call_was_cached: bool,
+    pub trim_saved_pct: f32,
+}
+
+/// Measures real `ox_repo_map` cold vs cached latency and `ox_trim_output` token savings.
+#[tauri::command]
+pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchmark, String> {
+    let dir = if let Some(ref raw) = repo_cwd {
+        fs::canonicalize(raw.trim()).map_err(|e| format!("invalid repo_cwd: {e}"))?
+    } else {
+        std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?
+    };
+    let dir_str = dir.to_string_lossy().to_string();
+
+    let t0 = Instant::now();
+    let first = ox_repo_map(Some(dir_str.clone()), Some(12 * 1024))?;
+    let first_call_ms = t0.elapsed().as_millis() as u64;
+
+    let t1 = Instant::now();
+    let second = ox_repo_map(Some(dir_str.clone()), Some(12 * 1024))?;
+    let cached_call_ms = t1.elapsed().as_millis() as u64;
+
+    let noisy = format!(
+        "{}\n\x1b[31merror[E0425]: cannot find value `x`\x1b[0m\n{}",
+        "Compiling dep v1.0.0\n".repeat(40),
+        "warning: unused variable\n".repeat(25)
+    );
+    let trim = ox_trim_output(noisy, Some(25));
+
+    Ok(ContextBenchmark {
+        repo_cwd: dir_str,
+        files_scanned: first.files_scanned,
+        repo_map_bytes: first.bytes,
+        first_call_ms,
+        cached_call_ms,
+        second_call_was_cached: second.cached,
+        trim_saved_pct: trim.saved_pct,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

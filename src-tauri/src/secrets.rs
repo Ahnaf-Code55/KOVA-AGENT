@@ -183,8 +183,25 @@ fn keychain_store(name: &str, value: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (name, value, KEYCHAIN_SERVICE);
-        Err("macOS keychain write not yet wired; using 0600 file-vault".to_string())
+        let out = Command::new("/usr/bin/security")
+            .args([
+                "add-generic-password",
+                "-U",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                name,
+                "-w",
+                value,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("macOS security failed: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -213,7 +230,26 @@ fn keychain_lookup(name: &str) -> Option<String> {
             Some(trimmed)
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name, "-w"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let val = String::from_utf8(out.stdout).ok()?;
+        let trimmed = val.trim_end_matches(&['\r', '\n'][..]).to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (name, KEYCHAIN_SERVICE);
         None
@@ -229,7 +265,15 @@ fn keychain_clear(name: &str) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (name, KEYCHAIN_SERVICE);
     }

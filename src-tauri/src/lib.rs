@@ -9,7 +9,7 @@ mod evals;
 mod events;
 mod features;
 mod fs_ops;
-mod harness;
+pub mod harness;
 mod hive;
 mod pty;
 mod relay;
@@ -115,6 +115,7 @@ pub fn run() {
             harness::harness_worktree_remove,
             harness::harness_check_loop,
             harness::harness_lease_list,
+            harness::harness_lease_check,
             harness::harness_lease_claim,
             harness::harness_lease_release,
             harness::harness_budget_read,
@@ -125,6 +126,8 @@ pub fn run() {
             context::ox_trim_output,
             context::ox_read_slice,
             context::ox_symbol_search,
+            context::ox_cache_stats,
+            context::ox_cache_clear,
             workspaces::workspace_list,
             workspaces::workspace_switch,
             workspaces::workspace_create,
@@ -139,16 +142,19 @@ pub fn run() {
             evals::evals_run,
             evals::evals_history,
             evals::evals_compare,
+            evals::evals_benchmark_context,
             events::event_stream_start,
             events::event_stream_stop,
             events::event_stream_status,
             events::event_stream_recent,
             audit::audit_append,
             audit::audit_list,
+            audit::audit_stats,
             audit::audit_export,
             usage::usage_record,
             usage::usage_list,
             usage::usage_summary,
+            usage::usage_ingest_jsonl,
             relay::relay_status,
             relay::relay_start,
             relay::relay_stop,

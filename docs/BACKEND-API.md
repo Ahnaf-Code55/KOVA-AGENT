@@ -15,7 +15,11 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
   Strips ANSI codes, collapses repeated lines, prioritizes errors/warnings.
 - `ox_read_slice({ path, startLine, endLine, repoCwd? })` → `{ path, startLine, endLine, totalLines, content }`  
   Line-numbered file slice reader (blocks `..`, absolute escapes, and symlink escapes outside `repoCwd`; caps at 400 lines / 64 KB).
-- `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]`  
+- `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]` *(persistent disk index cache)*  
+- `ox_lease_check({ patterns })` → `{ ok, conflicts }` *(MCP `ox-ctx` tool)*
+- `ox_budget_status()` → `{ maxTurns, maxMinutes, maxCostUsd }` *(MCP `ox-ctx` tool; CLI also supports `ox-ctx --doctor` & `ox-ctx --clear-cache`)*  
+- `ox_cache_stats()` → `{ cacheDir, files, bytes }`  
+- `ox_cache_clear()` → `{ cacheDir, files, bytes }`  
   Bounded symbol search (max 30 results).
 
 ## 2. Agent Harness Engine (`src-tauri/src/harness.rs`)
@@ -27,6 +31,7 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 - `harness_worktree_remove({ taskId, repoCwd? })` → `boolean`
 - `harness_check_loop({ history: string[] })` → `{ thrashing, pattern, advice }`
 - `harness_lease_list()` → `[{ taskId, agentId, patterns, claimedAt }]`
+- `harness_lease_check({ patterns })` → `[{ requestedPattern, heldByAgent, heldByTask, heldPattern }]`
 - `harness_lease_claim({ taskId, agentId, patterns })` → `FileLease[]` (rejects overlaps)
 - `harness_lease_release({ taskId })` → `FileLease[]`
 - `harness_budget_read()` / `harness_budget_write({ payload })` → `{ maxTurns, maxMinutes, maxCostUsd }`
@@ -74,11 +79,13 @@ All queries are strictly scoped by `workspaceId` so **Company** and **Personal**
   Runs built-in context/token-savings benchmarks (`repo_map`, `trim_output`, `symbol_search`) and persists up to 50 runs to `hive/eval-history.json`.
 - `evals_history()` → `EvalRun[]` (newest first)
 - `evals_compare({ baseId, candidateId })` → `{ passRateDeltaPct, durationDeltaMs, repoMapBytesDelta, trimSavedDeltaPct }`
+- `evals_benchmark_context({ repoCwd? })` → `{ repoCwd, filesScanned, repoMapBytes, firstCallMs, cachedCallMs, secondCallWasCached, trimSavedPct }`
 
 ## 9. Structured Audit Trail (`src-tauri/src/audit.rs`)
 Append-only JSONL log at `~/.local/share/kova-agent/audit.jsonl` (`0o600` perms).
 - `audit_append({ category, action, actor?, detail? })` → `AuditEntry`
 - `audit_list({ limit?, category? })` → `AuditEntry[]` (newest first, max 500)
+- `audit_stats()` → `{ totalEvents, earliestMs, latestMs, byCategory }`
 - `audit_export()` → raw JSONL string (last 5 MB)
 
 ## 10. Live Cost & Token Tracker (`src-tauri/src/usage.rs`, SQLite WAL)
@@ -86,11 +93,12 @@ Workspace-isolated usage database at `~/.local/share/kova-agent/usage.db`.
 - `usage_record({ workspaceId, agentId, model, taskId?, inputTokens, outputTokens, cacheReadTokens?, costUsd? })` → `UsageRecord`
 - `usage_list({ workspaceId, limit? })` → `UsageRecord[]` (newest first, max 500)
 - `usage_summary({ workspaceId, sinceMs? })` → `{ turns, inputTokens, outputTokens, cacheReadTokens, totalTokens, cacheHitPct, totalCostUsd, byAgent, byModel }`
+- `usage_ingest_jsonl({ workspaceId, agentId, path, modelHint? })` → `{ path, scannedLines, inserted, skippedDuplicates, totalTokensAdded }` (parses Claude/OpenAI JSONL logs with `INSERT OR IGNORE` deduplication, emits `usage_ingested` SSE event)
 
 ## 11. Native Rust Relay Service (`src-tauri/src/relay.rs`)
 Lightweight local Shared Office room relay (`127.0.0.1:48120`, emits `relay:message` event).
-- `relay_status()` → `{ running, port, url, rooms, totalMessages }`
-- `relay_start({ port? })` → `RelayStatus`
+- `relay_status()` → `{ running, host, port, url, authEnabled, rooms, totalMessages }`
+- `relay_start({ port?, bindHost? })` → `RelayStatus` (defaults to `127.0.0.1`; non-loopback binds fail closed unless vault secret `relay_token` is set, requiring `Authorization: Bearer <token>`)
 - `relay_stop()` → `RelayStatus`
 - HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages`, `POST /rooms/<id>/messages`
 
