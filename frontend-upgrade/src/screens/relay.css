@@ -1,0 +1,37 @@
+.relay-chat { display: grid; gap: 16px; }
+.relay-chat h2 { margin: 0 0 8px; font-size: 18px; }
+.relay-panel { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 16px; min-width: 0; }
+.relay-status { display: grid; gap: 10px; }
+.relay-status-head, .relay-room-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.relay-status-head h2, .relay-room-head h2 { margin: 0; }
+.relay-badge { border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 700; }
+.relay-badge[data-state="running"] { background: var(--soft); color: var(--accent); border-color: var(--accent); }
+.relay-badge[data-state="stopped"] { background: var(--hover); color: var(--muted); }
+.relay-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; color: var(--muted); font-size: 13px; }
+.relay-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.relay-hint { color: var(--muted); font-size: 13px; }
+.relay-chat .relay-primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 700; }
+[data-theme=dark] .relay-chat .relay-primary { color: var(--bg); }
+.relay-chat button:disabled { opacity: 0.55; cursor: not-allowed; }
+.relay-grid { display: grid; grid-template-columns: minmax(190px, 230px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.relay-open-room { display: grid; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.relay-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.relay-inline input { flex: 1 1 120px; min-width: 0; }
+.relay-chat input, .relay-chat textarea { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); color: var(--text); font: inherit; }
+.relay-chat input:focus-visible, .relay-chat textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.relay-chat label { color: var(--muted); font-size: 13px; }
+.relay-chat .relay-rooms { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.relay-chat .relay-rooms button { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; }
+.relay-chat .relay-rooms button:hover { background: var(--hover); }
+.relay-chat .relay-rooms button[aria-current="true"] { background: var(--soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.relay-conversation { display: grid; gap: 10px; }
+.relay-log { display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow-y: auto; padding: 4px 6px 4px 2px; }
+.relay-message { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
+.kova-diagnostics .relay-message header { display: flex; justify-content: flex-start; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin-bottom: 4px; }
+.relay-message time { color: var(--muted); font-size: 12px; }
+.relay-message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.relay-empty { color: var(--muted); }
+.relay-composer { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.relay-composer textarea { width: 100%; resize: vertical; min-height: 68px; }
+.relay-composer .relay-inline input { flex: 0 1 240px; }
+@media (max-width: 800px) { .relay-grid { grid-template-columns: 1fr; } }
