@@ -32,15 +32,51 @@ test('malformed workspace snapshots reject with a stable error', () => {
     () => parseWorkspaceSnapshot({ activeId: 'company', workspaces: [company, { ...company, name: 'Duplicate' }] }),
     malformed,
   );
+  assert.throws(
+    () => parseWorkspaceSnapshot({ activeId: 'company', workspaces: [company, personal] }),
+    malformed,
+  );
+  assert.throws(
+    () => parseWorkspaceSnapshot({ activeId: 'company', active: personal, workspaces: [company, personal] }),
+    malformed,
+  );
+  assert.throws(
+    () => parseWorkspaceSnapshot({ activeId: 'bad id', active: { ...company, id: 'bad id' }, workspaces: [{ ...company, id: 'bad id' }] }),
+    malformed,
+  );
+  assert.throws(
+    () => parseWorkspaceSnapshot({ activeId: 'company', active: { ...company, name: '   ' }, workspaces: [{ ...company, name: '   ' }] }),
+    malformed,
+  );
+  assert.throws(
+    () => parseWorkspaceSnapshot({ activeId: 'company', active: { ...company, name: 'x'.repeat(65) }, workspaces: [{ ...company, name: 'x'.repeat(65) }] }),
+    malformed,
+  );
+  const tooMany = Array.from({ length: 33 }, (_, index) => ({
+    id: `ws-${index}`,
+    name: `Workspace ${index}`,
+    kind: 'company',
+  }));
+  assert.throws(
+    () => parseWorkspaceSnapshot({ activeId: 'ws-0', active: tooMany[0], workspaces: tooMany }),
+    malformed,
+  );
+  // 64 code points (including non-BMP) are allowed.
+  const maxName = '😀'.repeat(64);
+  assert.doesNotThrow(() => parseWorkspaceSnapshot({
+    activeId: 'company',
+    active: { ...company, name: maxName },
+    workspaces: [{ ...company, name: maxName }],
+  }));
 });
 
 test('snapshots whose active workspace is missing report it distinctly', () => {
   assert.throws(
-    () => parseWorkspaceSnapshot({ activeId: 'ghost', workspaces: [company, personal] }),
+    () => parseWorkspaceSnapshot({ activeId: 'ghost', active: { ...company, id: 'ghost' }, workspaces: [company, personal] }),
     /active workspace is missing/,
   );
   assert.throws(
-    () => parseWorkspaceSnapshot({ activeId: 'company', workspaces: [] }),
+    () => parseWorkspaceSnapshot({ activeId: 'company', active: company, workspaces: [] }),
     /active workspace is missing/,
   );
 });

@@ -12,14 +12,18 @@ export type WorkspaceSnapshot = {
 };
 
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const WORKSPACE_NAME_MAX_CHARS = 64;
+const MAX_WORKSPACES = 32;
 
 function isWorkspaceRecord(value: unknown): value is WorkspaceRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
+  const trimmedName = typeof record.name === 'string' ? record.name.trim() : '';
   return typeof record.id === 'string' &&
     WORKSPACE_ID_PATTERN.test(record.id) &&
     typeof record.name === 'string' &&
-    record.name.trim().length > 0 &&
+    trimmedName.length > 0 &&
+    Array.from(trimmedName).length <= WORKSPACE_NAME_MAX_CHARS &&
     (record.kind === 'company' || record.kind === 'personal');
 }
 
@@ -29,7 +33,12 @@ export function parseWorkspaceSnapshot(value: unknown): { snapshot: WorkspaceSna
     throw new Error('The backend returned a malformed workspace snapshot.');
   }
   const raw = value as Record<string, unknown>;
-  if (typeof raw.activeId !== 'string' || !WORKSPACE_ID_PATTERN.test(raw.activeId) || !Array.isArray(raw.workspaces)) {
+  if (typeof raw.activeId !== 'string' ||
+    !WORKSPACE_ID_PATTERN.test(raw.activeId) ||
+    !Array.isArray(raw.workspaces) ||
+    raw.workspaces.length > MAX_WORKSPACES ||
+    !isWorkspaceRecord(raw.active) ||
+    raw.active.id !== raw.activeId) {
     throw new Error('The backend returned a malformed workspace snapshot.');
   }
   const workspaces: WorkspaceRecord[] = [];

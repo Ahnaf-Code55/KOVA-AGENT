@@ -49,8 +49,9 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
     try {
       const result = await invoke<unknown>(command, args);
       if (!gate.isCurrent(token)) return;
-      const parsed = parseWorkspaceSnapshot(result);
       listGate.current.invalidate();
+      const parsed = parseWorkspaceSnapshot(result);
+      setError('');
       setSnapshot(parsed.snapshot);
       onChangeRef.current(parsed.selected);
       setCreating(false);

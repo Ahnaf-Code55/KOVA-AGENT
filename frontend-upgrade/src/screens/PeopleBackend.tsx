@@ -239,6 +239,9 @@ export default function PeopleBackend({
       if (!isPersonRecord(result) || result.workspaceId !== workspaceId) {
         throw new Error('The backend returned a malformed contact.');
       }
+      // Ignore any already-pending people_list response: it predates this
+      // upsert and must not erase the new contact or move selection back.
+      peopleGate.current.invalidate();
       selectAfterLoadRef.current = { workspaceId, id: result.id };
       setPeople((current) => {
         const rest = (current ?? []).filter((person) => person.id !== result.id);
@@ -322,12 +325,12 @@ export default function PeopleBackend({
         />
       </label>
 
+      {peopleError && <>
+        <p className="people-empty" role="alert">Could not load contacts. {peopleError}</p>
+        <button type="button" className="people-btn full" onClick={refresh} disabled={peopleLoading}>Retry contacts</button>
+      </>}
       <div className="people-conv-list" role="list">
         {peopleLoading && scopedPeople === null && <p className="people-empty" role="status">Loading contacts…</p>}
-        {peopleError && <>
-          <p className="people-empty" role="alert">Could not load contacts. {peopleError}</p>
-          <button type="button" className="people-btn full" onClick={refresh} disabled={peopleLoading}>Retry contacts</button>
-        </>}
         {scopedPeople !== null && filtered.length === 0 && !peopleLoading && (
           <p className="people-empty">{query.trim() ? 'No matching contacts.' : 'No contacts yet. Add a person below.'}</p>
         )}
