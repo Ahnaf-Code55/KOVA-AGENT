@@ -68,20 +68,22 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
   }
 
   if (!available) return <p>Workspace connection is available in the Tauri app.</p>;
-  return <div>
-    <label>Active workspace <select value={snapshot?.activeId ?? ''} disabled={!snapshot || busy}
+  return <section><h2>Switch workspace</h2><div className="settings-form">
+    <label>Workspace workspace <select value={snapshot?.activeId ?? ''} disabled={!snapshot || busy}
       onChange={event => void change('workspace_switch', { id: event.target.value })}>
       {!snapshot && <option value="">{error ? 'Unavailable' : 'Loading…'}</option>}
       {snapshot?.workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name} ({workspace.kind})</option>)}
     </select></label>
-    <button type="button" disabled={busy} onClick={() => setCreating(value => !value)}>{creating ? 'Cancel' : 'Add workspace'}</button>
-    {creating && <form onSubmit={event => { event.preventDefault(); void change('workspace_create', { id, name, kind }); }}>
+    <button type="button" disabled={busy} aria-expanded={creating} aria-controls="create-workspace" onClick={() => setCreating(value => !value)}>{creating ? 'Cancel' : 'Add workspace'}</button>
+    </div>
+    {creating && <form id="create-workspace" className="settings-form" onSubmit={event => { event.preventDefault(); void change('workspace_create', { id, name, kind }); }}>
       <label>Workspace ID <input value={id} onChange={event => setId(event.target.value)} required pattern="[A-Za-z0-9_-]+" maxLength={64} /></label>
       <label>Name <input value={name} onChange={event => setName(event.target.value)} required maxLength={64} /></label>
       <label>Type <select value={kind} onChange={event => setKind(event.target.value as WorkspaceRecord['kind'])}><option value="personal">Personal</option><option value="company">Company</option></select></label>
-      <button disabled={busy} type="submit">Create workspace</button>
+      <button className="settings-primary" disabled={busy} type="submit">Create workspace</button>
     </form>}
+    {busy && <p role="status">Updating workspace…</p>}
     {error && <p role="alert">Workspace operation failed. {error}</p>}
     {!snapshot && error && <button type="button" onClick={() => setRevision(value => value + 1)}>Retry</button>}
-  </div>;
+  </section>;
 }

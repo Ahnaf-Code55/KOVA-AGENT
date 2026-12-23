@@ -1,0 +1,89 @@
+/* Hallmark: app screen, KOVA settings and operations. */
+/* Critique: give records and controls a stable reading order with fewer visual dividers. */
+:root {
+  --settings-bg: #fafafa;
+  --settings-panel: #fff;
+  --settings-inset: #f2f2f2;
+  --settings-line: #d8d8da;
+  --settings-ink: #18181a;
+  --settings-muted: #565659;
+  --settings-action: #262629;
+  --settings-on-action: #fff;
+  --settings-focus: #375bb4;
+  --settings-danger: #a12530;
+  --settings-danger-bg: #fff4f4;
+  --settings-font: system-ui, sans-serif;
+}
+[data-theme=dark] {
+  --settings-bg: #151516;
+  --settings-panel: #1e1e20;
+  --settings-inset: #29292b;
+  --settings-line: #414145;
+  --settings-ink: #f4f4f5;
+  --settings-muted: #b6b6bc;
+  --settings-action: #ebebed;
+  --settings-on-action: #18181a;
+  --settings-focus: #adbdff;
+  --settings-danger: #ffb2b6;
+  --settings-danger-bg: #341e22;
+}
+[data-theme=dark] .kova-settings { color-scheme: dark; }
+.kova-settings {
+  max-width: 1120px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 40px);
+  color: var(--settings-ink);
+  background: var(--settings-bg);
+  font: 400 16px/1.5 var(--settings-font);
+  overflow-wrap: anywhere;
+}
+.kova-settings .settings-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+.kova-settings .settings-heading h1 { margin: 0; font-size: clamp(26px, 4vw, 36px); line-height: 1.15; text-wrap: balance; font-weight: 600; min-width: 0; overflow-wrap: break-word; }
+.kova-settings p { margin: 8px 0; color: var(--settings-muted); }
+.kova-settings h2, .kova-settings h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+.kova-settings section {
+  margin: 16px 0 0; min-width: 0; padding: clamp(12px, 2vw, 24px);
+  color: var(--settings-ink); background: var(--settings-panel); border: 1px solid var(--settings-line); border-radius: 12px;
+}
+.kova-settings .settings-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-block: 12px; }
+.kova-settings label { display: grid; gap: 4px; flex: 1 1 180px; min-width: 0; font-size: 14px; }
+.kova-settings input, .kova-settings select {
+  width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px;
+  font: inherit; color: inherit; background: var(--settings-bg);
+  border: 1px solid var(--settings-line); border-radius: 8px;
+}
+.kova-settings button {
+  min-height: 44px; padding: 8px 12px; font: inherit; font-size: 14px; font-weight: 600;
+  color: var(--settings-ink); background: var(--settings-panel);
+  border: 1px solid var(--settings-line); border-radius: 8px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.kova-settings button:not(:disabled):hover, .kova-settings button[aria-pressed=true] { background: var(--settings-inset); border-color: var(--settings-muted); }
+.kova-settings button.settings-primary { background: var(--settings-action); color: var(--settings-on-action); border-color: var(--settings-action); }
+.kova-settings button.settings-primary:not(:disabled):hover { background: var(--settings-ink); }
+.kova-settings button:disabled { background: var(--settings-inset); color: var(--settings-muted); border-color: var(--settings-line); cursor: default; }
+.kova-settings :is(button, input, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--settings-focus); outline-offset: 2px; }
+.kova-settings [role=alert], .kova-settings .settings-warning { color: var(--settings-danger); background: var(--settings-danger-bg); padding: 12px; border-radius: 8px; }
+.kova-settings nav { margin-block: 16px; gap: 8px; }
+.kova-settings .kova-metrics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr));
+  gap: 1px; overflow: clip; background: var(--settings-line); border: 1px solid var(--settings-line); border-radius: 12px;
+}
+.kova-settings .kova-metrics > div { min-width: 0; padding: 16px; border: 0; border-radius: 0; background: var(--settings-panel); font-size: 14px; }
+.kova-settings .kova-metrics strong { font-size: clamp(20px, 3vw, 28px); font-weight: 600; font-variant-numeric: tabular-nums; }
+.kova-settings .settings-table { overflow-x: auto; }
+.kova-settings table :is(th, td) { border-color: var(--settings-line); font-variant-numeric: tabular-nums; }
+.kova-settings meter { accent-color: var(--settings-focus); }
+.kova-settings meter::-webkit-meter-optimum-value { background: var(--settings-focus); }
+.kova-settings meter::-moz-meter-bar { background: var(--settings-focus); }
+.kova-settings th { color: var(--settings-muted); font-size: 14px; text-transform: none; letter-spacing: normal; }
+.kova-settings ul { list-style: none; margin: 0; padding: 0; }
+.kova-settings li { margin: 0; padding: 12px 0; border-bottom: 1px solid var(--settings-line); }
+.kova-settings li:last-child { border: 0; }
+.kova-settings .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.kova-settings .settings-row small { display: block; color: var(--settings-muted); }
+.kova-settings .settings-state { padding: 16px; border: 1px dashed var(--settings-line); border-radius: 8px; }
+@media (prefers-reduced-motion: reduce) { .kova-settings button { transition: none; } }
+
+.kova-settings button:not(:disabled):active { border-color: var(--settings-focus); }
