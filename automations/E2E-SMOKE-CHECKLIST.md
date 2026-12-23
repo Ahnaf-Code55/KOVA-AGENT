@@ -17,7 +17,7 @@ Owner: `@hsaif2208-a11y` (Automations lane). Backend contract source: `docs/BACK
 - [ ] KOVA desktop app is running for the HTTP checks below, with **Event stream**, **Relay**, and **Webhook server** started:
   - Event stream: `event_stream_start` (also started when the Live Dashboard opens).
   - Relay: `relay_start` (Relay chat screen → Start).
-  - Webhook server: `webhook_server_start` via Tauri IPC/devtools (no dedicated webhook screen yet).
+  - Webhook server: open **Webhook server** in the KOVA frontend and click **Start server** (or invoke `webhook_server_start` via Tauri IPC/devtools).
 - [ ] Quick automated probe: `node automations/smoke-check.mjs` (add `--strict` if SKIPs must fail). It checks `ox-ctx --doctor` plus SSE/relay/webhook health and the SSE events endpoint. It does **not** start services or test checkpoints.
 
 Windows note: use `curl.exe` (not the `curl` alias for `Invoke-WebRequest`), or run the PowerShell equivalents.
@@ -85,7 +85,7 @@ Windows note: use `curl.exe` (not the `curl` alias for `Invoke-WebRequest`), or 
 
 ## 4. Webhook server (`127.0.0.1:47821`)
 
-Start with `webhook_server_start({ port: 47821 })` via IPC; pick a test hook such as `smoke-test` and set vault secret `webhook_smoke-test` (`secrets_set` or Vault screen).
+Open the **Webhook server** screen and click **Start server** (default port 47821), or call `webhook_server_start({ port: 47821 })` via IPC. Pick a test hook such as `smoke-test` and save Vault secret `webhook_smoke-test` in the screen's **Hook secrets** form (or Vault screen / `secrets_set`). Accepted events and payloads appear in the screen's **Inbound events** panel.
 
 - [ ] Health: `curl.exe -s http://127.0.0.1:47821/health` → `{"ok":true,"backend":"rust"}`.
 - [ ] Missing/wrong secret fails closed:
@@ -155,5 +155,5 @@ cargo test --manifest-path src-tauri/Cargo.toml checkpoint
 - `src-tauri/icons/icon.ico` is not tracked, but `tauri-build` on Windows requires it during `cargo test`/`cargo build` (`icons/icon.ico not found; required for generating a Windows Resource file`). CI only runs Rust checks on Ubuntu. A local untracked copy of the legacy `build/icon.ico` unblocks Windows builds; the tracked fix belongs to the backend/CI lane (`@Ahnaf-Code55`).
 - The legacy Capabilities toggle / `src/shared/mcpCatalog.ts` no longer exists after the Electron cleanup; `docs/DESKTOP-CONTROL.md` was updated to describe the actual `desktop_control_status` IPC and host MCP registration.
 - `ox-ctx --doctor` checks only Claude, Cursor, Gemini, and Codex configs; it does not detect OpenCode MCP registration.
-- There is no dedicated webhook screen in `frontend-upgrade` yet; start/stop/inspect the webhook server through Tauri IPC.
+- The **Webhook server** screen in `frontend-upgrade` now covers start/stop, hook secrets, and inbound event/payload inspection; the live HTTP checks in section 4 still require a running Tauri app (the renderer cannot probe `127.0.0.1:47821` directly under the CSP).
 - The routine scheduler emits a global `routine:tick` every 60s when any routine is enabled; it does not execute `steps` itself.

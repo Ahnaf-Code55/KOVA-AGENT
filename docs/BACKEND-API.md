@@ -49,6 +49,7 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 - `webhook_events_list()` → `[{ id, hookId, receivedAt, payload }]`
 - Inbound HTTP: `GET /health`, `POST /hooks/<id>` (verifies `x-md-webhook-secret` in constant time)
 - Event emitted on receipt: `webhook:inbound`
+- Frontend: **Webhook server** (`frontend-upgrade/src/screens/WebhookServer.tsx`) starts/stops the listener, saves `webhook_<hookId>` secrets through `secrets_set`, lists recent events, and subscribes to `webhook:inbound` for live updates.
 
 ## 4. Write-Only Secret Vault (`src-tauri/src/secrets.rs`)
 - `secrets_list()` → `[{ name, present, updatedAt }]` (never returns secret values)

@@ -6,6 +6,7 @@ import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
 import Checkpoints from './screens/Checkpoints';
 import RelayChat from './screens/RelayChat';
+import WebhookServer from './screens/WebhookServer';
 import Governor from './screens/Governor';
 import Evals from './screens/Evals';
 import { isTauri } from '@tauri-apps/api/core';
@@ -24,9 +25,9 @@ const initial: Record<Workspace, Channels> = {
   company: {'release-planning': [{author:'Maya',text:'Can we review the release scope?'},{author:'Ahnaf',text:'Yes, let’s do that. @Atlas can you put together a proposed plan based on the latest changes and share it here for review?'}], engineering: [], reviews: []},
   personal: {notes: [{author:'Ahnaf',text:'Welcome to my personal workspace.'}], projects: [], ideas: []}
 };
-const sections = ['Overview','Workspaces','Relay chat','Governor','Evals','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
-const sectionIcons = ['⌂','▱','#','⛨','◎','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
-const liveSections = new Set(['Overview','Relay chat','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings','Tasks','AI Team']);
+const sections = ['Overview','Workspaces','Relay chat','Webhook server','Governor','Evals','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
+const sectionIcons = ['⌂','▱','#','⇄','⛨','◎','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
+const liveSections = new Set(['Overview','Relay chat','Webhook server','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings','Tasks','AI Team']);
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
@@ -86,6 +87,7 @@ function App() {
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}
       {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} />}
+      {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
       {section === 'Governor' && <Governor />}
       {section === 'Evals' && <Evals />}
       {section === 'Checkpoints' && <Checkpoints />}
