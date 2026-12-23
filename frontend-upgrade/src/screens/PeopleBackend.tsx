@@ -27,6 +27,7 @@ type MessageState = {
   loading: boolean;
   error: string;
 };
+type SendStatus = { sending: boolean; error: string };
 const HISTORY_LIMIT = 200;
 
 function recordKey(workspaceId: string, personId: string): string {
@@ -64,11 +65,12 @@ export default function PeopleBackend({
     error: '',
   });
   const [drafts, setDrafts] = useState<Drafts>({});
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState('');
+  const [sendStates, setSendStates] = useState<Record<string, SendStatus>>({});
 
   const peopleGate = useRef(createRequestGate());
   const messageGate = useRef(createRequestGate());
+  const addGate = useRef(createRequestGate());
+  const selectAfterLoadRef = useRef<{ workspaceId: string; id: string } | null>(null);
 
   // Scope every record to the active workspace even before the next effect runs.
   const scopedPeople = useMemo(
@@ -86,6 +88,20 @@ export default function PeopleBackend({
     ? messageState.key !== activeKey || messageState.loading
     : false;
   const messagesError = activeKey && messageState.key === activeKey ? messageState.error : '';
+  const sendStatus = activeKey ? sendStates[activeKey] : undefined;
+  const sending = !!sendStatus?.sending;
+  const sendError = sendStatus?.error ?? '';
+  function setSendStatus(key: string, status: SendStatus | null) {
+    setSendStates((current) => {
+      if (status === null) {
+        if (!(key in current)) return current;
+        const next = { ...current };
+        delete next[key];
+        return next;
+      }
+      return { ...current, [key]: status };
+    });
+  }
   const filtered = useMemo(() => {
     const list = scopedPeople ?? [];
     const term = query.trim().toLowerCase();
@@ -99,6 +115,19 @@ export default function PeopleBackend({
   }, [scopedPeople, query]);
 
   useEffect(() => {
+    addGate.current.invalidate();
+    selectAfterLoadRef.current = null;
+    setAdding(false);
+    setAddBusy(false);
+    setAddError('');
+    setNewName('');
+    setNewRole('');
+    setNewEmail('');
+    setNewChannel('internal');
+    setNotice('');
+  }, [workspaceId]);
+
+  useEffect(() => {
     if (!workspaceId) {
       setPeople(null);
       setPeopleError('');
@@ -107,11 +136,12 @@ export default function PeopleBackend({
     }
     const gate = peopleGate.current;
     const token = gate.next();
+    const preferred = selectAfterLoadRef.current;
+    selectAfterLoadRef.current = null;
     setPeople(null);
     setPeopleLoading(true);
     setPeopleError('');
     setSelectedId('');
-    setNotice('');
     setAddError('');
     invoke<unknown>('people_list', { workspaceId }).then((result) => {
       if (!gate.isCurrent(token)) return;
@@ -121,7 +151,9 @@ export default function PeopleBackend({
         .filter((person) => person.workspaceId === workspaceId)
         .sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
       setPeople(valid);
-      setSelectedId(valid[0]?.id ?? '');
+      setSelectedId(preferred?.workspaceId === workspaceId && valid.some((person) => person.id === preferred.id)
+        ? preferred.id
+        : valid[0]?.id ?? '');
     }).catch((reason) => {
       if (!gate.isCurrent(token)) return;
       setPeople([]);
@@ -135,14 +167,12 @@ export default function PeopleBackend({
   useEffect(() => {
     if (!workspaceId || !activeKey || !active) {
       setMessageState({ key: '', items: null, loading: false, error: '' });
-      setSendError('');
       return;
     }
     const gate = messageGate.current;
     const token = gate.next();
     const personId = active.id;
     setMessageState({ key: activeKey, items: null, loading: true, error: '' });
-    setSendError('');
     invoke<unknown>('messages_list', {
       workspaceId,
       personId,
@@ -169,6 +199,7 @@ export default function PeopleBackend({
   useEffect(() => () => {
     peopleGate.current.invalidate();
     messageGate.current.invalidate();
+    addGate.current.invalidate();
   }, []);
 
   function refresh() {
@@ -197,14 +228,18 @@ export default function PeopleBackend({
       email: newEmail.trim(),
       channel: newChannel,
     };
+    const gate = addGate.current;
+    const token = gate.next();
     setAddBusy(true);
     setAddError('');
     setNotice('');
     try {
       const result = await invoke<unknown>('people_upsert', args);
+      if (!gate.isCurrent(token)) return;
       if (!isPersonRecord(result) || result.workspaceId !== workspaceId) {
         throw new Error('The backend returned a malformed contact.');
       }
+      selectAfterLoadRef.current = { workspaceId, id: result.id };
       setPeople((current) => {
         const rest = (current ?? []).filter((person) => person.id !== result.id);
         return [result, ...rest].sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
@@ -217,28 +252,28 @@ export default function PeopleBackend({
       setNewEmail('');
       setNewChannel('internal');
       setNotice(`Added ${result.name}.`);
+      setRevision((value) => value + 1);
     } catch (reason) {
-      setAddError(String(reason));
+      if (gate.isCurrent(token)) setAddError(String(reason));
     } finally {
-      setAddBusy(false);
+      if (gate.isCurrent(token)) setAddBusy(false);
     }
   }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!workspaceId || !active || !activeKey || sending || messages === null) return;
+    const key = activeKey;
     const body = draft.trim();
     if (!body) return;
     if (messageUtf8Bytes(body) > COMMS_MAX_BODY) {
-      setSendError('Message must be 16384 bytes or fewer.');
+      setSendStatus(key, { sending: false, error: 'Message must be 16384 bytes or fewer.' });
       return;
     }
-    const rawDraft = drafts[activeKey] ?? '';
-    const key = activeKey;
+    const rawDraft = drafts[key] ?? '';
     const personId = active.id;
     const channel = isCommsChannel(active.channel) ? active.channel : 'internal';
-    setSending(true);
-    setSendError('');
+    setSendStatus(key, { sending: true, error: '' });
     setNotice('');
     try {
       const result = await invoke<unknown>('messages_send', {
@@ -254,10 +289,9 @@ export default function PeopleBackend({
         ? { ...current, items: mergePersonMessages(current.items, [result], HISTORY_LIMIT) }
         : current);
       setDrafts((current) => current[key] === rawDraft ? { ...current, [key]: '' } : current);
+      setSendStatus(key, null);
     } catch (reason) {
-      setSendError(String(reason));
-    } finally {
-      setSending(false);
+      setSendStatus(key, { sending: false, error: String(reason) });
     }
   }
 
@@ -290,7 +324,10 @@ export default function PeopleBackend({
 
       <div className="people-conv-list" role="list">
         {peopleLoading && scopedPeople === null && <p className="people-empty" role="status">Loading contacts…</p>}
-        {peopleError && <p className="people-empty" role="alert">Could not load contacts. {peopleError}</p>}
+        {peopleError && <>
+          <p className="people-empty" role="alert">Could not load contacts. {peopleError}</p>
+          <button type="button" className="people-btn full" onClick={refresh} disabled={peopleLoading}>Retry contacts</button>
+        </>}
         {scopedPeople !== null && filtered.length === 0 && !peopleLoading && (
           <p className="people-empty">{query.trim() ? 'No matching contacts.' : 'No contacts yet. Add a person below.'}</p>
         )}
@@ -388,7 +425,7 @@ export default function PeopleBackend({
                 const value = event.target.value;
                 const key = activeKey;
                 setDrafts((current) => ({ ...current, [key]: value }));
-                if (sendError) setSendError('');
+                if (sendError) setSendStatus(key, null);
               }}
               placeholder={`Message ${selected.name}…`}
               aria-label={`Message ${selected.name}`}

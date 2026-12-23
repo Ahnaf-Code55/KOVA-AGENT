@@ -1,54 +1,68 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-
-type Workspace = { id: string; name: string; kind: 'company' | 'personal' };
-type Snapshot = { activeId: string; workspaces: Workspace[] };
+import { createRequestGate } from './governorEvals';
+import { parseWorkspaceSnapshot } from './workspace';
+import type { WorkspaceRecord, WorkspaceSnapshot } from './workspace';
 
 /** Changes are reported only after the backend confirms the active workspace. */
-export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: Workspace) => void }) {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: WorkspaceRecord) => void }) {
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [creating, setCreating] = useState(false);
   const [id, setId] = useState('');
   const [name, setName] = useState('');
-  const [kind, setKind] = useState<Workspace['kind']>('personal');
+  const [kind, setKind] = useState<WorkspaceRecord['kind']>('personal');
   const available = isTauri();
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const listGate = useRef(createRequestGate());
+  const changeGate = useRef(createRequestGate());
+  const busyRef = useRef(false);
 
   useEffect(() => {
     if (!available) return;
-    let active = true;
+    const gate = listGate.current;
+    const token = gate.next();
     setError('');
-    invoke<Snapshot>('workspace_list').then(result => {
-      if (active) {
-        setSnapshot(result);
-        const selected = result.workspaces.find(workspace => workspace.id === result.activeId);
-        if (selected) onChangeRef.current(selected);
-        else setError('The active workspace is missing from the backend response.');
-      }
-    }, reason => { if (active) setError(String(reason)); });
-    return () => { active = false; };
+    invoke<unknown>('workspace_list').then(result => {
+      if (!gate.isCurrent(token)) return;
+      const parsed = parseWorkspaceSnapshot(result);
+      setSnapshot(parsed.snapshot);
+      onChangeRef.current(parsed.selected);
+    }).catch(reason => {
+      if (gate.isCurrent(token)) setError(String(reason));
+    });
+    return () => { gate.invalidate(); };
   }, [available, revision]);
 
+  useEffect(() => () => { changeGate.current.invalidate(); }, []);
+
   async function change(command: 'workspace_switch' | 'workspace_create', args: Record<string, string>) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError('');
+    const gate = changeGate.current;
+    const token = gate.next();
     try {
-      const result = await invoke<Snapshot>(command, args);
-      const selected = result.workspaces.find(workspace => workspace.id === result.activeId);
-      if (!selected) throw new Error('The active workspace is missing from the backend response.');
-      setSnapshot(result);
-      onChange(selected);
+      const result = await invoke<unknown>(command, args);
+      if (!gate.isCurrent(token)) return;
+      const parsed = parseWorkspaceSnapshot(result);
+      listGate.current.invalidate();
+      setSnapshot(parsed.snapshot);
+      onChangeRef.current(parsed.selected);
       setCreating(false);
       setId('');
       setName('');
     } catch (reason) {
-      setError(String(reason));
+      if (gate.isCurrent(token)) setError(String(reason));
     } finally {
-      setBusy(false);
+      if (gate.isCurrent(token)) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -63,7 +77,7 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
     {creating && <form onSubmit={event => { event.preventDefault(); void change('workspace_create', { id, name, kind }); }}>
       <label>Workspace ID <input value={id} onChange={event => setId(event.target.value)} required pattern="[A-Za-z0-9_-]+" maxLength={64} /></label>
       <label>Name <input value={name} onChange={event => setName(event.target.value)} required maxLength={64} /></label>
-      <label>Type <select value={kind} onChange={event => setKind(event.target.value as Workspace['kind'])}><option value="personal">Personal</option><option value="company">Company</option></select></label>
+      <label>Type <select value={kind} onChange={event => setKind(event.target.value as WorkspaceRecord['kind'])}><option value="personal">Personal</option><option value="company">Company</option></select></label>
       <button disabled={busy} type="submit">Create workspace</button>
     </form>}
     {error && <p role="alert">Workspace operation failed. {error}</p>}
