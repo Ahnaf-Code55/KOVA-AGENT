@@ -21,7 +21,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix frontend-upgrade ci
       - name: Typecheck (frontend-upgrade)
-        run: npx --prefix frontend-upgrade tsc --noEmit
+        run: npx --prefix frontend-upgrade tsc --noEmit -p frontend-upgrade/tsconfig.json
       - name: Unit tests (frontend-upgrade)
         run: npm --prefix frontend-upgrade test
       - name: Release links consistent
