@@ -29,6 +29,7 @@ import { createRequestGate } from '../governorEvals';
 import { Avatar, DemoTag, DemoToast, MenuButton, useTransientNotice, WorkDialog } from './work-ui';
 import { Icon, type WorkIconName } from './work-icons';
 import './work.css';
+import './work-v1.css';
 
 type Workspace = 'company' | 'personal';
 
@@ -532,7 +533,7 @@ export default function TasksBackend({
   const counts = selected ? taskProgressCounts(selected) : null;
 
   return (
-    <div className="ox-screen ox-tasks" data-workspace={workspace} data-screen="tasks">
+    <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace} data-screen="tasks">
       <aside className="ox-tasks-side" aria-label={isCompany ? 'Company departments' : 'Personal lists'}>
         <div className="ox-side-head">
           <h1>{isCompany ? 'Company operations' : 'Personal workspace'}</h1>
@@ -679,10 +680,10 @@ export default function TasksBackend({
             <span>Task update failed: {actionError}</span>
           </div>
         )}
-        {(loading || saving) && (
+        {(saving || (loading && tasks !== null)) && (
           <div className="ox-loading" role="status" aria-live="polite">
             <span className="ox-spinner" aria-hidden="true" />
-            {saving ? 'Saving to the workspace task store…' : 'Loading workspace tasks…'}
+            {saving ? 'Saving to the workspace task store…' : 'Refreshing workspace tasks…'}
           </div>
         )}
 
@@ -696,8 +697,17 @@ export default function TasksBackend({
             </button>
           </div>
         ) : tasks === null ? (
-          <div className="ox-empty" role="status">
-            <h2>Loading workspace tasks…</h2>
+          <div className="ox-v1-loading" role="status" aria-live="polite">
+            <p className="ox-v1-loading-label">Loading workspace tasks…</p>
+            <div className="ox-v1-skeleton-board" aria-hidden="true">
+              {[0, 1, 2, 3].map((column) => (
+                <div className="ox-v1-skeleton-col" key={column}>
+                  <span className="ox-v1-skeleton ox-v1-skeleton--line ox-v1-skeleton--short" />
+                  <span className="ox-v1-skeleton ox-v1-skeleton--card" />
+                  <span className="ox-v1-skeleton ox-v1-skeleton--card" />
+                </div>
+              ))}
+            </div>
           </div>
         ) : filtered.length === 0 ? (
           <div className="ox-empty" role="status">

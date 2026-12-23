@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { isTauri } from '@tauri-apps/api/core';
 import AiTeamBackend from './AiTeamBackend';
 import './work.css';
+import './work-v1.css';
 import { AgentMark, Icon, type WorkIconName } from './work-icons';
 import { Avatar, DemoTag, DemoToast, MenuButton, WorkDialog, useTransientNotice } from './work-ui';
 import ahnafLargePhoto from '../assets/avatars/ahnaf-lg.png';
@@ -1033,7 +1034,7 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
     : [];
 
   return (
-    <div className="ox-screen ox-ai" data-workspace={workspace}>
+    <div className="ox-screen ox-v1 ox-ai" data-workspace={workspace}>
       <aside className="ox-ai-side" aria-label={isCompany ? 'AI organization directory' : 'Personal AI directory'}>
         <div className="ox-side-head">
           <h1>AI organization</h1>

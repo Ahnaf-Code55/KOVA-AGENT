@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import PeopleBackend from './PeopleBackend';
 import './people.css';
+import './people-v1.css';
 
 export type Workspace = 'company' | 'personal';
 
@@ -417,7 +418,7 @@ function PeopleDemo({ workspace }: PeopleProps) {
     tab === 'directory' ? filtered.filter((c) => !c.isGroup || c.isAgent) : filtered;
 
   return (
-    <div className="people-screen people-people" data-screen="people">
+    <div className="people-screen people-v1 people-people" data-screen="people">
       <aside className="people-side" aria-label="Conversations and contacts">
         <div>
           <h2 className="people-side-title">People &amp; messages</h2>
