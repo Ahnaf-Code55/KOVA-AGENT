@@ -62,7 +62,6 @@
     "i18next": "^26.3.6",
     "libp2p": "3.3.11",
     "libsodium-wrappers": "^0.8.4",
-    "localtunnel": "^2.0.2",
     "monaco-editor": "^0.52.2",
     "node-pty": "^1.0.0",
     "pixi.js": "^8.5.1",
@@ -73,7 +72,7 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "three": "^0.186.1",
-    "toml": "5.0.0",
+    "toml": "5.0.1",
     "tunnelmole": "^2.4.0",
     "ws": "^8.21.3",
     "zustand": "^4.5.5"
@@ -83,7 +82,6 @@
     "@electron/rebuild": "^4.2.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/libsodium-wrappers": "^0.7.14",
-    "@types/localtunnel": "^2.0.4",
     "@types/node": "^22.7.5",
     "@types/react": "^18.3.11",
     "@types/react-dom": "^18.3.0",
@@ -100,7 +98,7 @@
       "@electron/rebuild": "$@electron/rebuild"
     },
     "tunnelmole": {
-      "toml": "5.0.0"
+      "toml": "5.0.1"
     }
   },
   "allowScripts": {
