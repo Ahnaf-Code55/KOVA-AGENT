@@ -103,3 +103,46 @@ export function formatOverviewTime(ms: number): string {
   const value = new Date(ms);
   return Number.isNaN(value.getTime()) ? 'Unknown time' : value.toLocaleString();
 }
+
+/** Stable header date for the overview screens; falls back cleanly for bad input. */
+export function formatOverviewDate(ms: number = Date.now()): string {
+  const value = new Date(ms);
+  if (Number.isNaN(value.getTime())) return 'Today';
+  return value.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+export type UsageBreakdownRow = {
+  key: string;
+  turns: number;
+  tokens: number;
+  costUsd: number;
+  sharePct: number;
+};
+
+/** Sort usage buckets for the compact breakdown bars and compute token share. */
+export function usageBreakdown(buckets: UsageBucket[]): UsageBreakdownRow[] {
+  const rows = buckets.map((bucket) => ({
+    key: bucket.key,
+    turns: bucket.turns,
+    tokens: bucket.inputTokens + bucket.outputTokens + bucket.cacheReadTokens,
+    costUsd: bucket.costUsd,
+  }));
+  const totalTokens = rows.reduce((sum, row) => sum + row.tokens, 0);
+  const totalTurns = rows.reduce((sum, row) => sum + row.turns, 0);
+  const useTokens = totalTokens > 0;
+  const weight = useTokens ? totalTokens : totalTurns;
+  return rows
+    .map((row) => ({
+      ...row,
+      sharePct: weight > 0 ? Math.round(((useTokens ? row.tokens : row.turns) / weight) * 1000) / 10 : 0,
+    }))
+    .sort((a, b) =>
+      b.turns - a.turns ||
+      b.tokens - a.tokens ||
+      a.key.localeCompare(b.key));
+}
