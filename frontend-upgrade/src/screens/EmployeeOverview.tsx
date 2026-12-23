@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import OverviewBackend from './OverviewBackend';
 import './people.css';
 
 export type Workspace = 'company' | 'personal';
 
 export interface EmployeeOverviewProps {
   workspace: Workspace;
+  workspaceId?: string | null;
 }
 
 interface PriorityTask {
@@ -254,7 +257,7 @@ const AGENT_STATUS: Record<Workspace, StatusMember[]> = {
   ],
 };
 
-export default function EmployeeOverview({ workspace }: EmployeeOverviewProps) {
+function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
   const [tasksBySpace, setTasksBySpace] = useState(INITIAL_TASKS);
   const [activeNav, setActiveNav] = useState<string>('Overview');
   const [showDoneOnly, setShowDoneOnly] = useState(false);
@@ -590,4 +593,10 @@ export default function EmployeeOverview({ workspace }: EmployeeOverviewProps) {
       </aside>
     </div>
   );
+}
+
+export default function EmployeeOverview(props: EmployeeOverviewProps) {
+  return isTauri()
+    ? <OverviewBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} />
+    : <EmployeeOverviewDemo {...props} />;
 }

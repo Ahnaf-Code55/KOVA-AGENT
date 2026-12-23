@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import TasksBackend from './TasksBackend';
 import './work.css';
 import { Icon, type WorkIconName } from './work-icons';
 import {
@@ -17,7 +19,7 @@ import elenaPhoto from '../assets/avatars/elena.png';
 import rafiPhoto from '../assets/avatars/rafi.png';
 
 export type Workspace = 'company' | 'personal';
-export type TasksScreenProps = { workspace: Workspace };
+export type TasksScreenProps = { workspace: Workspace; workspaceId?: string | null };
 
 type Status = 'todo' | 'progress' | 'review' | 'done';
 type ProgressItem = { id: string; label: string; done: boolean };
@@ -586,7 +588,7 @@ function TaskCreateDialog({
   );
 }
 
-export default function Tasks({ workspace }: TasksScreenProps) {
+function TasksDemo({ workspace }: TasksScreenProps) {
   const isCompany = workspace === 'company';
   const areas = isCompany ? COMPANY_AREAS : PERSONAL_AREAS;
   const areaHeading = isCompany ? 'DEPARTMENTS' : 'LISTS';
@@ -1236,4 +1238,10 @@ export default function Tasks({ workspace }: TasksScreenProps) {
       <DemoToast message={notice} onDismiss={() => setNotice('')} />
     </div>
   );
+}
+
+export default function Tasks(props: TasksScreenProps) {
+  return isTauri()
+    ? <TasksBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} />
+    : <TasksDemo {...props} />;
 }

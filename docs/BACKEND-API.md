@@ -128,7 +128,7 @@ Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes com
 - FS: `fs_list_dir`, `fs_read_text`, `fs_write_text`, `fs_stat`
 - PTY: `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, `pty_list` (events: `pty:data:<id>`, `pty:exit:<id>`)
 - Hive: `hive_health`, `hive_list_agents`, `hive_board`, `hive_read_memory`, `hive_read_tasks`, `hive_write_tasks`
-- SQLite: `history_add`, `history_list`, `team_list_members`
+- SQLite: `history_add`, `history_list`, `team_list_members`, `ai_team_list`, `ai_team_upsert`
 - Features: `git_diff_summary`, `routines_read`, `routines_write`, `replay_read`, `replay_append`
 
 ## 15. Live SSE Harness Event Stream (`src-tauri/src/events.rs`)
@@ -150,3 +150,11 @@ Per-agent circuit breaker, Harness²-style persistent experience reflections, bu
 - `harness_reflection_search({ query?, domain?, limit? })` → `ReflectionEntry[]`
 - `harness_budget_check({ usedTurns, usedMinutes, usedCostUsd })` → `{ allowed, status, remainingTurns, remainingMinutes, remainingCostUsd, reason }`
 - `harness_cli_status()` → `[{ name, available }]` (`claude`, `codex`, `gemini`, `opencode`, `git`, `cargo`, `node`, `python3`)
+
+
+## 17. Workspace-scoped AI Team Roster (`src-tauri/src/db.rs`, SQLite)
+AI team roster entries are stored in the bundled `kova-agent.db` under `(workspace_id, id)` keys so Company and Personal teams never mix.
+- `ai_team_list({ workspaceId })` → `AiTeamAgentRow[]` (newest updated first, max 128 agents per workspace)
+- `ai_team_upsert({ workspaceId, agent })` → `AiTeamAgentRow`
+  Validates agent IDs/workspace IDs, 1-80 character names, 1-120 character roles, allowed kind/icon/status/permissions/budget/approvals labels, 1-64 character departments/providers, 1-120 character devices, 1-80 character action labels, and up to 50 memory items (1-80 character labels, 1-1000 character values, bounded serialized memory). New records receive server timestamps; updates preserve `createdAt`. Provider and device are display labels only, and no agent process is started or configured by this command.
+- `AiTeamAgentRow` shape: `{ workspaceId, id, name, role, kind, department, icon, provider, device, online, status, permissions, budget, approvals, actionLabel, memory: [{ id, label, value }], createdAt, updatedAt }`
