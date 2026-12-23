@@ -1,0 +1,14 @@
+{
+  "id": "py-lease-glob",
+  "title": "Fix lease pattern normalization and overlap detection",
+  "language": "python",
+  "difficulty": "medium",
+  "prompt": "Fix `lease.py` so file-ownership lease patterns are normalized and compared correctly on every OS.\n\n`normalize_pattern(pattern)` must:\n- trim surrounding whitespace and convert backslashes to `/`;\n- resolve `.` and `..` segments with POSIX path normalization (for example `src/./api/../api/x.rs` -> `src/api/x.rs`);\n- collapse duplicate slashes;\n- reject empty patterns, absolute paths (leading `/` or a drive prefix such as `C:`), and paths that escape the repo root (`..`, `../x`) with `ValueError`;\n- turn a trailing `/` into `/**` (so `src/` normalizes to `src/**`).\n\n`conflicts(requested, held)` must return the requested patterns that overlap any held pattern, each requested pattern at most once, in original order (return the caller's original spelling, not the normalized form). Pattern matching is case-sensitive on every OS and uses shell-style wildcards where `*` matches any characters including `/`. A literal pattern without wildcards also covers anything beneath it as a directory (so `src/api` conflicts with `src/api/x.rs`, but `src/api` does not conflict with `src/api2/x.rs`).",
+  "tokenTarget": {
+    "maxTotalTokens": 9000,
+    "maxOutputTokens": 2500
+  },
+  "checks": [
+    "{python} -m unittest discover -s tests -t . -v"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "py-secure-slice",
+  "title": "Harden file slice reader against traversal and symlink escapes",
+  "language": "python",
+  "difficulty": "medium",
+  "prompt": "`slicer.py` exposes `read_slice(repo_cwd, path, start_line, end_line)` which returns line-numbered strings formatted as `\"<line_number>: <text>\"` (1-based, clamped to the file).\n\nThe current implementation trusts `path` and can read files outside `repo_cwd`. Fix it so that:\n- empty paths, NUL bytes, absolute paths (POSIX or Windows drive paths), and any `..` or `.` traversal segments are rejected with `SliceError` (a `ValueError` subclass);\n- both `/` and `\\` separators are treated as path separators when checking for traversal;\n- the resolved target path (after following symlinks) must stay inside the resolved `repo_cwd`; otherwise raise `SliceError`;\n- missing paths, directories, and unreadable files raise `SliceError`;\n- valid slices keep the existing output format, clamp `start_line` to at least 1 and `end_line` to the file length, return `[]` when the range is empty/out of range, and return at most 400 lines.\n\nRun the tests with `python -m unittest discover -s tests -t . -v`.",
+  "tokenTarget": {
+    "maxTotalTokens": 10000,
+    "maxOutputTokens": 3000
+  },
+  "checks": [
+    "{python} -m unittest discover -s tests -t . -v"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "js-log-trimmer",
+  "title": "Implement ANSI-aware log trimmer with duplicate collapsing and diagnostics prioritization",
+  "language": "javascript",
+  "difficulty": "medium",
+  "prompt": "Implement `trimOutput(raw, options)` in `trim.mjs`.\n\nOptions:\n- `maxLines` (default `60`): positive integer cap on the number of non-marker lines kept; non-finite values fall back to `60`, values below 1 clamp to `1`.\n\nBehavior:\n1. Coerce `null`/`undefined` to an empty string; normalize `\\r\\n` and `\\r` to `\\n`.\n2. Strip ANSI escape codes (CSI sequences such as `\\x1b[31m` / `\\x1b[0m` and OSC sequences such as `\\x1b]0;title\\x07`) before processing.\n3. Trim trailing whitespace from each line and drop blank/whitespace-only lines.\n4. Collapse each run of consecutive identical lines into one line; when a run has more than one line, append ` [x<count>]` (for example `Compiling dep [x40]`).\n5. If the collapsed line count is at most `maxLines`, return all lines in order joined by `\\n`.\n6. Otherwise prioritize diagnostics: lines matching `/\\b(error|warn|warning|fail|failed|panic|exception)\\b/i` come first (original order, up to `maxLines`). If slots remain, add non-diagnostic lines in original order up to the remaining slots; include the marker line `--- other lines ---` between the two groups only when both diagnostic and non-diagnostic lines are kept (if no diagnostic lines matched, list the first `maxLines` lines with no marker). Finish with `... (<omitted> more lines omitted)` where `<omitted>` is the number of collapsed lines not included.\n\nReturn the result as a single string joined by `\\n`. Run `node --test tests/trim.test.mjs`.",
+  "tokenTarget": {
+    "maxTotalTokens": 11000,
+    "maxOutputTokens": 3500
+  },
+  "checks": [
+    "{node} --test tests/trim.test.mjs"
+  ]
+}
