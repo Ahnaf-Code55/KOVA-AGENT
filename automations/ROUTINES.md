@@ -7,7 +7,7 @@
 | `daily-repo-health` | daily 09:00 local | Fetch/prune, working-tree status, recent commits, `ox_repo_map`, open issues/PR triage. |
 | `ox-ctx-cache-stats` | daily 09:15 local | `ox-ctx --doctor`, `ox_cache_stats`, repo-map header check; **never auto-clears** the cache. |
 | `weekly-eval-run` | weekly Monday 10:00 local | `run_evals.py self-check`, `evals_run` (dated label), `evals_benchmark_context`, compare with baseline. |
-| `weekly-model-scoreboard` | weekly Friday 16:00 local | Run fresh model attempts on the task suite and append real rows to `evals/scoreboard/weekly-scoreboard.csv`. |
+| `weekly-model-scoreboard` | weekly Friday 16:00 local | Run `evals/run_scoreboard.py` (fresh fixture-only workspaces + hidden tests) and append real rows/JSON telemetry to `evals/scoreboard/`. Provider-quota blocks are recorded as `BLOCKED`. |
 
 ## How KOVA executes routines today
 
