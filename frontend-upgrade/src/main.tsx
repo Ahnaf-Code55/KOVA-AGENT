@@ -91,7 +91,7 @@ function App() {
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Overview'}><EmployeeOverview workspace={workspace} /></div>
-      <div hidden={section !== 'People'}><People workspace={workspace} /></div>
+      <div hidden={section !== 'People'}><People workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Meetings'}><MeetingRoom workspace={workspace} /></div>
       <div hidden={section !== 'Tasks'}><Tasks workspace={workspace} /></div>
       <div hidden={section !== 'AI Team'}><AiTeam workspace={workspace} /></div>

@@ -1,10 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import PeopleBackend from './PeopleBackend';
 import './people.css';
 
 export type Workspace = 'company' | 'personal';
 
 export interface PeopleProps {
   workspace: Workspace;
+  workspaceId?: string | null;
 }
 
 interface TaskCard {
@@ -331,7 +334,7 @@ function formatNow(): string {
   return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-export default function People({ workspace }: PeopleProps) {
+function PeopleDemo({ workspace }: PeopleProps) {
   const [data, setData] = useState(INITIAL_CONVERSATIONS);
   const [activeIds, setActiveIds] = useState<Record<Workspace, string>>({
     company: 'maya',
@@ -804,4 +807,8 @@ export default function People({ workspace }: PeopleProps) {
       </aside>
     </div>
   );
+}
+
+export default function People(props: PeopleProps) {
+  return isTauri() ? <PeopleBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} /> : <PeopleDemo {...props} />;
 }
