@@ -98,7 +98,7 @@ Workspace-isolated usage database at `~/.local/share/kova-agent/usage.db`.
 - `usage_ingest_jsonl({ workspaceId, agentId, path, modelHint? })` → `{ path, scannedLines, inserted, skippedDuplicates, totalTokensAdded }` (parses Claude/OpenAI JSONL logs with `INSERT OR IGNORE` deduplication, emits `usage_ingested` SSE event)
 
 ## 11. Native Rust Relay Service (`src-tauri/src/relay.rs`)
-Workspace-isolated local Shared Office room relay (`127.0.0.1:48120`, emits `relay:message` and scoped `relay:message:<workspaceId>` events).
+Workspace-isolated local Shared Office room relay (`127.0.0.1:48120`, emits `relay:message` and scoped `relay:message:<workspaceId>` events). Rooms and messages are persisted in SQLite (`<data-local-dir>/kova-agent/relay.db`) so history survives app restarts; workspace/room isolation and the per-room (200 message) and global (64 room) caps apply to the persisted store.
 - `relay_status()` → `{ running, host, port, url, authEnabled, rooms, totalMessages }`
 - `relay_start({ port?, bindHost? })` → `RelayStatus` (defaults to `127.0.0.1`; non-loopback binds fail closed unless vault secret `relay_token` is set, requiring `Authorization: Bearer <token>`)
 - `relay_stop()` → `RelayStatus`
