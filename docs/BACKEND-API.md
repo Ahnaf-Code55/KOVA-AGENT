@@ -155,6 +155,6 @@ Per-agent circuit breaker, Harness²-style persistent experience reflections, bu
 ## 17. Workspace-scoped AI Team Roster (`src-tauri/src/db.rs`, SQLite)
 AI team roster entries are stored in the bundled `kova-agent.db` under `(workspace_id, id)` keys so Company and Personal teams never mix.
 - `ai_team_list({ workspaceId })` → `AiTeamAgentRow[]` (newest updated first, max 128 agents per workspace)
-- `ai_team_upsert({ workspaceId, agent })` → `AiTeamAgentRow`  
+- `ai_team_upsert({ workspaceId, agent })` → `AiTeamAgentRow`
   Validates agent IDs/workspace IDs, 1-80 character names, 1-120 character roles, allowed kind/icon/status/permissions/budget/approvals labels, 1-64 character departments/providers, 1-120 character devices, 1-80 character action labels, and up to 50 memory items (1-80 character labels, 1-1000 character values, bounded serialized memory). New records receive server timestamps; updates preserve `createdAt`. Provider and device are display labels only, and no agent process is started or configured by this command.
 - `AiTeamAgentRow` shape: `{ workspaceId, id, name, role, kind, department, icon, provider, device, online, status, permissions, budget, approvals, actionLabel, memory: [{ id, label, value }], createdAt, updatedAt }`
