@@ -7,3 +7,7 @@
 [hidden]{display:none!important}.layout:not(:has(.right)){grid-template-columns:273px minmax(0,1fr)}@media(max-width:1250px){.layout:not(:has(.right)){grid-template-columns:240px minmax(0,1fr)}}@media(max-width:800px){.layout:not(:has(.right)){grid-template-columns:1fr}}
 .app{color:var(--text)}
 [data-theme=dark] .primary,[data-theme=dark] .composer button:last-child{color:var(--bg)}
+
+.topnav{min-width:0;overflow-x:auto;scrollbar-width:thin}
+.topnav button{flex:none}
+.topnav button:focus-visible{outline-offset:-3px}

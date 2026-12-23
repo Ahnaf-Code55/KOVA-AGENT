@@ -1,4 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import CommandPalette from './CommandPalette';
+import Diagnostics from './screens/Diagnostics';
+import LiveDashboard from './screens/LiveDashboard';
+import WorkspaceSwitcher from './WorkspaceSwitcher';
+import Vault from './screens/Vault';
+import Checkpoints from './screens/Checkpoints';
+import { isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import People from './screens/People';
@@ -14,9 +21,11 @@ const initial: Record<Workspace, Channels> = {
   company: {'release-planning': [{author:'Maya',text:'Can we review the release scope?'},{author:'Ahnaf',text:'Yes, let’s do that. @Atlas can you put together a proposed plan based on the latest changes and share it here for review?'}], engineering: [], reviews: []},
   personal: {notes: [{author:'Ahnaf',text:'Welcome to my personal workspace.'}], projects: [], ideas: []}
 };
-const sections = ['Overview','Workspaces','AI Team','Tasks','Meetings','People'];
+const sections = ['Overview','Workspaces','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
+  const [workspaceId,setWorkspaceId] = useState<string | null>(null);
+  const available = isTauri();
   const [theme,setTheme] = useState<'light'|'dark'>(() => localStorage.getItem('office-x-theme') === 'dark' ? 'dark' : 'light');
   const [section,setSection] = useState('Workspaces');
   const [department,setDepartment] = useState('Engineering');
@@ -24,6 +33,17 @@ function App() {
   const channel = channels[workspace];
   const setChannel = (value: string) => setChannels(current => ({...current,[workspace]:value}));
   const [menu,setMenu] = useState(false);
+  const [paletteOpen,setPaletteOpen] = useState(false);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !e.isComposing) {
+        e.preventDefault();
+        if (!e.repeat) setPaletteOpen(open => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const [drafts,setDrafts] = useState<Record<Workspace, string>>({company:'',personal:''});
   const draft = drafts[workspace];
   const setDraft = (value: string) => setDrafts(current => ({...current,[workspace]:value}));
@@ -38,13 +58,25 @@ function App() {
   return <div className="app" data-theme={theme}>
     <header className="top">
       <div className="brand"><span className="brandmark">✕</span><div><strong>OFFICE-X</strong><small>by OQVIAN</small></div></div>
-      <nav className="topnav" aria-label="Main navigation">{sections.map((item,i)=><button className={section===item?'selected':''} onClick={()=>setSection(item)} key={item}><span aria-hidden="true">{['⌂','▱','✧','☑','▣','♙'][i]}</span> {item}</button>)}</nav>
-      <label className="search"><span aria-hidden="true">⌕</span><input placeholder="Search across OFFICE-X..." aria-label="Search OFFICE-X" onChange={e=>setNotice(e.target.value?'Search is available in a future integration.':'')} /></label>
+      <nav className="topnav" aria-label="Main navigation">{sections.map((item,i)=><button className={section===item?'selected':''} onClick={()=>setSection(item)} key={item}><span aria-hidden="true">{['⌂','▱','✧','☑','▣','♙','◉','◫','⚙','↶','◇'][i]}</span> {item}</button>)}</nav>
+      <button className="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}><span aria-hidden="true">⌕</span> Search pages <kbd>⌘/Ctrl K</kbd></button>
       <button className="icon" aria-label="Notifications" onClick={()=>setNotice('No new demo notifications.')}>♧</button>
-      <div className="profile"><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button><button role="menuitem" onClick={()=>{setTheme(theme==='light'?'dark':'light');localStorage.setItem('office-x-theme',theme==='light'?'dark':'light');setMenu(false)}}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
+      <div className="profile"><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong>{available ? <button role="menuitem" onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button> : <><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button></>}<button role="menuitem" onClick={()=>{setTheme(theme==='light'?'dark':'light');localStorage.setItem('office-x-theme',theme==='light'?'dark':'light');setMenu(false)}}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
     </header>
     {notice && <div className="notice" role="status">{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}>×</button></div>}
     <div className="screen-container">
+      <div hidden={section !== 'Workspace settings'} className="kova-diagnostics">
+        <h1>Workspace settings</h1>
+        <WorkspaceSwitcher onChange={selected => {
+          setWorkspaceId(selected.id);
+          setWorkspace(selected.kind);
+          setDepartment(selected.kind === 'company' ? 'Engineering' : 'Personal');
+        }} />
+      </div>
+      {section === 'Diagnostics' && (workspaceId ? <Diagnostics workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
+      {section === 'Live dashboard' && <LiveDashboard />}
+      {section === 'Checkpoints' && <Checkpoints />}
+      {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Overview'}><EmployeeOverview workspace={workspace} /></div>
       <div hidden={section !== 'People'}><People workspace={workspace} /></div>
       <div hidden={section !== 'Meetings'}><MeetingRoom workspace={workspace} /></div>
@@ -63,6 +95,7 @@ function App() {
       </main>
       {section==='Workspaces' && workspace==='company' && <aside className="right"><h2>Team structure</h2><p>Reporting structure for {department}</p><hr/><h3>⌄　Orchestrator <span className="pill">1</span></h3><div className="person"><span className="agent-avatar">✕</span><div><b>Atlas <span className="tag">AI</span></b><small>{department} orchestrator</small></div></div><hr/><h3>⌄　Managers <span className="pill">1</span></h3><div className="person"><span className="avatar">A</span><div><b>Ahnaf <span className="pill">Manager</span></b><small>{department} Manager</small></div></div><hr/><h3>⌄　Employees <span className="pill">8</span></h3>{['Maya','Rafi','Elena','Karan'].map((n,i)=><div className="person" key={n}><span className="avatar">{n[0]}</span><div><b>{n}</b><small>{i===0?'Senior Software Engineer':i===3?'QA Engineer':'Software Engineer'}</small></div></div>)}<button className="link" onClick={()=>setSection('People')}>+ 4 more</button><hr/><h2>Needs attention <span className="tag">1</span></h2><button className="attention" onClick={()=>setNotice('Approval is available as a demo only.')}>▤　 <b>Approval: Release v2.4 scope</b><small>　　From Atlas　 •　 Due today, 6:00 PM</small></button></aside>}
     </div>}<div className="demo">Demo data · No accounts connected</div>
+    <CommandPalette sections={sections} onNavigate={setSection} open={paletteOpen} onClose={()=>setPaletteOpen(false)} />
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
