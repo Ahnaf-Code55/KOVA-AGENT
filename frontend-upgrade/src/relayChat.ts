@@ -83,3 +83,284 @@ export function relayDateTime(ms: number): string | undefined {
   const value = new Date(ms);
   return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
 }
+
+/** Stable cache key: workspace and room IDs cannot contain `:`. */
+export function relayRoomKey(workspaceId: string, roomId: string): string {
+  return `${workspaceId}:${roomId}`;
+}
+
+export type RelayHistoryPhase = 'idle' | 'loading' | 'loaded' | 'error';
+export type RelayRoomMessages = {
+  items: RelayMessage[];
+  phase: RelayHistoryPhase;
+  error: string;
+};
+export type RelayWorkspaceRooms = {
+  rooms: string[];
+  status: 'idle' | 'loading' | 'loaded' | 'error';
+  error: string;
+};
+
+/**
+ * Chat state is keyed by workspace and room, so a delayed response for a room the
+ * user already left can only update that room's cache, never the active view.
+ */
+export type RelayChatState = {
+  workspaceId: string | null;
+  selectedRoom: string;
+  roomsByWorkspace: Record<string, RelayWorkspaceRooms>;
+  messagesByRoom: Record<string, RelayRoomMessages>;
+  drafts: Record<string, string>;
+  sendErrors: Record<string, string>;
+  sending: Record<string, boolean>;
+};
+
+export type RelayChatAction =
+  | { type: 'workspace_changed'; workspaceId: string | null }
+  | { type: 'rooms_load_started'; workspaceId: string }
+  | { type: 'rooms_loaded'; workspaceId: string; rooms: string[] }
+  | { type: 'rooms_load_failed'; workspaceId: string; error: string }
+  | { type: 'room_selected'; room: string }
+  | { type: 'room_opened'; workspaceId: string; room: string }
+  | { type: 'history_load_started'; workspaceId: string; roomId: string }
+  | { type: 'history_loaded'; workspaceId: string; roomId: string; messages: RelayMessage[] }
+  | { type: 'history_load_failed'; workspaceId: string; roomId: string; error: string }
+  | { type: 'live_message'; message: RelayMessage }
+  | { type: 'draft_changed'; workspaceId: string; roomId: string; value: string }
+  | { type: 'send_error_cleared'; workspaceId: string; roomId: string }
+  | { type: 'send_started'; workspaceId: string; roomId: string }
+  | { type: 'send_succeeded'; workspaceId: string; roomId: string; message: RelayMessage; sentRawBody: string }
+  | { type: 'send_failed'; workspaceId: string; roomId: string; error: string }
+  | { type: 'send_finished'; workspaceId: string; roomId: string };
+
+export function createRelayChatState(workspaceId: string | null): RelayChatState {
+  return {
+    workspaceId,
+    selectedRoom: '',
+    roomsByWorkspace: {},
+    messagesByRoom: {},
+    drafts: {},
+    sendErrors: {},
+    sending: {},
+  };
+}
+
+function emptyRoomMessages(): RelayRoomMessages {
+  return { items: [], phase: 'idle', error: '' };
+}
+
+function addRoom(rooms: string[], roomId: string): string[] {
+  return rooms.includes(roomId) ? rooms : [...rooms, roomId].sort();
+}
+
+export function relayChatReducer(state: RelayChatState, action: RelayChatAction): RelayChatState {
+  switch (action.type) {
+    case 'workspace_changed':
+      if (state.workspaceId === action.workspaceId) return state;
+      // Drafts and room caches stay keyed by workspace, so switching never leaks them.
+      return { ...state, workspaceId: action.workspaceId, selectedRoom: '' };
+
+    case 'rooms_load_started': {
+      const existing = state.roomsByWorkspace[action.workspaceId];
+      return {
+        ...state,
+        roomsByWorkspace: {
+          ...state.roomsByWorkspace,
+          [action.workspaceId]: {
+            rooms: existing?.rooms ?? [],
+            // Keep an already loaded list visible while a refresh is in flight.
+            status: existing?.status === 'loaded' ? 'loaded' : 'loading',
+            error: '',
+          },
+        },
+      };
+    }
+
+    case 'rooms_loaded': {
+      const existing = state.roomsByWorkspace[action.workspaceId];
+      const merged = [...new Set([...(existing?.rooms ?? []), ...action.rooms.filter(isValidRoomId)])].sort();
+      const roomsByWorkspace = {
+        ...state.roomsByWorkspace,
+        [action.workspaceId]: { rooms: merged, status: 'loaded' as const, error: '' },
+      };
+      // Only auto-pick when nothing is selected yet; an explicit room opened while
+      // the list was loading must never be replaced by the first returned room.
+      const selectedRoom = action.workspaceId === state.workspaceId && !state.selectedRoom
+        ? merged[0] ?? ''
+        : state.selectedRoom;
+      return { ...state, roomsByWorkspace, selectedRoom };
+    }
+
+    case 'rooms_load_failed': {
+      const existing = state.roomsByWorkspace[action.workspaceId];
+      return {
+        ...state,
+        roomsByWorkspace: {
+          ...state.roomsByWorkspace,
+          [action.workspaceId]: { rooms: existing?.rooms ?? [], status: 'error', error: action.error },
+        },
+      };
+    }
+
+    case 'room_selected':
+      return action.room === state.selectedRoom ? state : { ...state, selectedRoom: action.room };
+
+    case 'room_opened': {
+      if (action.workspaceId !== state.workspaceId) return state;
+      const workspaceRooms = state.roomsByWorkspace[action.workspaceId];
+      return {
+        ...state,
+        selectedRoom: action.room,
+        roomsByWorkspace: {
+          ...state.roomsByWorkspace,
+          [action.workspaceId]: {
+            rooms: addRoom(workspaceRooms?.rooms ?? [], action.room),
+            status: workspaceRooms?.status ?? 'idle',
+            error: workspaceRooms?.error ?? '',
+          },
+        },
+      };
+    }
+
+    case 'history_load_started': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      const existing = state.messagesByRoom[key] ?? emptyRoomMessages();
+      return {
+        ...state,
+        messagesByRoom: {
+          ...state.messagesByRoom,
+          [key]: {
+            ...existing,
+            // Keep already loaded history visible while a refresh is in flight.
+            phase: existing.phase === 'loaded' ? 'loaded' : 'loading',
+            error: '',
+          },
+        },
+      };
+    }
+
+    case 'history_loaded': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      const existing = state.messagesByRoom[key] ?? emptyRoomMessages();
+      const fetched = action.messages.filter(message => isRoomMessage(message, action.workspaceId, action.roomId));
+      return {
+        ...state,
+        messagesByRoom: {
+          ...state.messagesByRoom,
+          // Anything already buffered for this room (live events, send echoes) wins over the snapshot.
+          [key]: { items: mergeRelayMessages(existing.items, fetched), phase: 'loaded', error: '' },
+        },
+      };
+    }
+
+    case 'history_load_failed': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      const existing = state.messagesByRoom[key] ?? emptyRoomMessages();
+      return {
+        ...state,
+        messagesByRoom: {
+          ...state.messagesByRoom,
+          [key]: { ...existing, phase: 'error', error: action.error },
+        },
+      };
+    }
+
+    case 'live_message': {
+      const workspaceId = action.message.workspaceId;
+      if (!workspaceId) return state;
+      const key = relayRoomKey(workspaceId, action.message.roomId);
+      const existing = state.messagesByRoom[key] ?? emptyRoomMessages();
+      const messagesByRoom = {
+        ...state.messagesByRoom,
+        [key]: { ...existing, items: mergeRelayMessages(existing.items, [action.message]) },
+      };
+      const workspaceRooms = state.roomsByWorkspace[workspaceId];
+      const roomsByWorkspace = {
+        ...state.roomsByWorkspace,
+        [workspaceId]: {
+          rooms: addRoom(workspaceRooms?.rooms ?? [], action.message.roomId),
+          status: workspaceRooms?.status ?? 'idle',
+          error: workspaceRooms?.error ?? '',
+        },
+      };
+      const autoSelect = workspaceId === state.workspaceId && !state.selectedRoom;
+      return {
+        ...state,
+        messagesByRoom,
+        roomsByWorkspace,
+        selectedRoom: autoSelect ? action.message.roomId : state.selectedRoom,
+      };
+    }
+
+    case 'draft_changed': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      const drafts = { ...state.drafts, [key]: action.value };
+      let sendErrors = state.sendErrors;
+      if (sendErrors[key]) {
+        sendErrors = { ...sendErrors };
+        delete sendErrors[key];
+      }
+      return { ...state, drafts, sendErrors };
+    }
+
+    case 'send_error_cleared': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      if (!state.sendErrors[key]) return state;
+      const sendErrors = { ...state.sendErrors };
+      delete sendErrors[key];
+      return { ...state, sendErrors };
+    }
+
+    case 'send_started': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      return {
+        ...state,
+        sending: { ...state.sending, [key]: true },
+        sendErrors: { ...state.sendErrors, [key]: '' },
+      };
+    }
+
+    case 'send_succeeded': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      const existing = state.messagesByRoom[key] ?? emptyRoomMessages();
+      const confirmed = isRoomMessage(action.message, action.workspaceId, action.roomId) ? [action.message] : [];
+      const messagesByRoom = {
+        ...state.messagesByRoom,
+        [key]: {
+          ...existing,
+          items: mergeRelayMessages(existing.items, confirmed),
+          phase: existing.phase === 'loading' || existing.phase === 'loaded' ? existing.phase : 'loaded',
+        },
+      };
+      let roomsByWorkspace = state.roomsByWorkspace;
+      const workspaceRooms = roomsByWorkspace[action.workspaceId];
+      if (workspaceRooms) {
+        roomsByWorkspace = {
+          ...roomsByWorkspace,
+          [action.workspaceId]: { ...workspaceRooms, rooms: addRoom(workspaceRooms.rooms, action.roomId) },
+        };
+      }
+      const drafts = { ...state.drafts };
+      // Only clear the draft that was actually sent; text typed while the send was
+      // pending (or in another room) is preserved.
+      if ((drafts[key] ?? '') === action.sentRawBody) drafts[key] = '';
+      return { ...state, messagesByRoom, roomsByWorkspace, drafts };
+    }
+
+    case 'send_failed': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      return { ...state, sendErrors: { ...state.sendErrors, [key]: action.error } };
+    }
+
+    case 'send_finished': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      if (!state.sending[key]) return state;
+      const sending = { ...state.sending };
+      delete sending[key];
+      return { ...state, sending };
+    }
+
+    default:
+      return state;
+  }
+}

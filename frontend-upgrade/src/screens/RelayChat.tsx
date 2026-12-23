@@ -1,21 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, UIEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   belongsToWorkspace,
+  createRelayChatState,
   formatRelayTime,
   isRelayMessage,
   isRelayStatus,
   isRoomMessage,
   isValidRoomId,
-  mergeRelayMessages,
+  relayChatReducer,
   relayDateTime,
+  relayRoomKey,
   RELAY_MAX_BODY,
   RELAY_MAX_MESSAGES,
   RELAY_MAX_SENDER,
 } from '../relayChat';
-import type { RelayMessage, RelayStatus } from '../relayChat';
+import type { RelayStatus } from '../relayChat';
 import './diagnostics.css';
 import './relay.css';
 
@@ -30,8 +32,6 @@ function readSavedSender(): string {
   }
 }
 
-type RoomsData = { workspaceId: string; rooms: string[] };
-type MessagesData = { workspaceId: string; roomId: string; items: RelayMessage[] };
 type StatusAction = 'start' | 'stop';
 
 export default function RelayChat({ workspaceId }: { workspaceId: string | null }) {
@@ -43,40 +43,39 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   const [statusAction, setStatusAction] = useState<StatusAction | null>(null);
   const [revision, setRevision] = useState(0);
 
-  const [roomsData, setRoomsData] = useState<RoomsData | null>(null);
-  const [roomsError, setRoomsError] = useState('');
-  const [selectedRoom, setSelectedRoom] = useState('');
+  const [chat, dispatch] = useReducer(relayChatReducer, undefined, () => createRelayChatState(workspaceId));
   const [roomInput, setRoomInput] = useState('');
   const [roomError, setRoomError] = useState('');
-
-  const [messagesData, setMessagesData] = useState<MessagesData | null>(null);
-  const [messagesError, setMessagesError] = useState('');
   const [listenerError, setListenerError] = useState('');
-
   const [sender, setSender] = useState(readSavedSender);
-  const [body, setBody] = useState('');
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState('');
 
   const logRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
-  const selectedRoomRef = useRef(selectedRoom);
-  selectedRoomRef.current = selectedRoom;
-  const workspaceIdRef = useRef(workspaceId);
-  workspaceIdRef.current = workspaceId;
 
-  // Every workspace-scoped view resets as soon as the active workspace changes.
+  // Derived from the current workspace prop so a workspace change never renders or
+  // fetches a room from the previous workspace before the reset effect runs.
+  const selectedRoom = chat.workspaceId === workspaceId ? chat.selectedRoom : '';
+  const workspaceRooms = workspaceId ? chat.roomsByWorkspace[workspaceId] : undefined;
+  const rooms = workspaceRooms?.rooms ?? [];
+  const roomsStatus = workspaceRooms?.status ?? 'idle';
+  const roomKey = workspaceId && selectedRoom ? relayRoomKey(workspaceId, selectedRoom) : '';
+  const roomMessages = roomKey ? chat.messagesByRoom[roomKey] : undefined;
+  const visibleMessages = roomMessages?.items ?? [];
+  const messagesPhase = roomMessages?.phase ?? 'idle';
+  const messagesLoaded = messagesPhase === 'loaded';
+  const sending = roomKey ? !!chat.sending[roomKey] : false;
+  const sendError = roomKey ? chat.sendErrors[roomKey] ?? '' : '';
+  const body = roomKey ? chat.drafts[roomKey] ?? '' : '';
+
+  // UI-only state resets when the active workspace changes; per-room caches and
+  // drafts stay keyed by (workspace, room) inside the reducer.
   useEffect(() => {
-    setSelectedRoom('');
-    setRoomsData(null);
-    setRoomsError('');
+    dispatch({ type: 'workspace_changed', workspaceId });
     setRoomInput('');
     setRoomError('');
-    setMessagesData(null);
-    setMessagesError('');
     setListenerError('');
-    setSendError('');
     setActionMessage('');
+    setActionError('');
     stickToBottom.current = true;
   }, [workspaceId]);
 
@@ -101,18 +100,15 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   useEffect(() => {
     if (!available || !workspaceId) return;
     let active = true;
-    setRoomsError('');
+    dispatch({ type: 'rooms_load_started', workspaceId });
     invoke<unknown>('relay_list_rooms', { workspaceId }).then(result => {
       if (!active) return;
-      const rooms = Array.isArray(result)
+      const fetchedRooms = Array.isArray(result)
         ? [...new Set(result.filter((item): item is string => typeof item === 'string' && isValidRoomId(item)))].sort()
         : [];
-      setRoomsData({ workspaceId, rooms });
-      setSelectedRoom(current => (current && rooms.includes(current) ? current : rooms[0] ?? ''));
+      dispatch({ type: 'rooms_loaded', workspaceId, rooms: fetchedRooms });
     }, reason => {
-      if (!active) return;
-      setRoomsData(null);
-      setRoomsError(String(reason));
+      if (active) dispatch({ type: 'rooms_load_failed', workspaceId, error: String(reason) });
     });
     return () => { active = false; };
   }, [available, workspaceId, revision]);
@@ -120,26 +116,17 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   useEffect(() => {
     if (!available || !workspaceId || !selectedRoom) return;
     let active = true;
-    setMessagesError('');
+    dispatch({ type: 'history_load_started', workspaceId, roomId: selectedRoom });
     invoke<unknown>('relay_list_messages', {
       workspaceId,
       roomId: selectedRoom,
       limit: RELAY_MAX_MESSAGES,
     }).then(result => {
       if (!active) return;
-      const items = Array.isArray(result)
-        ? result.filter(isRelayMessage).filter(message => isRoomMessage(message, workspaceId, selectedRoom))
-        : [];
-      setMessagesData(current => {
-        const base = current && current.workspaceId === workspaceId && current.roomId === selectedRoom
-          ? current.items
-          : [];
-        return { workspaceId, roomId: selectedRoom, items: mergeRelayMessages(base, items) };
-      });
+      const messages = Array.isArray(result) ? result.filter(isRelayMessage) : [];
+      dispatch({ type: 'history_loaded', workspaceId, roomId: selectedRoom, messages });
     }, reason => {
-      if (!active) return;
-      setMessagesData(null);
-      setMessagesError(String(reason));
+      if (active) dispatch({ type: 'history_load_failed', workspaceId, roomId: selectedRoom, error: String(reason) });
     });
     return () => { active = false; };
   }, [available, workspaceId, selectedRoom, revision]);
@@ -154,16 +141,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
       if (disposed) return;
       const payload = event.payload;
       if (!isRelayMessage(payload) || !belongsToWorkspace(payload, workspaceId)) return;
-      const roomId = payload.roomId;
-      setRoomsData(current => {
-        if (!current || current.workspaceId !== workspaceId || current.rooms.includes(roomId)) return current;
-        return { workspaceId, rooms: [...current.rooms, roomId].sort() };
-      });
-      setSelectedRoom(current => current || roomId);
-      setMessagesData(current => {
-        if (!current || current.workspaceId !== workspaceId || current.roomId !== roomId) return current;
-        return { workspaceId, roomId, items: mergeRelayMessages(current.items, [payload]) };
-      });
+      dispatch({ type: 'live_message', message: payload });
     };
     listen<unknown>(`relay:message:${workspaceId}`, onRelayMessage).then(stop => {
       if (disposed) stop();
@@ -177,21 +155,15 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
     };
   }, [available, workspaceId]);
 
-  const roomsLoaded = !!workspaceId && roomsData?.workspaceId === workspaceId;
-  const rooms = roomsLoaded && roomsData ? roomsData.rooms : [];
-  const messagesLoaded = !!workspaceId && !!selectedRoom &&
-    messagesData?.workspaceId === workspaceId && messagesData.roomId === selectedRoom;
-  const visibleMessages = messagesLoaded && messagesData ? messagesData.items : [];
-
   useEffect(() => {
     stickToBottom.current = true;
-  }, [selectedRoom]);
+  }, [workspaceId, selectedRoom]);
 
   useEffect(() => {
     const element = logRef.current;
     if (!element || !stickToBottom.current) return;
     element.scrollTop = element.scrollHeight;
-  }, [visibleMessages.length, selectedRoom]);
+  }, [visibleMessages.length, selectedRoom, workspaceId]);
 
   function handleLogScroll(event: UIEvent<HTMLDivElement>) {
     const element = event.currentTarget;
@@ -226,22 +198,33 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   }
 
   function selectRoom(room: string) {
-    setSelectedRoom(room);
+    dispatch({ type: 'room_selected', room });
     setRoomError('');
-    setSendError('');
   }
 
   function openRoom(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!workspaceId) return;
     const id = roomInput.trim();
     if (!isValidRoomId(id)) {
       setRoomError(ROOM_ID_HELP);
       return;
     }
     setRoomError('');
-    setSendError('');
-    setSelectedRoom(id);
+    dispatch({ type: 'room_opened', workspaceId, room: id });
     setRoomInput('');
+  }
+
+  function updateDraft(value: string) {
+    if (!workspaceId || !selectedRoom) return;
+    dispatch({ type: 'draft_changed', workspaceId, roomId: selectedRoom, value });
+  }
+
+  function onSenderChange(value: string) {
+    setSender(value);
+    if (workspaceId && selectedRoom) {
+      dispatch({ type: 'send_error_cleared', workspaceId, roomId: selectedRoom });
+    }
   }
 
   function onBodyKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -256,22 +239,23 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
     if (!available || !workspaceId || !selectedRoom || sending) return;
     const workspace = workspaceId;
     const roomId = selectedRoom;
+    const key = relayRoomKey(workspace, roomId);
+    const rawBody = chat.drafts[key] ?? '';
     const cleanSender = sender.trim();
-    const cleanBody = body.trim();
+    const cleanBody = rawBody.trim();
     if (!isValidRoomId(roomId)) {
-      setSendError('Select a valid room before sending.');
+      dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: 'Select a valid room before sending.' });
       return;
     }
     if (!cleanSender) {
-      setSendError('Enter a sender name.');
+      dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: 'Enter a sender name.' });
       return;
     }
     if (!cleanBody) {
-      setSendError('Write a message before sending.');
+      dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: 'Write a message before sending.' });
       return;
     }
-    setSending(true);
-    setSendError('');
+    dispatch({ type: 'send_started', workspaceId: workspace, roomId });
     setActionMessage('');
     try {
       const result = await invoke<unknown>('relay_send_message', {
@@ -283,20 +267,12 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
       if (!isRelayMessage(result) || !isRoomMessage(result, workspace, roomId)) {
         throw new Error('The relay returned a malformed message.');
       }
-      setRoomsData(current => {
-        if (!current || current.workspaceId !== workspace || current.rooms.includes(roomId)) return current;
-        return { workspaceId: workspace, rooms: [...current.rooms, roomId].sort() };
-      });
-      setMessagesData(current => {
-        const base = current && current.workspaceId === workspace && current.roomId === roomId ? current.items : [];
-        return { workspaceId: workspace, roomId, items: mergeRelayMessages(base, [result]) };
-      });
-      if (workspaceIdRef.current === workspace && selectedRoomRef.current === roomId) setBody('');
+      dispatch({ type: 'send_succeeded', workspaceId: workspace, roomId, message: result, sentRawBody: rawBody });
       try { localStorage.setItem(SENDER_KEY, cleanSender); } catch { /* storage unavailable */ }
     } catch (reason) {
-      setSendError(String(reason));
+      dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: String(reason) });
     } finally {
-      setSending(false);
+      dispatch({ type: 'send_finished', workspaceId: workspace, roomId });
     }
   }
 
@@ -340,14 +316,14 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
           <section className="relay-panel" aria-labelledby="relay-rooms-heading">
             <h2 id="relay-rooms-heading">Rooms</h2>
             <p className="relay-meta"><span>Workspace: {workspaceId}</span></p>
-            {roomsError ? <p role="alert">Could not load rooms. {roomsError}</p>
-              : !roomsLoaded ? <p role="status">Loading rooms…</p>
-              : rooms.length ? <ul className="relay-rooms">{rooms.map(room => <li key={room}>
+            {roomsStatus === 'error' ? <p role="alert">Could not load rooms. {workspaceRooms?.error}</p>
+              : roomsStatus === 'loaded' && rooms.length ? <ul className="relay-rooms">{rooms.map(room => <li key={room}>
                 <button type="button" aria-current={selectedRoom === room ? 'true' : undefined} onClick={() => selectRoom(room)}>
                   <span aria-hidden="true">#</span> {room}
                 </button>
               </li>)}</ul>
-              : <p>No rooms in this workspace yet. Send the first message or open a room by ID.</p>}
+              : roomsStatus === 'loaded' ? <p>No rooms in this workspace yet. Send the first message or open a room by ID.</p>
+              : <p role="status">Loading rooms…</p>}
             <form className="relay-open-room" onSubmit={openRoom} noValidate>
               <label htmlFor="relay-room-input">Open room</label>
               <div className="relay-inline">
@@ -368,7 +344,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
             </div>
             {listenerError && <p role="alert">Live updates unavailable. {listenerError}</p>}
             {!selectedRoom ? <p role="status">Choose a room to load its message history.</p> : <>
-              {messagesError ? <p role="alert">Could not load messages. {messagesError}</p>
+              {messagesPhase === 'error' ? <p role="alert">Could not load messages. {roomMessages?.error}</p>
                 : !messagesLoaded ? <p role="status">Loading messages…</p>
                 : visibleMessages.length ? <div className="relay-log" ref={logRef} role="log" aria-live="polite"
                   aria-label={`Messages in ${selectedRoom}`} onScroll={handleLogScroll}>
@@ -385,12 +361,12 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                 <label htmlFor="relay-sender-input">Sender</label>
                 <div className="relay-inline">
                   <input id="relay-sender-input" value={sender} maxLength={RELAY_MAX_SENDER} placeholder="Your name"
-                    autoComplete="off" onChange={event => { setSender(event.target.value); setSendError(''); }} />
+                    autoComplete="off" onChange={event => onSenderChange(event.target.value)} />
                 </div>
                 <label htmlFor="relay-body-input">Message</label>
                 <textarea id="relay-body-input" value={body} maxLength={RELAY_MAX_BODY} rows={3}
                   placeholder={`Message #${selectedRoom}…`}
-                  onChange={event => { setBody(event.target.value); setSendError(''); }} onKeyDown={onBodyKeyDown} />
+                  onChange={event => updateDraft(event.target.value)} onKeyDown={onBodyKeyDown} />
                 <div className="relay-toolbar">
                   <button type="submit" className="relay-primary" disabled={sending || !sender.trim() || !body.trim()}>
                     {sending ? 'Sending…' : 'Send message'}
