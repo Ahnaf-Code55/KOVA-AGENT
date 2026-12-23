@@ -7,5 +7,5 @@ fn main() {
             std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
     }
-    office_x_lib::run()
+    kova_agent_lib::run()
 }

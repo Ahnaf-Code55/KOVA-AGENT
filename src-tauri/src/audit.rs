@@ -26,7 +26,7 @@ fn audit_path() -> Result<PathBuf, String> {
     let base = dirs::data_local_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| "Unable to locate data directory".to_string())?;
-    let dir = base.join("office-x");
+    let dir = base.join("kova-agent");
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir failed: {e}"))?;
     #[cfg(unix)]
     {

@@ -20,7 +20,7 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 
 ## 2. Agent Harness Engine (`src-tauri/src/harness.rs`)
 - `harness_trusted_repos_list()` / `harness_trusted_repo_add({ path })` / `harness_trusted_repo_remove({ path })`  
-  Explicit allowlist (`~/.config/office-x/trusted-repos.json`) required before `harness_verify` runs `npm`/`cargo`.
+  Explicit allowlist (`~/.config/kova-agent/trusted-repos.json`) required before `harness_verify` runs `npm`/`cargo`.
 - `harness_verify({ repoCwd })` → `{ ok, cwd, checks: [{ name, ok, durationMs, summary, errors }] }` (60s timeout, 256 KB stream cap)
 - `harness_worktree_list({ repoCwd? })` → `[{ taskId, path, branch }]`
 - `harness_worktree_create({ taskId, repoCwd? })` → `{ taskId, path, branch }`
@@ -54,7 +54,7 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 ## 6. Workspaces — Company vs Personal Isolation (`src-tauri/src/workspaces.rs`)
 - `workspace_list()` → `{ activeId, active, workspaces: [{ id, name, kind: "company" | "personal", hiveDir, createdAt }] }`
 - `workspace_switch({ id })` → `WorkspaceSnapshot`
-- `workspace_create({ id, name, kind })` → `WorkspaceSnapshot` (creates isolated `~/.office-x/workspaces/<id>/hive`)
+- `workspace_create({ id, name, kind })` → `WorkspaceSnapshot` (creates isolated `~/.kova-agent/workspaces/<id>/hive`)
 
 ## 7. People, Messaging & Meeting Room (`src-tauri/src/comms.rs`, SQLite WAL)
 All queries are strictly scoped by `workspaceId` so **Company** and **Personal** data never mix.
@@ -76,13 +76,13 @@ All queries are strictly scoped by `workspaceId` so **Company** and **Personal**
 - `evals_compare({ baseId, candidateId })` → `{ passRateDeltaPct, durationDeltaMs, repoMapBytesDelta, trimSavedDeltaPct }`
 
 ## 9. Structured Audit Trail (`src-tauri/src/audit.rs`)
-Append-only JSONL log at `~/.local/share/office-x/audit.jsonl` (`0o600` perms).
+Append-only JSONL log at `~/.local/share/kova-agent/audit.jsonl` (`0o600` perms).
 - `audit_append({ category, action, actor?, detail? })` → `AuditEntry`
 - `audit_list({ limit?, category? })` → `AuditEntry[]` (newest first, max 500)
 - `audit_export()` → raw JSONL string (last 5 MB)
 
 ## 10. Live Cost & Token Tracker (`src-tauri/src/usage.rs`, SQLite WAL)
-Workspace-isolated usage database at `~/.local/share/office-x/usage.db`.
+Workspace-isolated usage database at `~/.local/share/kova-agent/usage.db`.
 - `usage_record({ workspaceId, agentId, model, taskId?, inputTokens, outputTokens, cacheReadTokens?, costUsd? })` → `UsageRecord`
 - `usage_list({ workspaceId, limit? })` → `UsageRecord[]` (newest first, max 500)
 - `usage_summary({ workspaceId, sinceMs? })` → `{ turns, inputTokens, outputTokens, cacheReadTokens, totalTokens, cacheHitPct, totalCostUsd, byAgent, byModel }`

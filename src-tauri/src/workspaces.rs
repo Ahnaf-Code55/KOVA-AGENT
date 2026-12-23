@@ -54,12 +54,12 @@ fn valid_ws_id(id: &str) -> bool {
 
 fn store_path() -> Result<PathBuf, String> {
     let base = dirs::config_dir().ok_or_else(|| "Unable to locate config dir".to_string())?;
-    Ok(base.join("office-x").join("workspaces.json"))
+    Ok(base.join("kova-agent").join("workspaces.json"))
 }
 
 fn default_hive_dir_for(id: &str) -> Result<PathBuf, String> {
     let base = dirs::home_dir().ok_or_else(|| "Unable to locate home dir".to_string())?;
-    Ok(base.join(".office-x").join("workspaces").join(id).join("hive"))
+    Ok(base.join(".kova-agent").join("workspaces").join(id).join("hive"))
 }
 
 fn default_store() -> Result<WorkspaceStore, String> {

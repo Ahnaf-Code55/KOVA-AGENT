@@ -51,7 +51,7 @@ pub fn hive_root() -> Result<PathBuf, String> {
         }
     }
     let base = dirs::home_dir().ok_or_else(|| "Unable to locate home directory".to_string())?;
-    Ok(base.join(".office-x").join("hive"))
+    Ok(base.join(".kova-agent").join("hive"))
 }
 
 pub fn read_json_capped(path: &Path, limit: u64, fallback: Value) -> Result<Value, String> {

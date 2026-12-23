@@ -219,7 +219,7 @@ pub fn relay_start(
                         send_json(
                             &mut stream,
                             "200 OK",
-                            r#"{"ok":true,"service":"office-x-relay-rust"}"#,
+                            r#"{"ok":true,"service":"kova-agent-relay-rust"}"#,
                         );
                     } else if let Some(rest) = path.strip_prefix("/rooms/") {
                         let room_id = rest.trim_end_matches("/messages").trim_matches('/');

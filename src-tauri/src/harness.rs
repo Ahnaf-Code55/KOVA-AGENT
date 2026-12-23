@@ -120,7 +120,7 @@ pub struct VerifyReport {
 
 fn trusted_repos_path() -> Result<PathBuf, String> {
     let base = dirs::config_dir().ok_or_else(|| "Unable to locate config dir".to_string())?;
-    Ok(base.join("office-x").join("trusted-repos.json"))
+    Ok(base.join("kova-agent").join("trusted-repos.json"))
 }
 
 fn read_trusted_repos() -> Result<Vec<String>, String> {

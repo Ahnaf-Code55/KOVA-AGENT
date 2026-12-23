@@ -1,6 +1,6 @@
 # Cross-Platform Desktop Control (DeskDive & FreeFall)
 
-OFFICE-X supports two open-source **SkyDive** alternatives as opt-in **Capabilities** (MCP `stdio` servers) on **Linux, Windows, and macOS**:
+KOVA AGENT supports two open-source **SkyDive** alternatives as opt-in **Capabilities** (MCP `stdio` servers) on **Linux, Windows, and macOS**:
 
 | Tool | Repo | Runtime | Platforms | MCP Command | Default |
 | --- | --- | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ deskdive doctor --json
 
 Download the latest macOS build, Windows `.msi` preview, or Linux `.AppImage` preview from `https://github.com/walidboulanouar/freefall` and ensure `freefall` is on your `PATH`.
 
-## Enable in OFFICE-X
+## Enable in KOVA AGENT
 
 1. Open **Capabilities** in the left sidebar (or press `Cmd/Ctrl+K` → *Capabilities*).
 2. Toggle **DeskDive (Desktop Control)** or **FreeFall (Desktop Control)** to **Enabled**.

@@ -77,7 +77,7 @@ fn compute_comparison(base: &EvalRun, cand: &EvalRun) -> EvalComparison {
     }
 }
 
-/// Runs the built-in OFFICE-X harness benchmark suite on a repo directory
+/// Runs the built-in KOVA AGENT harness benchmark suite on a repo directory
 /// and persists the run to `<hive>/eval-history.json` (last 50 runs).
 #[tauri::command]
 pub fn evals_run(

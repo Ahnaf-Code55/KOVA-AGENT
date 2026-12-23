@@ -1,12 +1,12 @@
 [package]
-name = "office-x"
+name = "kova-agent"
 version = "0.8.8"
 description = "KOVA AGENT desktop app (Rust / Tauri v2 backend)"
 authors = ["OQVIAN"]
 edition = "2021"
 
 [lib]
-name = "office_x_lib"
+name = "kova_agent_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

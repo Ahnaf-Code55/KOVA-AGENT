@@ -11,10 +11,10 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub struct ConfigLock(pub Mutex<()>);
 
-/// Returns `<config_dir>/office-x/config.json`.
+/// Returns `<config_dir>/kova-agent/config.json`.
 pub fn config_path() -> Result<PathBuf, String> {
     let base = dirs::config_dir().ok_or_else(|| "Unable to locate config directory".to_string())?;
-    Ok(base.join("office-x").join("config.json"))
+    Ok(base.join("kova-agent").join("config.json"))
 }
 
 fn deep_merge(base: &mut Value, patch: &Value) {
@@ -34,7 +34,7 @@ fn deep_merge(base: &mut Value, patch: &Value) {
     }
 }
 
-/// Reads OFFICE-X config JSON, returning `{}` only if the file does not exist.
+/// Reads KOVA AGENT config JSON, returning `{}` only if the file does not exist.
 /// Parse or I/O errors are propagated so a corrupted file is never silently wiped.
 #[tauri::command]
 pub fn config_read() -> Result<Value, String> {

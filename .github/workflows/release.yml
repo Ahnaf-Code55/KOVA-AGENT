@@ -16,13 +16,13 @@ jobs:
         include:
           - platform: ubuntu-22.04
             args: ''
-            artifact: office-x-linux
+            artifact: kova-agent-linux
           - platform: windows-latest
             args: ''
-            artifact: office-x-windows
+            artifact: kova-agent-windows
           - platform: macos-latest
             args: ''
-            artifact: office-x-macos
+            artifact: kova-agent-macos
 
     runs-on: ${{ matrix.platform }}
     steps:

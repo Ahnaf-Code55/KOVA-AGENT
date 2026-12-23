@@ -44,11 +44,11 @@ fn app_info() -> AppInfo {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let db_state = db::DbState::init().expect("failed to initialize OFFICE-X SQLite database");
+    let db_state = db::DbState::init().expect("failed to initialize KOVA AGENT SQLite database");
     let comms_state =
-        comms::CommsDbState::init().expect("failed to initialize OFFICE-X comms database");
+        comms::CommsDbState::init().expect("failed to initialize KOVA AGENT comms database");
     let usage_state =
-        usage::UsageDbState::init().expect("failed to initialize OFFICE-X usage database");
+        usage::UsageDbState::init().expect("failed to initialize KOVA AGENT usage database");
 
     tauri::Builder::default()
         .manage(config::ConfigLock::default())
@@ -152,7 +152,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building OFFICE-X (Tauri)")
+        .expect("error while building KOVA AGENT (Tauri)")
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(pty_mgr) = app_handle.try_state::<pty::PtyManager>() {

@@ -29,9 +29,9 @@ pub struct TeamMemberRow {
 
 fn db_path() -> Result<PathBuf, String> {
     let base = dirs::data_dir().ok_or_else(|| "Unable to locate data directory".to_string())?;
-    let dir = base.join("office-x");
+    let dir = base.join("kova-agent");
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating data dir: {e}"))?;
-    Ok(dir.join("office-x.db"))
+    Ok(dir.join("kova-agent.db"))
 }
 
 impl DbState {

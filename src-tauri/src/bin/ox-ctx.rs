@@ -1,11 +1,11 @@
 //! Standalone `ox-ctx` MCP stdio server binary.
 //!
-//! Exposes OFFICE-X's token-saving Rust context engine (`ox_repo_map`,
+//! Exposes KOVA AGENT's token-saving Rust context engine (`ox_repo_map`,
 //! `ox_trim_output`, `ox_read_slice`, `ox_symbol_search`) to any MCP client
 //! (Claude Code, Codex, Gemini CLI, Cursor, OpenCode) over newline-delimited
 //! JSON-RPC 2.0 on stdin/stdout. Zero extra dependencies.
 
-use office_x_lib::context::{ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output};
+use kova_agent_lib::context::{ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 

@@ -76,7 +76,7 @@ impl CommsDbState {
         let base = dirs::data_local_dir()
             .or_else(dirs::home_dir)
             .ok_or_else(|| "Unable to locate data directory".to_string())?;
-        let dir = base.join("office-x");
+        let dir = base.join("kova-agent");
         fs::create_dir_all(&dir).map_err(|e| format!("mkdir failed: {e}"))?;
         #[cfg(unix)]
         {
@@ -397,7 +397,7 @@ pub fn messages_send(
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Message from OFFICE-X");
+                    .unwrap_or("Message from KOVA AGENT");
                 match send_via_smtp_vault(&to_addr, subj, clean_body) {
                     Ok(()) => "sent".to_string(),
                     Err(err) => {

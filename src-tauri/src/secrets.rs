@@ -48,7 +48,7 @@ fn valid_secret_name(name: &str) -> bool {
 
 fn vault_path() -> Result<PathBuf, String> {
     let base = dirs::config_dir().ok_or_else(|| "Unable to locate config dir".to_string())?;
-    Ok(base.join("office-x").join("secrets.vault.json"))
+    Ok(base.join("kova-agent").join("secrets.vault.json"))
 }
 
 fn read_vault(path: &PathBuf) -> Result<BTreeMap<String, VaultEntry>, String> {

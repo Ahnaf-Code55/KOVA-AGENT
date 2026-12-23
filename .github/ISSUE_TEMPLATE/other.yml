@@ -22,7 +22,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: OFFICE-X version (if relevant)
+      label: KOVA AGENT version (if relevant)
       placeholder: "0.4.6"
     validations:
       required: false

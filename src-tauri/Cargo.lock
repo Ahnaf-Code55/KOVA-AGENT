@@ -1607,6 +1607,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kova-agent"
+version = "0.8.8"
+dependencies = [
+ "dirs 5.0.1",
+ "portable-pty",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2071,19 +2084,6 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
-]
-
-[[package]]
-name = "office-x"
-version = "0.8.8"
-dependencies = [
- "dirs 5.0.1",
- "portable-pty",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
 ]
 
 [[package]]

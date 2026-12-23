@@ -66,7 +66,7 @@ body:
   - type: input
     id: app-version
     attributes:
-      label: OFFICE-X version
+      label: KOVA AGENT version
       description: Find the version in Settings → About.
       placeholder: e.g. 0.4.5
     validations:
