@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
+  createRequestGate,
   formatBytes,
   formatDelta,
   formatEpochMs,
@@ -28,32 +29,40 @@ export default function Evals() {
   const [baseId, setBaseId] = useState('');
   const [candidateId, setCandidateId] = useState('');
   const [comparison, setComparison] = useState<EvalComparison | null>(null);
+  const [comparing, setComparing] = useState(false);
   const [compareError, setCompareError] = useState('');
+
+  const historyGate = useRef(createRequestGate());
+  const compareGate = useRef(createRequestGate());
 
   const loadHistory = useCallback(async () => {
     if (!available) return;
+    const token = historyGate.current.next();
     setLoading(true);
     setError('');
     try {
       const res = await invoke<unknown>('evals_history');
+      if (!historyGate.current.isCurrent(token)) return;
       const items = Array.isArray(res) ? res.filter(isEvalRun) : [];
       setRuns(items);
-      if (items.length >= 2) {
-        setCandidateId(cur => cur || items[0].id);
-        setBaseId(cur => cur || items[1].id);
-      } else if (items.length === 1) {
-        setCandidateId(cur => cur || items[0].id);
-      }
+      setCandidateId(cur => (items.some(r => r.id === cur) ? cur : (items[0]?.id ?? '')));
+      setBaseId(cur => (items.some(r => r.id === cur) ? cur : (items[1]?.id ?? items[0]?.id ?? '')));
     } catch (reason) {
+      if (!historyGate.current.isCurrent(token)) return;
       setError(String(reason));
     } finally {
-      setLoading(false);
+      if (historyGate.current.isCurrent(token)) setLoading(false);
     }
   }, [available]);
 
   useEffect(() => {
     void loadHistory();
   }, [loadHistory]);
+
+  useEffect(() => () => {
+    historyGate.current.invalidate();
+    compareGate.current.invalidate();
+  }, []);
 
   async function runEval(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -67,8 +76,12 @@ export default function Evals() {
       });
       if (!isEvalRun(res)) throw new Error('Malformed eval run response.');
       setLabel('');
-      await loadHistory();
       setCandidateId(res.id);
+      compareGate.current.invalidate();
+      setComparing(false);
+      setComparison(null);
+      setCompareError('');
+      await loadHistory();
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -93,18 +106,47 @@ export default function Evals() {
     }
   }
 
+  function changeBase(id: string) {
+    setBaseId(id);
+    compareGate.current.invalidate();
+    setComparing(false);
+    setComparison(null);
+    setCompareError('');
+  }
+
+  function changeCandidate(id: string) {
+    setCandidateId(id);
+    compareGate.current.invalidate();
+    setComparing(false);
+    setComparison(null);
+    setCompareError('');
+  }
+
   async function compareRuns(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!available || !baseId || !candidateId) return;
+    if (!available || !baseId || !candidateId || comparing) return;
+    const token = compareGate.current.next();
+    setComparing(true);
     setCompareError('');
+    setComparison(null);
     try {
       const res = await invoke<unknown>('evals_compare', { baseId, candidateId });
+      if (!compareGate.current.isCurrent(token)) return;
       if (!isEvalComparison(res)) throw new Error('Malformed comparison response.');
       setComparison(res);
     } catch (reason) {
+      if (!compareGate.current.isCurrent(token)) return;
       setCompareError(String(reason));
+    } finally {
+      if (compareGate.current.isCurrent(token)) setComparing(false);
     }
   }
+
+  const visibleComparison = comparison &&
+    comparison.baseId === baseId &&
+    comparison.candidateId === candidateId
+    ? comparison
+    : null;
 
   return <main className="kova-diagnostics kova-ops">
     <header>
@@ -165,26 +207,28 @@ export default function Evals() {
             <div className="kova-ops-fields">
               <div className="kova-ops-field">
                 <label htmlFor="eval-base">Base run</label>
-                <select id="eval-base" value={baseId} onChange={e => setBaseId(e.target.value)}>
+                <select id="eval-base" value={baseId} onChange={e => changeBase(e.target.value)}>
                   {runs.map(r => <option key={r.id} value={r.id}>{r.label} ({r.passRatePct.toFixed(0)}%)</option>)}
                 </select>
               </div>
               <div className="kova-ops-field">
                 <label htmlFor="eval-candidate">Candidate run</label>
-                <select id="eval-candidate" value={candidateId} onChange={e => setCandidateId(e.target.value)}>
+                <select id="eval-candidate" value={candidateId} onChange={e => changeCandidate(e.target.value)}>
                   {runs.map(r => <option key={r.id} value={r.id}>{r.label} ({r.passRatePct.toFixed(0)}%)</option>)}
                 </select>
               </div>
             </div>
             <div className="kova-ops-row">
-              <button type="submit" className="kova-ops-primary">Compare runs</button>
+              <button type="submit" className="kova-ops-primary" disabled={comparing}>
+                {comparing ? 'Comparing…' : 'Compare runs'}
+              </button>
             </div>
           </form>}
-        {comparison && <div className="kova-metrics" aria-label="Comparison deltas">
-          <div><small>Pass rate delta</small><strong>{formatDelta(comparison.passRateDeltaPct, '%')}</strong></div>
-          <div><small>Duration delta</small><strong>{formatDelta(comparison.durationDeltaMs, ' ms', 0)}</strong></div>
-          <div><small>Repo map delta</small><strong>{formatDelta(comparison.repoMapBytesDelta, ' B', 0)}</strong></div>
-          <div><small>Trim saved delta</small><strong>{formatDelta(comparison.trimSavedDeltaPct, '%')}</strong></div>
+        {visibleComparison && <div className="kova-metrics" aria-label="Comparison deltas">
+          <div><small>Pass rate delta</small><strong>{formatDelta(visibleComparison.passRateDeltaPct, '%')}</strong></div>
+          <div><small>Duration delta</small><strong>{formatDelta(visibleComparison.durationDeltaMs, ' ms', 0)}</strong></div>
+          <div><small>Repo map delta</small><strong>{formatDelta(visibleComparison.repoMapBytesDelta, ' B', 0)}</strong></div>
+          <div><small>Trim saved delta</small><strong>{formatDelta(visibleComparison.trimSavedDeltaPct, '%')}</strong></div>
         </div>}
       </section>
 
@@ -200,7 +244,15 @@ export default function Evals() {
               <tr><th>Label</th><th>Pass rate</th><th>Duration</th><th>Repo map</th><th>Trim saved</th><th>Ran at</th></tr>
             </thead>
             <tbody>{runs.map(r => <tr key={r.id} className={r.id === candidateId ? 'kova-ops-selected' : undefined}>
-              <td><strong>{r.label}</strong></td>
+              <td>
+                <strong>{r.label}</strong>
+                {r.cases.length > 0 && <details className="kova-ops-cases">
+                  <summary>{r.cases.filter(c => c.ok).length}/{r.cases.length} cases</summary>
+                  <ul>{r.cases.map((c, index) => <li key={`${c.name}-${index}`}>
+                    {c.ok ? '✓ passed' : '✗ failed'}: <code>{c.name}</code> — {c.detail} ({c.durationMs} ms)
+                  </li>)}</ul>
+                </details>}
+              </td>
               <td>{r.passed}/{r.total} ({r.passRatePct.toFixed(1)}%)</td>
               <td>{r.durationMs} ms</td>
               <td>{formatBytes(r.repoMapBytes)}</td>
