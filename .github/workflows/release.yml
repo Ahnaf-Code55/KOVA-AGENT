@@ -69,6 +69,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             src-tauri/target/release/bundle/**/*.AppImage
+            !src-tauri/target/release/bundle/**/linuxdeploy*
             src-tauri/target/release/bundle/**/*.deb
             src-tauri/target/release/bundle/**/*.rpm
             src-tauri/target/release/bundle/**/*.msi
