@@ -105,7 +105,7 @@ Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes com
   Saves checkpoint → creates isolated `.ox-worktrees/<taskId>` → claims file lease → logs audit.
 - `runner_finish_task({ taskId, agentId, toAgent, goal, repoCwd, filesChanged, nextStep })` → `{ taskId, verified, report, handoff }`  
   Runs trusted verification gate → writes Typed Handoff Packet → logs audit.
-- `secrets_backend_info()` → `{ backend, permissions, returnsValuesToRenderer, osKeychainPlanned }`
+- `secrets_backend_info()` → `{ backend, permissions, returnsValuesToRenderer, osKeychainAvailable, osKeychainBackend, osKeychainPlanned }` (auto-uses OS keychain via `secret-tool` on Linux with zero plaintext on disk, falling back cleanly to `0600` atomic `file-vault`)
 
 ## 14. Core (`config.rs`, `fs_ops.rs`, `pty.rs`, `hive.rs`, `db.rs`, `features.rs`)
 - Config: `config_read`, `config_write`
@@ -114,3 +114,12 @@ Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes com
 - Hive: `hive_health`, `hive_list_agents`, `hive_board`, `hive_read_memory`, `hive_read_tasks`, `hive_write_tasks`
 - SQLite: `history_add`, `history_list`, `team_list_members`
 - Features: `git_diff_summary`, `routines_read`, `routines_write`, `replay_read`, `replay_append`
+
+## 15. Live SSE Harness Event Stream (`src-tauri/src/events.rs`)
+Zero-dependency loopback Server-Sent Events stream (`127.0.0.1:48125`) with a 64-event replay buffer, 15s keepalive heartbeats, and DNS-rebinding `Host` protection.
+- `event_stream_start({ port? })` → `{ running, port, url, subscribers, buffered }`
+- `event_stream_stop()` → `EventStreamStatus`
+- `event_stream_status()` → `EventStreamStatus`
+- `event_stream_recent({ limit? })` → `HarnessEvent[]` (`{ id, kind, actor, ts, payload }`)
+- HTTP endpoints: `GET /health`, `GET /events` (`text/event-stream`)
+- Emitted event kinds: `task_started`, `task_finished`, `lease_claimed`, `lease_released`, `verify_finished`, `handoff_write`

@@ -45,6 +45,11 @@ pub fn runner_start_task(
         &agent_id,
         json!({ "taskId": task_id, "branch": worktree.branch, "checkpoint": checkpoint.id }),
     );
+    crate::events::publish(
+        "task_started",
+        &agent_id,
+        json!({ "taskId": task_id, "branch": worktree.branch, "checkpoint": checkpoint.id }),
+    );
     Ok(RunnerStartResult {
         task_id,
         checkpoint,
@@ -86,10 +91,67 @@ pub fn runner_finish_task(
         &agent_id,
         json!({ "taskId": task_id, "verified": report.ok }),
     );
+    crate::events::publish(
+        "task_finished",
+        &agent_id,
+        json!({ "taskId": task_id, "verified": report.ok }),
+    );
     Ok(RunnerFinishResult {
         task_id,
         verified: report.ok,
         report,
         handoff,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_result_structs_serialize_camel_case() {
+        let start = RunnerStartResult {
+            task_id: "t-1".to_string(),
+            checkpoint: CheckpointInfo {
+                id: "cp-1".to_string(),
+                label: "pre-t-1".to_string(),
+                commit: "abc123".to_string(),
+                created_at: 100,
+            },
+            worktree: WorktreeInfo {
+                task_id: "t-1".to_string(),
+                path: "/tmp/wt".to_string(),
+                branch: "ox/t-1".to_string(),
+            },
+            lease_count: 1,
+        };
+        let v = serde_json::to_value(&start).expect("serialize start");
+        assert_eq!(v["taskId"], "t-1");
+        assert_eq!(v["leaseCount"], 1);
+        assert_eq!(v["worktree"]["branch"], "ox/t-1");
+
+        let finish = RunnerFinishResult {
+            task_id: "t-1".to_string(),
+            verified: true,
+            report: VerifyReport {
+                ok: true,
+                cwd: "/tmp/repo".to_string(),
+                checks: Vec::new(),
+            },
+            handoff: HandoffPacket {
+                task_id: "t-1".to_string(),
+                from_agent: "a".to_string(),
+                to_agent: "b".to_string(),
+                goal: "done".to_string(),
+                files_changed: vec!["src/lib.rs".to_string()],
+                verify_status: "passed".to_string(),
+                open_risks: Vec::new(),
+                next_step: "merge".to_string(),
+                created_at: 200,
+            },
+        };
+        let fv = serde_json::to_value(&finish).expect("serialize finish");
+        assert_eq!(fv["verified"], true);
+        assert_eq!(fv["handoff"]["verifyStatus"], "passed");
+    }
 }
