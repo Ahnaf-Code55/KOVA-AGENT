@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import AiTeamBackend from './AiTeamBackend';
 import './work.css';
 import { AgentMark, Icon, type WorkIconName } from './work-icons';
 import { Avatar, DemoTag, DemoToast, MenuButton, WorkDialog, useTransientNotice } from './work-ui';
@@ -7,7 +9,8 @@ import ahnafLargePhoto from '../assets/avatars/ahnaf-lg.png';
 export type Workspace = 'company' | 'personal';
 export type AiTeamScreenProps = {
   workspace: Workspace;
-  /** Optional shell hook: called by the local "Open in Tasks" demo buttons. */
+  workspaceId?: string | null;
+  /** Optional shell hook: called by the "Open in Tasks" buttons. */
   onOpenTasks?: (workspace: Workspace) => void;
 };
 
@@ -782,7 +785,7 @@ function AgentFormDialog({
   );
 }
 
-export default function AiTeam({ workspace, onOpenTasks }: AiTeamScreenProps) {
+function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
   const isCompany = workspace === 'company';
   const [directory, setDirectory] = useState<Directory>(() => makeDirectory(workspace));
   const [department, setDepartment] = useState(isCompany ? 'Engineering' : 'Personal');
@@ -1580,4 +1583,16 @@ export default function AiTeam({ workspace, onOpenTasks }: AiTeamScreenProps) {
       <DemoToast message={notice} onDismiss={() => setNotice('')} />
     </div>
   );
+}
+
+export default function AiTeam(props: AiTeamScreenProps) {
+  return isTauri()
+    ? (
+        <AiTeamBackend
+          workspace={props.workspace}
+          workspaceId={props.workspaceId ?? null}
+          onOpenTasks={props.onOpenTasks}
+        />
+      )
+    : <AiTeamDemo {...props} />;
 }

@@ -26,7 +26,7 @@ const initial: Record<Workspace, Channels> = {
 };
 const sections = ['Overview','Workspaces','Relay chat','Governor','Evals','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
 const sectionIcons = ['⌂','▱','#','⛨','◎','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
-const liveSections = new Set(['Overview','Relay chat','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings','Tasks']);
+const liveSections = new Set(['Overview','Relay chat','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings','Tasks','AI Team']);
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
@@ -94,7 +94,7 @@ function App() {
       <div hidden={section !== 'People'}><People workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Meetings'}><MeetingRoom workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Tasks'}><Tasks workspace={workspace} workspaceId={workspaceId} /></div>
-      <div hidden={section !== 'AI Team'}><AiTeam workspace={workspace} /></div>
+      <div hidden={section !== 'AI Team'}><AiTeam workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => setSection('Tasks')} /></div>
     </div>
     {section === 'Workspaces' && <div className="layout">
       <aside className="left"><h2>{workspace==='company'?'Company workspace':'Personal workspace'}</h2><p>{workspace==='company'?'OQVIAN operations':'Your private space'}</p><hr/><h3>{workspace==='company'?'Departments':'Your spaces'}</h3>{(workspace==='company'?['Engineering','Product','Design','Operations']:['Personal']).map((name,i)=><button key={name} className={'side '+(department===name?'active':'')} onClick={()=>setDepartment(name)}><span aria-hidden="true">{['⌘','⬡','♧','⚙'][i]}</span>{name}</button>)}<hr/><h3>Work channels</h3>{(workspace==='company'?['release-planning','engineering','reviews']:['notes','projects','ideas']).map(c=><button key={c} className={'side channel '+(channel===c?'channel-active':'')} onClick={()=>setChannel(c)}><span>#</span>{c}</button>)}</aside>

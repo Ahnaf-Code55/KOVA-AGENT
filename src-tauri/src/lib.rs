@@ -90,6 +90,8 @@ pub fn run() {
             db::history_add,
             db::history_list,
             db::team_list_members,
+            db::ai_team_list,
+            db::ai_team_upsert,
             desktop::desktop_control_status,
             features::git_diff_summary,
             features::routines_read,
