@@ -1,30 +1,43 @@
 <div align="center">
-  <img src="docs/kova-logo.png" alt="KOVA AGENT" width="84" />
-  <h1>KOVA AGENT</h1>
-  <p><strong>Shared AI Virtual Office &amp; Rust Agent Harness</strong> — built by OQVIAN</p>
+  <img src="docs/kova-banner.svg" alt="KOVA AGENT — Native Rust Multi-Agent Harness" width="100%" />
+
+  <br /><br />
+
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-v0.8.8-f5b727?style=flat-square" />
-    <img alt="Backend" src="https://img.shields.io/badge/backend-Rust%20%2F%20Tauri%20v2-000000?style=flat-square&logo=rust" />
-    <img alt="Frontend" src="https://img.shields.io/badge/frontend-React%20%2B%20TypeScript-3178c6?style=flat-square&logo=react" />
-    <img alt="License" src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square" />
+    <img alt="Version" src="https://img.shields.io/badge/RELEASE-v0.8.8-f5b727?style=for-the-badge&labelColor=0f1115" />
+    <img alt="Rust" src="https://img.shields.io/badge/BACKEND-RUST%20%2F%20TAURI%20v2-ea8a00?style=for-the-badge&logo=rust&logoColor=white&labelColor=0f1115" />
+    <img alt="MCP" src="https://img.shields.io/badge/MCP-ox--ctx%20STDIO-3b82f6?style=for-the-badge&labelColor=0f1115" />
+    <img alt="Tests" src="https://img.shields.io/badge/TESTS-16%2F16%20PASS-16a34a?style=for-the-badge&labelColor=0f1115" />
+    <img alt="License" src="https://img.shields.io/badge/LICENSE-MIT-64748b?style=for-the-badge&labelColor=0f1115" />
+  </p>
+
+  <p>
+    <strong>Built by OQVIAN</strong> · Worktree-isolated agent swarms · Prefix-stable repo maps · Zero-bloat Rust core
   </p>
 </div>
 
----
+<img src="docs/kova-divider.svg" width="100%" alt="" />
 
 ## Architecture
 
-- **Backend (`src-tauri/`):** Native **Rust / Tauri v2** (20 modules, standalone `ox-ctx` MCP binary, SQLite WAL, `portable-pty`, zero-bloat embedded HTTP webhook & relay services, hardened `0o600` atomic writes).
-- **Frontend (`frontend-upgrade/`):** Modern **React + TypeScript** workspace UI (*AiTeam, EmployeeOverview, MeetingRoom, People, Tasks*).
-- **API Contract:** **[`docs/BACKEND-API.md`](docs/BACKEND-API.md)**
+| Layer | Stack | What it owns |
+| --- | --- | --- |
+| **Core & Harness** | **Rust / Tauri v2** (`src-tauri/`) | 20 native modules, SQLite WAL, `portable-pty`, HTTP webhooks & relay, `0o600` atomic writes |
+| **Context Runtime** | **`ox-ctx` MCP binary** (`src-tauri/src/bin/ox-ctx.rs`) | Prefix-stable Repo Map, ANSI-stripping Log Trimmer, symlink-safe File Slicer, Symbol Search |
+| **Workspace UI** | **React + TypeScript** (`frontend-upgrade/`) | *AiTeam, EmployeeOverview, MeetingRoom, People, Tasks* |
+| **API Contract** | **[`docs/BACKEND-API.md`](docs/BACKEND-API.md)** | Typed IPC contract between Rust backend and frontend |
 
-## Highlights (`v0.8.8`)
+<img src="docs/kova-divider.svg" width="100%" alt="" />
 
-- **Token-Saving `ox-ctx` MCP Server:** byte-stable Repo Map, ANSI-stripping Log Trimmer, traversal-safe File Slicer, and bounded Symbol Search (`ox-ctx --install claude | codex | cursor | gemini`).
-- **Closed-Loop Agent Harness:** git worktree isolation, trusted-repo verification gates (60s timeout), file-ownership leases, loop/thrashing detector, turn/cost budgets, typed handoff packets, checkpoints & instant rollback (`checkpoint.rs`), and auto-runner (`runner.rs`).
-- **Isolated Workspaces:** strict `Company` vs `Personal` separation across Hive, People, Messaging, Meetings, and Token/Cost Tracking.
-- **Built-in Services:** fail-closed local HTTP webhook server, Vault-backed SMTP email adapter, structured `audit.jsonl` log, Eval/Benchmark runner, and native Rust Shared Office relay.
-- **Cross-Platform Desktop Control:** opt-in **DeskDive** & **FreeFall** MCP support on Linux, Windows, and macOS ([`docs/DESKTOP-CONTROL.md`](docs/DESKTOP-CONTROL.md)).
+## Core Capabilities (`v0.8.8`)
+
+- **Token-Saving `ox-ctx` MCP Server** — one-click install for **Claude Code, Codex, Cursor, and Gemini CLI** (`ox-ctx --install <host>`, creates `.ox-bak` backup).
+- **Closed-Loop Agent Harness** — git worktree isolation (`.ox-worktrees/<task>`), trusted-repo verification gates (60s timeout), normalized file-ownership leases, loop/thrashing detector, turn/cost budgets, typed handoff packets, checkpoints & instant rollback (`checkpoint.rs`), and auto-runner (`runner.rs`).
+- **Isolated Workspaces** — strict `Company` vs `Personal` separation across Hive, People, Messaging (with Vault-backed SMTP email), Meetings, and live token/cache-hit/cost tracking (`usage.db`).
+- **Built-in Native Services** — fail-closed local HTTP webhook server (`127.0.0.1:47821`), write-only `0o600` Secret Vault, append-only `audit.jsonl`, Eval/Benchmark runner, and local Shared Office relay (`127.0.0.1:48120`).
+- **Cross-Platform Desktop Control** — opt-in **DeskDive** & **FreeFall** MCP support on Linux, Windows, and macOS ([`docs/DESKTOP-CONTROL.md`](docs/DESKTOP-CONTROL.md)).
+
+<img src="docs/kova-divider.svg" width="100%" alt="" />
 
 ## Quick Start
 
@@ -34,12 +47,14 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
 cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx
 
-# 2. Register ox-ctx in your AI CLI (creates .ox-bak backup)
+# 2. Register ox-ctx in your AI CLI (preserves existing servers)
 ./src-tauri/target/debug/ox-ctx --install claude   # or: codex | cursor | gemini
 
-# 3. Preview Turjo's upgraded React UI
+# 3. Preview the upgraded React UI
 cd frontend-upgrade && npm ci && npm run dev
 ```
+
+<img src="docs/kova-divider.svg" width="100%" alt="" />
 
 ## Team Lanes
 
@@ -48,6 +63,8 @@ cd frontend-upgrade && npm ci && npm run dev
 | Rust backend & harness | `src-tauri/`, `docs/BACKEND-API.md` | Backend (`Ahnaf-Code55`) |
 | Frontend UI | `frontend-upgrade/` | Frontend (`TRahman2414`) |
 
-## License
-
-MIT License — see [`LICENSE`](LICENSE).
+<div align="center">
+  <img src="docs/kova-logo.png" alt="KOVA AGENT" width="44" />
+  <br />
+  <sub>MIT License — see <a href="LICENSE">LICENSE</a></sub>
+</div>
