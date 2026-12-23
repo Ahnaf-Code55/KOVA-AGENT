@@ -9,6 +9,7 @@ mod evals;
 mod events;
 mod features;
 mod fs_ops;
+pub mod governor;
 pub mod harness;
 mod hive;
 mod pty;
@@ -57,6 +58,7 @@ pub fn run() {
         .manage(pty::PtyManager::default())
         .manage(relay::RelayState::default())
         .manage(harness::HarnessLock::default())
+        .manage(governor::GovernorLock::default())
         .manage(evals::EvalsLock::default())
         .manage(events::EventStreamState::default())
         .manage(workspaces::WorkspaceLock::default())
@@ -68,6 +70,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             hive::hive_health,
+            hive::ensure_harness_home,
             hive::hive_list_agents,
             hive::hive_board,
             hive::hive_read_memory,
@@ -122,6 +125,13 @@ pub fn run() {
             harness::harness_budget_write,
             harness::harness_handoff_write,
             harness::harness_handoff_list,
+            governor::harness_breaker_status,
+            governor::harness_breaker_record,
+            governor::harness_breaker_reset,
+            governor::harness_reflection_add,
+            governor::harness_reflection_search,
+            governor::harness_budget_check,
+            governor::harness_cli_status,
             context::ox_repo_map,
             context::ox_trim_output,
             context::ox_read_slice,

@@ -8,6 +8,7 @@
 use kova_agent_lib::context::{
     ox_cache_clear, ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output,
 };
+use kova_agent_lib::governor::{add_reflection_internal, search_reflections_internal};
 use kova_agent_lib::harness::check_lease_conflicts;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -78,6 +79,33 @@ fn tools_schema() -> Value {
             "name": "ox_budget_status",
             "description": "Reads the current agent turn/time/cost budget from KOVA AGENT's hive budgets.json.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "ox_reflect",
+            "description": "Stores a compact Harness² experience lesson in KOVA AGENT's reflections.json so future agent runs learn from this outcome.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["taskId", "agentId", "lesson"],
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "agentId": { "type": "string" },
+                    "domain": { "type": "string" },
+                    "outcome": { "type": "string" },
+                    "lesson": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "ox_reflections",
+            "description": "Searches compact Harness² experience lessons stored from prior agent runs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "domain": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }
         }
     ])
 }
@@ -141,6 +169,31 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             } else {
                 Ok(json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }))
             }
+        }
+        "ox_reflect" => {
+            let task_id = args
+                .get("taskId")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'taskId'".to_string())?;
+            let agent_id = args
+                .get("agentId")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'agentId'".to_string())?;
+            let lesson = args
+                .get("lesson")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'lesson'".to_string())?;
+            let domain = args.get("domain").and_then(|v| v.as_str()).unwrap_or("general");
+            let outcome = args.get("outcome").and_then(|v| v.as_str()).unwrap_or("learned");
+            let entry = add_reflection_internal(task_id, agent_id, domain, outcome, lesson)?;
+            serde_json::to_value(entry).map_err(|e| e.to_string())
+        }
+        "ox_reflections" => {
+            let query = args.get("query").and_then(|v| v.as_str());
+            let domain = args.get("domain").and_then(|v| v.as_str());
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+            let list = search_reflections_internal(query, domain, limit)?;
+            serde_json::to_value(list).map_err(|e| e.to_string())
         }
         _ => Err(format!("unknown tool: {name}")),
     }

@@ -85,6 +85,7 @@ pub fn runner_finish_task(
         None,
         next_step,
     )?;
+    let _ = crate::governor::record_breaker_internal(&agent_id, report.ok, None, None);
     crate::audit::record_event(
         "runner",
         "task_finished",

@@ -1,0 +1,530 @@
+//! Harness Governor: per-agent circuit breaker, persistent Harness²-style
+//! experience reflections, budget enforcement, and local CLI readiness checks.
+
+use crate::util::{hive_root, now_epoch_ms, read_json_capped, write_json_atomic};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use tauri::State;
+
+const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const DEFAULT_MAX_FAILURES: u32 = 3;
+const DEFAULT_COOLDOWN_MS: u64 = 120_000;
+const MAX_REFLECTIONS: usize = 200;
+static REFLECT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+pub struct GovernorLock(Mutex<()>);
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+// ---------------------------------------------------------------------------
+// 1. Per-Agent Circuit Breaker
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakerState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBreaker {
+    pub agent_id: String,
+    pub state: BreakerState,
+    pub consecutive_failures: u32,
+    pub max_failures: u32,
+    pub opened_at_ms: Option<u64>,
+    pub cooldown_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+fn eval_effective_state(b: &AgentBreaker, now: u64) -> BreakerState {
+    match b.state {
+        BreakerState::Open => {
+            if let Some(opened) = b.opened_at_ms {
+                if now.saturating_sub(opened) >= b.cooldown_ms {
+                    return BreakerState::HalfOpen;
+                }
+            }
+            BreakerState::Open
+        }
+        ref other => other.clone(),
+    }
+}
+
+fn apply_outcome(
+    existing: Option<AgentBreaker>,
+    agent_id: &str,
+    ok: bool,
+    max_failures: u32,
+    cooldown_ms: u64,
+    now: u64,
+) -> (AgentBreaker, Option<&'static str>) {
+    let mut b = existing.unwrap_or(AgentBreaker {
+        agent_id: agent_id.to_string(),
+        state: BreakerState::Closed,
+        consecutive_failures: 0,
+        max_failures,
+        opened_at_ms: None,
+        cooldown_ms,
+        updated_at_ms: now,
+    });
+    b.max_failures = max_failures.clamp(1, 20);
+    b.cooldown_ms = cooldown_ms.clamp(1_000, 3_600_000);
+    b.updated_at_ms = now;
+
+    let eff = eval_effective_state(&b, now);
+    if ok {
+        let recovered = matches!(eff, BreakerState::Open | BreakerState::HalfOpen);
+        b.state = BreakerState::Closed;
+        b.consecutive_failures = 0;
+        b.opened_at_ms = None;
+        return (b, if recovered { Some("breaker_recovered") } else { None });
+    }
+
+    b.consecutive_failures = b.consecutive_failures.saturating_add(1);
+    if matches!(eff, BreakerState::HalfOpen) || b.consecutive_failures >= b.max_failures {
+        let newly_opened = !matches!(b.state, BreakerState::Open);
+        b.state = BreakerState::Open;
+        b.opened_at_ms = Some(now);
+        (b, if newly_opened { Some("breaker_tripped") } else { None })
+    } else {
+        b.state = BreakerState::Closed;
+        (b, None)
+    }
+}
+
+fn read_breakers() -> Result<BTreeMap<String, AgentBreaker>, String> {
+    let path = hive_root()?.join("breakers.json");
+    let val = read_json_capped(&path, MAX_JSON_BYTES, json!({ "breakers": {} }))?;
+    let map = val.get("breakers").cloned().unwrap_or_else(|| json!({}));
+    serde_json::from_value(map).map_err(|e| format!("corrupt breakers.json: {e}"))
+}
+
+fn write_breakers(map: &BTreeMap<String, AgentBreaker>) -> Result<(), String> {
+    let path = hive_root()?.join("breakers.json");
+    write_json_atomic(&path, &json!({ "breakers": map }), MAX_JSON_BYTES)
+}
+
+#[tauri::command]
+pub fn harness_breaker_status(
+    lock: State<'_, GovernorLock>,
+    agent_id: Option<String>,
+) -> Result<Vec<AgentBreaker>, String> {
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    let now = now_epoch_ms();
+    let map = read_breakers()?;
+    let filter = agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Ok(map
+        .into_values()
+        .filter(|b| filter.as_deref().is_none_or(|id| b.agent_id == id))
+        .map(|mut b| {
+            b.state = eval_effective_state(&b, now);
+            b
+        })
+        .collect())
+}
+
+/// Shared Rust helper so both Tauri IPC and `runner.rs` update the circuit breaker atomically.
+pub fn record_breaker_internal(
+    agent_id: &str,
+    ok: bool,
+    max_failures: Option<u32>,
+    cooldown_ms: Option<u64>,
+) -> Result<AgentBreaker, String> {
+    if !valid_id(agent_id) {
+        return Err("invalid agent_id".to_string());
+    }
+    let mut map = read_breakers()?;
+    let (updated, event_kind) = apply_outcome(
+        map.remove(agent_id),
+        agent_id,
+        ok,
+        max_failures.unwrap_or(DEFAULT_MAX_FAILURES),
+        cooldown_ms.unwrap_or(DEFAULT_COOLDOWN_MS),
+        now_epoch_ms(),
+    );
+    map.insert(agent_id.to_string(), updated.clone());
+    write_breakers(&map)?;
+    if let Some(ev) = event_kind {
+        crate::events::publish(
+            ev,
+            agent_id,
+            json!({
+                "agentId": agent_id,
+                "state": updated.state,
+                "consecutiveFailures": updated.consecutive_failures,
+            }),
+        );
+        crate::audit::record_event(
+            "governor",
+            ev,
+            agent_id,
+            json!({ "consecutiveFailures": updated.consecutive_failures }),
+        );
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn harness_breaker_record(
+    lock: State<'_, GovernorLock>,
+    agent_id: String,
+    ok: bool,
+    max_failures: Option<u32>,
+    cooldown_ms: Option<u64>,
+) -> Result<AgentBreaker, String> {
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    record_breaker_internal(&agent_id, ok, max_failures, cooldown_ms)
+}
+
+#[tauri::command]
+pub fn harness_breaker_reset(
+    lock: State<'_, GovernorLock>,
+    agent_id: String,
+) -> Result<bool, String> {
+    if !valid_id(&agent_id) {
+        return Err("invalid agent_id".to_string());
+    }
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    let mut map = read_breakers()?;
+    let removed = map.remove(&agent_id).is_some();
+    if removed {
+        write_breakers(&map)?;
+    }
+    Ok(removed)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Harness² Experience Reflections (compact persistent lessons)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflectionEntry {
+    pub id: String,
+    pub task_id: String,
+    pub agent_id: String,
+    pub domain: String,
+    pub outcome: String,
+    pub lesson: String,
+    pub created_at: u64,
+}
+
+fn read_reflections() -> Result<Vec<ReflectionEntry>, String> {
+    let path = hive_root()?.join("reflections.json");
+    let val = read_json_capped(&path, MAX_JSON_BYTES, json!({ "reflections": [] }))?;
+    let arr = val.get("reflections").cloned().unwrap_or_else(|| json!([]));
+    serde_json::from_value(arr).map_err(|e| format!("corrupt reflections.json: {e}"))
+}
+
+fn write_reflections(list: &[ReflectionEntry]) -> Result<(), String> {
+    let path = hive_root()?.join("reflections.json");
+    write_json_atomic(&path, &json!({ "reflections": list }), MAX_JSON_BYTES)
+}
+
+fn filter_reflections(
+    list: Vec<ReflectionEntry>,
+    query: Option<&str>,
+    domain: Option<&str>,
+    limit: usize,
+) -> Vec<ReflectionEntry> {
+    let q = query.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let d = domain.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    list.into_iter()
+        .rev()
+        .filter(|r| {
+            d.as_deref()
+                .is_none_or(|dom| r.domain.to_ascii_lowercase() == dom)
+        })
+        .filter(|r| {
+            q.as_deref().is_none_or(|needle| {
+                r.lesson.to_ascii_lowercase().contains(needle)
+                    || r.domain.to_ascii_lowercase().contains(needle)
+                    || r.outcome.to_ascii_lowercase().contains(needle)
+            })
+        })
+        .take(limit.clamp(1, 50))
+        .collect()
+}
+
+/// Shared Rust helper usable from both Tauri IPC and the `ox-ctx` MCP binary.
+pub fn add_reflection_internal(
+    task_id: &str,
+    agent_id: &str,
+    domain: &str,
+    outcome: &str,
+    lesson: &str,
+) -> Result<ReflectionEntry, String> {
+    if !valid_id(task_id) || !valid_id(agent_id) {
+        return Err("invalid task_id or agent_id".to_string());
+    }
+    let clean_lesson: String = lesson.trim().chars().take(500).collect();
+    if clean_lesson.is_empty() {
+        return Err("lesson is required".to_string());
+    }
+    let ts = now_epoch_ms();
+    let seq = REFLECT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let entry = ReflectionEntry {
+        id: format!("ref-{ts}-{seq}"),
+        task_id: task_id.to_string(),
+        agent_id: agent_id.to_string(),
+        domain: domain.trim().chars().take(48).collect(),
+        outcome: outcome.trim().chars().take(32).collect(),
+        lesson: clean_lesson,
+        created_at: ts,
+    };
+    let mut list = read_reflections()?;
+    list.push(entry.clone());
+    if list.len() > MAX_REFLECTIONS {
+        let drop_n = list.len() - MAX_REFLECTIONS;
+        list.drain(0..drop_n);
+    }
+    write_reflections(&list)?;
+    Ok(entry)
+}
+
+/// Shared Rust helper usable from both Tauri IPC and the `ox-ctx` MCP binary.
+pub fn search_reflections_internal(
+    query: Option<&str>,
+    domain: Option<&str>,
+    limit: usize,
+) -> Result<Vec<ReflectionEntry>, String> {
+    let list = read_reflections()?;
+    Ok(filter_reflections(list, query, domain, limit))
+}
+
+#[tauri::command]
+pub fn harness_reflection_add(
+    lock: State<'_, GovernorLock>,
+    task_id: String,
+    agent_id: String,
+    domain: String,
+    outcome: String,
+    lesson: String,
+) -> Result<ReflectionEntry, String> {
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    add_reflection_internal(&task_id, &agent_id, &domain, &outcome, &lesson)
+}
+
+#[tauri::command]
+pub fn harness_reflection_search(
+    lock: State<'_, GovernorLock>,
+    query: Option<String>,
+    domain: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<ReflectionEntry>, String> {
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    search_reflections_internal(query.as_deref(), domain.as_deref(), limit.unwrap_or(10))
+}
+
+// ---------------------------------------------------------------------------
+// 3. Budget Enforcement Preflight
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetCheckResult {
+    pub allowed: bool,
+    pub status: &'static str,
+    pub remaining_turns: i64,
+    pub remaining_minutes: f64,
+    pub remaining_cost_usd: f64,
+    pub reason: String,
+}
+
+fn evaluate_budget(
+    max_turns: i64,
+    max_minutes: f64,
+    max_cost_usd: f64,
+    used_turns: i64,
+    used_minutes: f64,
+    used_cost_usd: f64,
+) -> BudgetCheckResult {
+    let rem_turns = max_turns - used_turns;
+    let rem_min = max_minutes - used_minutes;
+    let rem_cost = max_cost_usd - used_cost_usd;
+
+    if rem_turns <= 0 {
+        return BudgetCheckResult {
+            allowed: false,
+            status: "exceeded",
+            remaining_turns: rem_turns,
+            remaining_minutes: rem_min,
+            remaining_cost_usd: rem_cost,
+            reason: format!("turn budget exceeded ({used_turns}/{max_turns})"),
+        };
+    }
+    if rem_min <= 0.0 {
+        return BudgetCheckResult {
+            allowed: false,
+            status: "exceeded",
+            remaining_turns: rem_turns,
+            remaining_minutes: rem_min,
+            remaining_cost_usd: rem_cost,
+            reason: format!("time budget exceeded ({used_minutes:.1}/{max_minutes:.1}m)"),
+        };
+    }
+    if rem_cost <= 0.0 {
+        return BudgetCheckResult {
+            allowed: false,
+            status: "exceeded",
+            remaining_turns: rem_turns,
+            remaining_minutes: rem_min,
+            remaining_cost_usd: rem_cost,
+            reason: format!("cost budget exceeded (${used_cost_usd:.2}/${max_cost_usd:.2})"),
+        };
+    }
+
+    let warn = (rem_turns as f64 / max_turns.max(1) as f64) <= 0.2
+        || (rem_min / max_minutes.max(0.1)) <= 0.2
+        || (rem_cost / max_cost_usd.max(0.01)) <= 0.2;
+
+    BudgetCheckResult {
+        allowed: true,
+        status: if warn { "warn" } else { "ok" },
+        remaining_turns: rem_turns,
+        remaining_minutes: rem_min,
+        remaining_cost_usd: rem_cost,
+        reason: if warn {
+            "approaching budget limit (>=80% used)".to_string()
+        } else {
+            "within budget".to_string()
+        },
+    }
+}
+
+#[tauri::command]
+pub fn harness_budget_check(
+    used_turns: i64,
+    used_minutes: f64,
+    used_cost_usd: f64,
+) -> Result<BudgetCheckResult, String> {
+    let path = hive_root()?.join("budgets.json");
+    let val = read_json_capped(
+        &path,
+        MAX_JSON_BYTES,
+        json!({ "maxTurns": 40, "maxMinutes": 30.0, "maxCostUsd": 5.0 }),
+    )?;
+    let max_turns = val.get("maxTurns").and_then(|v| v.as_i64()).unwrap_or(40);
+    let max_minutes = val.get("maxMinutes").and_then(|v| v.as_f64()).unwrap_or(30.0);
+    let max_cost_usd = val.get("maxCostUsd").and_then(|v| v.as_f64()).unwrap_or(5.0);
+    Ok(evaluate_budget(
+        max_turns,
+        max_minutes,
+        max_cost_usd,
+        used_turns.max(0),
+        used_minutes.max(0.0),
+        used_cost_usd.max(0.0),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// 4. Local Agent CLI Readiness Probe
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CliStatus {
+    pub name: &'static str,
+    pub available: bool,
+}
+
+fn cli_available(bin: &str) -> bool {
+    Command::new(bin)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+#[tauri::command]
+pub fn harness_cli_status() -> Vec<CliStatus> {
+    ["claude", "codex", "gemini", "opencode", "git", "cargo", "node", "python3"]
+        .into_iter()
+        .map(|name| CliStatus {
+            name,
+            available: cli_available(name),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circuit_breaker_trips_cools_down_and_recovers() {
+        let (b1, ev1) = apply_outcome(None, "a1", false, 2, 10_000, 1_000);
+        assert_eq!(b1.state, BreakerState::Closed);
+        assert_eq!(b1.consecutive_failures, 1);
+        assert_eq!(ev1, None);
+
+        let (b2, ev2) = apply_outcome(Some(b1), "a1", false, 2, 10_000, 2_000);
+        assert_eq!(b2.state, BreakerState::Open);
+        assert_eq!(ev2, Some("breaker_tripped"));
+        assert_eq!(eval_effective_state(&b2, 5_000), BreakerState::Open);
+        assert_eq!(eval_effective_state(&b2, 12_001), BreakerState::HalfOpen);
+
+        let (b3, ev3) = apply_outcome(Some(b2), "a1", true, 2, 10_000, 12_500);
+        assert_eq!(b3.state, BreakerState::Closed);
+        assert_eq!(b3.consecutive_failures, 0);
+        assert_eq!(ev3, Some("breaker_recovered"));
+    }
+
+    #[test]
+    fn reflection_filter_matches_domain_and_query() {
+        let list = vec![
+            ReflectionEntry {
+                id: "1".into(),
+                task_id: "t1".into(),
+                agent_id: "a".into(),
+                domain: "git".into(),
+                outcome: "fixed".into(),
+                lesson: "Use %(refname) instead of %(refname:short) for custom refs".into(),
+                created_at: 1,
+            },
+            ReflectionEntry {
+                id: "2".into(),
+                task_id: "t2".into(),
+                agent_id: "a".into(),
+                domain: "rust".into(),
+                outcome: "fixed".into(),
+                lesson: "Pass secret-tool password via stdin".into(),
+                created_at: 2,
+            },
+        ];
+        let hits = filter_reflections(list, Some("refname"), Some("git"), 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "1");
+    }
+
+    #[test]
+    fn budget_check_returns_ok_warn_and_exceeded() {
+        let ok = evaluate_budget(40, 30.0, 5.0, 10, 5.0, 1.0);
+        assert!(ok.allowed);
+        assert_eq!(ok.status, "ok");
+
+        let warn = evaluate_budget(40, 30.0, 5.0, 35, 5.0, 1.0);
+        assert!(warn.allowed);
+        assert_eq!(warn.status, "warn");
+
+        let over = evaluate_budget(40, 30.0, 5.0, 40, 5.0, 1.0);
+        assert!(!over.allowed);
+        assert_eq!(over.status, "exceeded");
+    }
+}

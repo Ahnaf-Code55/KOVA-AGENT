@@ -18,6 +18,8 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 - `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]` *(persistent disk index cache)*  
 - `ox_lease_check({ patterns })` → `{ ok, conflicts }` *(MCP `ox-ctx` tool)*
 - `ox_budget_status()` → `{ maxTurns, maxMinutes, maxCostUsd }` *(MCP `ox-ctx` tool; CLI also supports `ox-ctx --doctor` & `ox-ctx --clear-cache`)*  
+- `ox_reflect({ taskId, agentId, domain?, outcome?, lesson })` → `ReflectionEntry` *(MCP `ox-ctx` tool)*  
+- `ox_reflections({ query?, domain?, limit? })` → `ReflectionEntry[]` *(MCP `ox-ctx` tool)*  
 - `ox_cache_stats()` → `{ cacheDir, files, bytes }`  
 - `ox_cache_clear()` → `{ cacheDir, files, bytes }`  
   Bounded symbol search (max 30 results).
@@ -130,4 +132,14 @@ Zero-dependency loopback Server-Sent Events stream (`127.0.0.1:48125`) with a 64
 - `event_stream_status()` → `EventStreamStatus`
 - `event_stream_recent({ limit? })` → `HarnessEvent[]` (`{ id, kind, actor, ts, payload }`)
 - HTTP endpoints: `GET /health`, `GET /events` (`text/event-stream`)
-- Emitted event kinds: `task_started`, `task_finished`, `lease_claimed`, `lease_released`, `verify_finished`, `handoff_write`
+- Emitted event kinds: `task_started`, `task_finished`, `lease_claimed`, `lease_released`, `verify_finished`, `handoff_write`, `usage_ingested`, `breaker_tripped`, `breaker_recovered`
+
+## 16. Harness Governor (`src-tauri/src/governor.rs`)
+Per-agent circuit breaker, Harness²-style persistent experience reflections, budget enforcement, and local CLI readiness probe.
+- `harness_breaker_status({ agentId? })` → `AgentBreaker[]` (`closed` | `open` | `half_open`)
+- `harness_breaker_record({ agentId, ok, maxFailures?, cooldownMs? })` → `AgentBreaker` (emits `breaker_tripped` / `breaker_recovered`)
+- `harness_breaker_reset({ agentId })` → `boolean`
+- `harness_reflection_add({ taskId, agentId, domain, outcome, lesson })` → `ReflectionEntry` (persists last 200 lessons)
+- `harness_reflection_search({ query?, domain?, limit? })` → `ReflectionEntry[]`
+- `harness_budget_check({ usedTurns, usedMinutes, usedCostUsd })` → `{ allowed, status, remainingTurns, remainingMinutes, remainingCostUsd, reason }`
+- `harness_cli_status()` → `[{ name, available }]` (`claude`, `codex`, `gemini`, `opencode`, `git`, `cargo`, `node`, `python3`)
