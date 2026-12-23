@@ -16,9 +16,13 @@ evals/
 ├── README.md                  ← this file
 ├── run_evals.py               ← task runner: list / self-check / prepare / verify
 ├── run_scoreboard.py          ← weekly automated model sweep via OpenCode CLI
+├── cost_efficiency.py         ← builds/updates cost-per-task tracker from run JSON
 ├── SCOREBOARD.md              ← weekly model scoreboard + rules
+├── COST-EFFICIENCY.md         ← cost-per-task tracker template, real sample, weekly recommendations
 ├── scoreboard/
 │   ├── weekly-scoreboard.csv  ← append-only CSV for weekly runs
+│   ├── cost-efficiency.csv    ← task type/model/turns/duration/pass/cost tracker
+│   ├── task-types.json        ← task_id -> task_type category mapping
 │   └── runs/                  ← raw per-run JSON telemetry (sanitized)
 ├── baselines/
 │   ├── context-baseline.json  ← raw evals_run / evals_benchmark_context data
@@ -94,6 +98,15 @@ Notes:
 | OpenCode | `opencode/big-pickle` | OpenCode CLI (free) |
 
 No literal Codex CLI / GPT-5-Codex model is present on this machine; the Codex-family row uses an OpenAI GPT model through the OpenCode CLI and records the exact model ID. Paid tokenharbor models require an active plan or wallet balance; when the account balance cannot cover a model the provider returns HTTP 402 (`provider.quota`) and the scoreboard marks that family **BLOCKED** rather than faking a score. Free OpenCode models still run normally.
+
+### Cost-per-task efficiency tracker
+
+```bash
+# After a scoreboard sweep (or any run JSON with the same `results` shape):
+python evals/cost_efficiency.py --run evals/scoreboard/runs/<YYYY-MM-DD>-weekly.json
+```
+
+Reads completed `results` (skips `status: "blocked"` probes), maps each task via `scoreboard/task-types.json` into `small_edit` / `bug_fix` / `multi_file_refactor` / `review`, upserts rows into `scoreboard/cost-efficiency.csv` with turns, duration, pass/fail, tokens, actual cost USD, cost per task/pass/1k tokens, and prints a per-category best-value summary. See [`COST-EFFICIENCY.md`](COST-EFFICIENCY.md) for the reusable template, the 12-run real sample table, and the weekly recommendations.
 
 ### Metric definitions
 

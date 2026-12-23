@@ -1,0 +1,16 @@
+{
+  "categories": {
+    "small_edit": "Small edits / single-file features",
+    "bug_fix": "Bug fixes",
+    "multi_file_refactor": "Multi-file refactors",
+    "review": "Reviews"
+  },
+  "tasks": {
+    "js-debounce": "bug_fix",
+    "py-lease-glob": "bug_fix",
+    "py-secure-slice": "bug_fix",
+    "py-semver-bump": "small_edit",
+    "js-request-gate": "small_edit",
+    "js-log-trimmer": "small_edit"
+  }
+}
