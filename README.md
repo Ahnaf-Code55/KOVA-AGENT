@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/logo.png" alt="KOVA AGENT" width="84" />
+  <img src="docs/kova-logo.png" alt="KOVA AGENT" width="84" />
   <h1>KOVA AGENT</h1>
   <p><strong>Shared AI Virtual Office &amp; Rust Agent Harness</strong> — built by OQVIAN</p>
   <p>
