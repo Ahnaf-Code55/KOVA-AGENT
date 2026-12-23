@@ -25,6 +25,6 @@ Report privately to the **OQVIAN** team via GitHub Security Advisories or email 
 
 ## Dependency audit
 
-On 2026-12-23, `npm audit` reported no vulnerabilities in `frontend-upgrade/`. After the root lockfile update on `main`, the root audit reported 14 findings, including 9 high. `npm audit --omit=dev` reported 4 high findings. Root findings require follow-up, including review of major-version changes and dependencies without an available fix.
+On 2026-12-23, `npm audit` reported no vulnerabilities in `frontend-upgrade/`, and the root production audit reported none. The full root audit reported nine development findings, including five high. See [the dependency advisory report](docs/DEPENDENCY-ADVISORIES.md) and issue #13 for the remaining legacy build dependencies.
 
 Run both audits from their respective directories after dependency changes. Audit results change as advisories are updated.
