@@ -1,6 +1,6 @@
 [package]
 name = "kova-agent"
-version = "0.8.10"
+version = "0.8.11"
 description = "KOVA AGENT desktop app (Rust / Tauri v2 backend)"
 authors = ["OQVIAN"]
 edition = "2021"

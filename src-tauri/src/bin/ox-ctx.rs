@@ -6,6 +6,7 @@
 //! JSON-RPC 2.0 on stdin/stdout. Zero extra dependencies.
 
 use kova_agent_lib::context::{ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output};
+use kova_agent_lib::harness::check_lease_conflicts;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
@@ -59,6 +60,22 @@ fn tools_schema() -> Value {
                     "repoCwd": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "ox_lease_check",
+            "description": "Checks active KOVA AGENT file-ownership leases before editing paths to avoid multi-agent collisions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["patterns"],
+                "properties": {
+                    "patterns": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "ox_budget_status",
+            "description": "Reads the current agent turn/time/cost budget from KOVA AGENT's hive budgets.json.",
+            "inputSchema": { "type": "object", "properties": {} }
         }
     ])
 }
@@ -99,6 +116,29 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
             let res = ox_symbol_search(query.to_string(), repo_cwd)?;
             serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_lease_check" => {
+            let patterns: Vec<String> = args
+                .get("patterns")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .ok_or_else(|| "missing required 'patterns' string array".to_string())?;
+            let conflicts = check_lease_conflicts(&patterns)?;
+            Ok(json!({ "ok": conflicts.is_empty(), "conflicts": conflicts }))
+        }
+        "ox_budget_status" => {
+            let home = dirs::home_dir().ok_or_else(|| "unable to locate home dir".to_string())?;
+            let path = home.join(".kova-agent").join("hive").join("budgets.json");
+            if path.exists() {
+                let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                serde_json::from_str(&raw).map_err(|e| format!("invalid budgets.json: {e}"))
+            } else {
+                Ok(json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }))
+            }
         }
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -224,6 +264,40 @@ fn install_host(host: &str, exe_path: &str) -> Result<(), String> {
     }
 }
 
+fn run_doctor() {
+    let Some(home) = dirs::home_dir() else {
+        println!("ERROR: unable to locate home directory");
+        return;
+    };
+    println!("ox-ctx v{} doctor", env!("CARGO_PKG_VERSION"));
+    let hosts = [
+        ("claude", home.join(".claude.json"), "ox-ctx"),
+        ("cursor", home.join(".cursor").join("mcp.json"), "ox-ctx"),
+        ("gemini", home.join(".gemini").join("settings.json"), "ox-ctx"),
+        ("codex", home.join(".codex").join("config.toml"), "mcp_servers.ox-ctx"),
+    ];
+    for (name, path, needle) in hosts {
+        let status = match std::fs::read_to_string(&path) {
+            Ok(raw) if raw.contains(needle) => "installed",
+            Ok(_) => "present (ox-ctx not configured)",
+            Err(_) => "not found",
+        };
+        println!("  host {name:<6}: {status} ({})", path.display());
+    }
+    if let Some(cache) = dirs::cache_dir().map(|c| c.join("kova-agent").join("ox-ctx")) {
+        let (count, bytes) = std::fs::read_dir(&cache)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .fold((0usize, 0u64), |(c, b), e| {
+                let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
+                (c + 1, b + sz)
+            });
+        println!("  cache       : {count} file(s), {bytes} bytes ({})", cache.display());
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let exe_path = std::env::current_exe()
@@ -231,6 +305,10 @@ fn main() {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "ox-ctx".to_string());
 
+    if args.len() >= 2 && args[1] == "--doctor" {
+        run_doctor();
+        return;
+    }
     if args.len() >= 2 && args[1] == "--print-config" {
         print_configs(&exe_path);
         return;

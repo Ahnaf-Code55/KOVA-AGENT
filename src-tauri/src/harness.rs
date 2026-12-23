@@ -572,6 +572,57 @@ pub fn harness_lease_release(
     Ok(list)
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseConflict {
+    pub requested_pattern: String,
+    pub held_by_agent: String,
+    pub held_by_task: String,
+    pub held_pattern: String,
+}
+
+fn find_conflicts(leases: &[FileLease], patterns: &[String]) -> Vec<LeaseConflict> {
+    let mut conflicts = Vec::new();
+    for raw in patterns {
+        let p = normalize_pattern(raw);
+        if p.is_empty() {
+            continue;
+        }
+        for existing in leases {
+            for ep in &existing.patterns {
+                if patterns_overlap(ep, &p) {
+                    conflicts.push(LeaseConflict {
+                        requested_pattern: p.clone(),
+                        held_by_agent: existing.agent_id.clone(),
+                        held_by_task: existing.task_id.clone(),
+                        held_pattern: ep.clone(),
+                    });
+                }
+            }
+        }
+    }
+    conflicts
+}
+
+/// Read-only conflict check usable both from Tauri IPC and the standalone `ox-ctx` MCP binary.
+pub fn check_lease_conflicts(patterns: &[String]) -> Result<Vec<LeaseConflict>, String> {
+    let path = hive_root()?.join("leases.json");
+    let val = read_json_value(&path, json!({ "leases": [] }))?;
+    let list: Vec<FileLease> =
+        serde_json::from_value(val.get("leases").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("corrupt leases.json: {e}"))?;
+    Ok(find_conflicts(&list, patterns))
+}
+
+#[tauri::command]
+pub fn harness_lease_check(
+    lock: State<'_, HarnessLock>,
+    patterns: Vec<String>,
+) -> Result<Vec<LeaseConflict>, String> {
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    check_lease_conflicts(&patterns)
+}
+
 #[tauri::command]
 pub fn harness_budget_read(lock: State<'_, HarnessLock>) -> Result<Value, String> {
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
@@ -761,5 +812,19 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         assert!(patterns_overlap("src-tauri/**", "src-tauri/src/lib.rs"));
         assert!(patterns_overlap("src/main/*", "src/main/index.ts"));
         assert!(!patterns_overlap("src-tauri/src/lib.rs", "frontend-upgrade/src/App.tsx"));
+    }
+
+    #[test]
+    fn find_conflicts_reports_overlapping_owners() {
+        let leases = vec![FileLease {
+            task_id: "t-backend".into(),
+            agent_id: "ahnaf".into(),
+            patterns: vec!["src-tauri/**".into()],
+            claimed_at: 1,
+        }];
+        let hits = find_conflicts(&leases, &["src-tauri/src/lib.rs".into(), "README.md".into()]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].held_by_agent, "ahnaf");
+        assert_eq!(hits[0].held_by_task, "t-backend");
     }
 }

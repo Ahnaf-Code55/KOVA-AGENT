@@ -9,7 +9,7 @@ mod evals;
 mod events;
 mod features;
 mod fs_ops;
-mod harness;
+pub mod harness;
 mod hive;
 mod pty;
 mod relay;
@@ -115,6 +115,7 @@ pub fn run() {
             harness::harness_worktree_remove,
             harness::harness_check_loop,
             harness::harness_lease_list,
+            harness::harness_lease_check,
             harness::harness_lease_claim,
             harness::harness_lease_release,
             harness::harness_budget_read,
@@ -139,12 +140,14 @@ pub fn run() {
             evals::evals_run,
             evals::evals_history,
             evals::evals_compare,
+            evals::evals_benchmark_context,
             events::event_stream_start,
             events::event_stream_stop,
             events::event_stream_status,
             events::event_stream_recent,
             audit::audit_append,
             audit::audit_list,
+            audit::audit_stats,
             audit::audit_export,
             usage::usage_record,
             usage::usage_list,

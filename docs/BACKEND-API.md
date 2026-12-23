@@ -15,7 +15,9 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
   Strips ANSI codes, collapses repeated lines, prioritizes errors/warnings.
 - `ox_read_slice({ path, startLine, endLine, repoCwd? })` → `{ path, startLine, endLine, totalLines, content }`  
   Line-numbered file slice reader (blocks `..`, absolute escapes, and symlink escapes outside `repoCwd`; caps at 400 lines / 64 KB).
-- `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]`  
+- `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]` *(persistent disk index cache)*  
+- `ox_lease_check({ patterns })` → `{ ok, conflicts }` *(MCP `ox-ctx` tool)*
+- `ox_budget_status()` → `{ maxTurns, maxMinutes, maxCostUsd }` *(MCP `ox-ctx` tool; CLI also supports `ox-ctx --doctor`)*  
   Bounded symbol search (max 30 results).
 
 ## 2. Agent Harness Engine (`src-tauri/src/harness.rs`)
@@ -27,6 +29,7 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 - `harness_worktree_remove({ taskId, repoCwd? })` → `boolean`
 - `harness_check_loop({ history: string[] })` → `{ thrashing, pattern, advice }`
 - `harness_lease_list()` → `[{ taskId, agentId, patterns, claimedAt }]`
+- `harness_lease_check({ patterns })` → `[{ requestedPattern, heldByAgent, heldByTask, heldPattern }]`
 - `harness_lease_claim({ taskId, agentId, patterns })` → `FileLease[]` (rejects overlaps)
 - `harness_lease_release({ taskId })` → `FileLease[]`
 - `harness_budget_read()` / `harness_budget_write({ payload })` → `{ maxTurns, maxMinutes, maxCostUsd }`
@@ -74,11 +77,13 @@ All queries are strictly scoped by `workspaceId` so **Company** and **Personal**
   Runs built-in context/token-savings benchmarks (`repo_map`, `trim_output`, `symbol_search`) and persists up to 50 runs to `hive/eval-history.json`.
 - `evals_history()` → `EvalRun[]` (newest first)
 - `evals_compare({ baseId, candidateId })` → `{ passRateDeltaPct, durationDeltaMs, repoMapBytesDelta, trimSavedDeltaPct }`
+- `evals_benchmark_context({ repoCwd? })` → `{ repoCwd, filesScanned, repoMapBytes, firstCallMs, cachedCallMs, secondCallWasCached, trimSavedPct }`
 
 ## 9. Structured Audit Trail (`src-tauri/src/audit.rs`)
 Append-only JSONL log at `~/.local/share/kova-agent/audit.jsonl` (`0o600` perms).
 - `audit_append({ category, action, actor?, detail? })` → `AuditEntry`
 - `audit_list({ limit?, category? })` → `AuditEntry[]` (newest first, max 500)
+- `audit_stats()` → `{ totalEvents, earliestMs, latestMs, byCategory }`
 - `audit_export()` → raw JSONL string (last 5 MB)
 
 ## 10. Live Cost & Token Tracker (`src-tauri/src/usage.rs`, SQLite WAL)
