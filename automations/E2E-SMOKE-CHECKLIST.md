@@ -8,7 +8,7 @@ Owner: `@hsaif2208-a11y` (Automations lane). Backend contract source: `docs/BACK
 
 - [ ] Working tree on the release commit; note `git rev-parse --short HEAD` and shown app version (`app_info().version` / window).
 - [ ] Dependencies installed: `npm --prefix frontend-upgrade ci` if you need to build/test the UI.
-- [ ] Rust checks run on the release commit (Linux CI covers these; Windows requires an `icon.ico` under `src-tauri/icons/` for `tauri-build` — see Known gaps):
+- [ ] Rust checks run on the release commit (Linux CI covers these; Windows notes: icons are tracked since v0.8.12 / PR #53, and a debug desktop binary loads the Vite `devUrl` on `127.0.0.1:5173` — see Known gaps and the live driver below):
   ```bash
   cargo test --manifest-path src-tauri/Cargo.toml
   cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
@@ -150,9 +150,41 @@ cargo test --manifest-path src-tauri/Cargo.toml checkpoint
 | Result | `PASS / FAIL — list failed items` |
 | Notes / follow-ups | `<links>` |
 
-## Known gaps observed while writing this checklist (v0.8.11, 2026-12-24)
+### Recorded execution — 2026-12-24 (v0.8.12)
 
-- `src-tauri/icons/icon.ico` is not tracked, but `tauri-build` on Windows requires it during `cargo test`/`cargo build` (`icons/icon.ico not found; required for generating a Windows Resource file`). CI only runs Rust checks on Ubuntu. A local untracked copy of the legacy `build/icon.ico` unblocks Windows builds; the tracked fix belongs to the backend/CI lane (`@Ahnaf-Code55`).
+Full raw evidence: [`automations/evidence/e2e-smoke-2026-12-24.json`](evidence/e2e-smoke-2026-12-24.json). Driver: [`automations/e2e-cdp-driver.mjs`](e2e-cdp-driver.mjs). Run against a locally built debug `kova-agent.exe` (`app_info`: `KOVA AGENT 0.8.12`, `rust-tauri-v2`, `windows`/`x86_64`) with the Vite dev page on `127.0.0.1:5173`, driven over WebView2 CDP.
+
+| Field | Value |
+| --- | --- |
+| Date | 2026-12-24 (UTC+06) |
+| Commit / tag | base `c2abd22` (v0.8.12) + this smoke PR; local debug build |
+| OS / arch | Windows 11 Home 10.0.26300 x64 |
+| App build | debug `kova-agent.exe` + `frontend-upgrade` Vite dev server; local-only GNU build workaround (`crate-type = ["rlib"]`, restored; no repo change) |
+| Tester | `@hsaif2208-a11y` |
+| `smoke-check.mjs` | **6 pass, 0 fail, 0 skip** (exit 0) |
+| Result | **PASS** — all checked items below; relay restart-persistence and live untracked-collision negative case were not exercised this run (covered by unit tests) |
+| Cleanup | test vault secret deleted `true`; webhook stopped `true`; relay stopped `true`; SSE stopped `true`; lease released |
+
+| Area | Observed result |
+| --- | --- |
+| **ox-ctx** | `smoke-check.mjs`: `PASS ox-ctx --doctor` (`ox-ctx v0.8.11` binary built in this workspace; app `0.8.12`). |
+| **SSE (`48125`)** | `event_stream_start({port:48125})` → running, URL `http://127.0.0.1:48125/events`; `/health` 200 `{ok:true,running:true,port:48125}`; `/events` 200 `text/event-stream`, reflected `Access-Control-Allow-Origin: http://127.0.0.1:5173`, `Vary: Origin`; unlisted Origin → **403**; real IPC lease actions streamed `lease_claimed` + `lease_released` frames; `event_stream_recent` shows kinds in newest-first order; status after: `subscribers:1, buffered:3`. |
+| **Relay (`48120`)** | `relay_start({port:48120})` → running `127.0.0.1`, `authEnabled:false`; `/health` 200 `{ok:true,service:"kova-agent-relay-rust"}`; `POST /rooms/smoke-e2e-20261224/messages?workspace=qa` → **202**, message `workspaceId:"qa"`, `roomId`, body marker matched; `GET` same room/workspace contains marker; `GET ?workspace=personal` does **not** contain marker (isolation); IPC `relay_list_rooms` / `relay_list_messages` include room + marker. |
+| **Webhook (`47821`)** | Test vault secret `webhook_smoke-e2e-20261224` set (`present:true`); `webhook_server_start({port:47821})` running; `/health` 200 `{ok:true,backend:"rust"}`; wrong secret → **401** `unauthorized webhook`; correct secret → **202** `{ok:true,queued:true}`; `webhook_events_list()` newest event matched hook ID + payload marker; secret deleted and server stopped after. |
+| **Checkpoint** | Scratch git repo: `checkpoint_save` → `cp-1798057263410-1` (`smoke-e2e`); edit tracked `three` + untracked `keep me`; `checkpoint_restore` returned id; `tracked.txt` restored to `two\n`; `untracked.txt` preserved; `git log --oneline` still **1 commit** (history unpolluted); `refs/kova-checkpoints` contains id; `checkpoint_list` includes id. Collision negative case covered by Rust unit tests, not repeated live. |
+| **Evals (live IPC)** | `evals_benchmark_context`: 145 files, 12,264 bytes, first **200 ms**, cached **87 ms**, `secondCallWasCached:true`, trim saved **90.53607%**; `evals_run({label:"smoke-e2e-20261224"})`: **3/3 passed (100%)** — `repo_map` ok (145 files, 12,264 bytes capped), `trim_output` ok (90.5%, 1,511→143 B), `symbol_search` ok (30 hits), run duration 231 ms. |
+
+#### Reproduce the live run (Windows debug build)
+
+1. Start the frontend dev server (debug binary loads `devUrl` `http://127.0.0.1:5173`): `npm --prefix frontend-upgrade run dev`.
+2. Launch `src-tauri/target/debug/kova-agent.exe` with WebView2 remote debugging enabled:
+   `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222 --remote-allow-origins=*"`, `WEBVIEW2_USER_DATA_FOLDER=<temp folder>`.
+3. From the repo root run `node automations/e2e-cdp-driver.mjs automations/evidence/e2e-smoke-<date>.json`.
+   The driver connects over CDP, starts/stops SSE, relay, and webhook servers, runs `node automations/smoke-check.mjs` while they are live, executes the checkpoint round-trip on a temp git repo, runs `evals_benchmark_context` + `evals_run`, cleans up its test secret/lease/servers, and prints `result: PASS/FAIL`.
+
+## Known gaps observed while writing this checklist (v0.8.11, updated 2026-12-24)
+
+- ~~`src-tauri/icons/icon.ico` is not tracked~~ **Resolved by PR #53 (v0.8.12):** the desktop icon set (`icon.ico`, `icon.icns`, 32/128/256 PNGs) is now tracked and `tauri.conf.json` bundles it. Remaining Windows-GNU build caveat: linking the `cdylib` with MinGW ld can fail with `export ordinal too large`; the local smoke build used a temporary `crate-type = ["rlib"]` (reverted, not committed). Also stop running `ox-ctx.exe` MCP servers in `target/debug` before rebuilding — they lock `WebView2Loader.dll` that `tauri-build` copies. A debug desktop binary expects the Vite dev server on `127.0.0.1:5173` (used by the recorded run above).
 - The legacy Capabilities toggle / `src/shared/mcpCatalog.ts` no longer exists after the Electron cleanup; `docs/DESKTOP-CONTROL.md` was updated to describe the actual `desktop_control_status` IPC and host MCP registration.
 - `ox-ctx --doctor` checks only Claude, Cursor, Gemini, and Codex configs; it does not detect OpenCode MCP registration.
 - The **Webhook server** screen in `frontend-upgrade` now covers start/stop, hook secrets, and inbound event/payload inspection; the live HTTP checks in section 4 still require a running Tauri app (the renderer cannot probe `127.0.0.1:47821` directly under the CSP).
