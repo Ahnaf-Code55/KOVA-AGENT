@@ -22,6 +22,7 @@ export default function LiveDashboard() {
   const [conflicts, setConflicts] = useState<Conflict[] | null>(null);
   const [checkError, setCheckError] = useState('');
   const [revision, setRevision] = useState(0);
+  const [streamRevision, setStreamRevision] = useState(0);
 
   useEffect(() => {
     if (!available) return;
@@ -63,7 +64,7 @@ export default function LiveDashboard() {
       source?.close();
       // The server is shared with other consumers, so only close this subscription.
     };
-  }, [available]);
+  }, [available, streamRevision]);
 
   useEffect(() => {
     if (!available) return;
@@ -98,11 +99,11 @@ export default function LiveDashboard() {
   const verify = events.find(event => event.kind === 'verify_finished');
 
   return <main className="kova-diagnostics">
-    <header><div><h1>Live mission dashboard</h1><p>Harness activity and file ownership</p></div>
+    <header><div><h1>Live mission dashboard</h1><p>Global harness activity and file ownership across workspaces</p></div>
       <button type="button" disabled={!available} onClick={() => setRevision(value => value + 1)}>Refresh data</button></header>
     {!available ? <p role="status">Open the Tauri desktop app to connect to the harness.</p> : <>
       <p role="status">Event stream · {connection}</p>
-      {streamError && <p role="alert">{streamError}</p>}
+      {streamError && <p role="alert">{streamError} {connection === 'Disconnected' && <button type="button" onClick={() => setStreamRevision(value => value + 1)}>Retry connection</button>}</p>}
       {dataError && <p role="alert">Could not load harness data. {dataError}</p>}
       <section><h2>Recently observed tasks</h2>
         {activeTasks.length ? <ul>{activeTasks.map(task => <li key={task.id}>{String(task.payload.taskId)} · {task.actor}</li>)}</ul>
