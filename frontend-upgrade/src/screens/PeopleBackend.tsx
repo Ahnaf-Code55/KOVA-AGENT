@@ -17,6 +17,12 @@ import {
 } from '../comms';
 import type { CommsChannel, MessageRecord, PersonRecord } from '../comms';
 import { createRequestGate } from '../governorEvals';
+import {
+  bumpContactsRevision,
+  bumpMessagesRevision,
+  initialPeopleRevisions,
+} from '../peopleRevisions';
+import type { PeopleRevisions } from '../peopleRevisions';
 import './people.css';
 import './people-v1.css';
 
@@ -46,7 +52,7 @@ export default function PeopleBackend({
   const [people, setPeople] = useState<PersonRecord[] | null>(null);
   const [peopleLoading, setPeopleLoading] = useState(false);
   const [peopleError, setPeopleError] = useState('');
-  const [revision, setRevision] = useState(0);
+  const [revisions, setRevisions] = useState<PeopleRevisions>(initialPeopleRevisions);
   const [selectedId, setSelectedId] = useState('');
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
@@ -163,7 +169,7 @@ export default function PeopleBackend({
       if (gate.isCurrent(token)) setPeopleLoading(false);
     });
     return () => { gate.invalidate(); };
-  }, [workspaceId, revision]);
+  }, [workspaceId, revisions.contacts]);
 
   useEffect(() => {
     if (!workspaceId || !activeKey || !active) {
@@ -195,7 +201,7 @@ export default function PeopleBackend({
         : current);
     });
     return () => { gate.invalidate(); };
-  }, [workspaceId, activeKey, active]);
+  }, [workspaceId, activeKey, active, revisions.messages]);
 
   useEffect(() => () => {
     peopleGate.current.invalidate();
@@ -205,7 +211,11 @@ export default function PeopleBackend({
 
   function refresh() {
     setNotice('');
-    setRevision((value) => value + 1);
+    setRevisions(bumpContactsRevision);
+  }
+
+  function retryThreadMessages() {
+    setRevisions(bumpMessagesRevision);
   }
 
   async function addPerson(event: FormEvent<HTMLFormElement>) {
@@ -256,7 +266,7 @@ export default function PeopleBackend({
       setNewEmail('');
       setNewChannel('internal');
       setNotice(`Added ${result.name}.`);
-      setRevision((value) => value + 1);
+      setRevisions(bumpContactsRevision);
     } catch (reason) {
       if (gate.isCurrent(token)) setAddError(String(reason));
     } finally {
@@ -416,7 +426,7 @@ export default function PeopleBackend({
           <div className="people-day-pill">{selected.email || selected.id}</div>
           {messagesError ? <div className="pv-error" role="alert">
             <span>Could not load messages. {messagesError}</span>
-            <button type="button" className="people-btn primary" onClick={refresh} disabled={peopleLoading}>Retry messages</button>
+            <button type="button" className="people-btn primary" onClick={retryThreadMessages} disabled={peopleLoading}>Retry messages</button>
           </div>
             : messagesLoading || messages === null ? <div className="pv-thread-loading" role="status">
               <span className="pv-loading-label">Loading messages…</span>
