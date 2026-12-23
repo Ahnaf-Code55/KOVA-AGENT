@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/kova-banner.svg" alt="KOVA AGENT — Native Rust Multi-Agent Harness" width="100%" />
+  <img src="docs/kova-banner-v2.svg" alt="KOVA AGENT — Native Rust Multi-Agent Harness" width="100%" />
 
   <br /><br />
 
