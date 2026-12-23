@@ -5,6 +5,7 @@ import LiveDashboard from './screens/LiveDashboard';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
 import Checkpoints from './screens/Checkpoints';
+import RelayChat from './screens/RelayChat';
 import { isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import './style.css';
@@ -21,7 +22,8 @@ const initial: Record<Workspace, Channels> = {
   company: {'release-planning': [{author:'Maya',text:'Can we review the release scope?'},{author:'Ahnaf',text:'Yes, let’s do that. @Atlas can you put together a proposed plan based on the latest changes and share it here for review?'}], engineering: [], reviews: []},
   personal: {notes: [{author:'Ahnaf',text:'Welcome to my personal workspace.'}], projects: [], ideas: []}
 };
-const sections = ['Overview','Workspaces','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
+const sections = ['Overview','Workspaces','Relay chat','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
+const sectionIcons = ['⌂','▱','#','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
@@ -60,7 +62,7 @@ function App() {
   return <div className="app" data-theme={theme}>
     <header className="top">
       <div className="brand"><span className="brandmark">✕</span><div><strong>OFFICE-X</strong><small>by OQVIAN</small></div></div>
-      <nav className="topnav" aria-label="Main navigation">{sections.map((item,i)=><button className={section===item?'selected':''} onClick={()=>setSection(item)} key={item}><span aria-hidden="true">{['⌂','▱','✧','☑','▣','♙','◉','◫','⚙','↶','◇'][i]}</span> {item}</button>)}</nav>
+      <nav className="topnav" aria-label="Main navigation">{sections.map((item,i)=><button className={section===item?'selected':''} onClick={()=>setSection(item)} key={item}><span aria-hidden="true">{sectionIcons[i]}</span> {item}</button>)}</nav>
       <button className="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}><span aria-hidden="true">⌕</span> Search pages <kbd>⌘/Ctrl K</kbd></button>
       <button className="icon" aria-label="Notifications" onClick={()=>setNotice('No new demo notifications.')}>♧</button>
       <div className="profile"><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong>{available ? <button role="menuitem" onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button> : <><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button></>}<button role="menuitem" onClick={()=>{setTheme(theme==='light'?'dark':'light');localStorage.setItem('office-x-theme',theme==='light'?'dark':'light');setMenu(false)}}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
@@ -77,6 +79,7 @@ function App() {
       </div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}
+      {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} />}
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Overview'}><EmployeeOverview workspace={workspace} /></div>
