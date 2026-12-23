@@ -50,4 +50,4 @@ cd frontend-upgrade && npm ci && npm run dev
 
 ## License
 
-MIT License — see [`LICENSE`](LICENSE). Based on Munder Difflin (Chaitanya Giri).
+MIT License — see [`LICENSE`](LICENSE).
