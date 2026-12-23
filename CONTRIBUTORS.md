@@ -1,5 +1,5 @@
-# OFFICE-X contributors
+# Contributors — KOVA AGENT
 
-OFFICE-X contributors will be listed here as changes are accepted into the OQVIAN repository.
-The inherited Munder Difflin contributor record is preserved in
-[UPSTREAM_CONTRIBUTORS.md](./UPSTREAM_CONTRIBUTORS.md).
+- **Ahnaf-Code55** — Backend & Rust Harness
+- **TRahman2414** (Turjo) — Frontend UI
+- **hsaif2208-a11y** (Saif) — Team Contributor

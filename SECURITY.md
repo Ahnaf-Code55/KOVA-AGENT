@@ -1,42 +1,18 @@
-# Security Policy
+# Security Policy — KOVA AGENT
 
-OFFICE-X runs agent CLIs and tools on the user's machine. The optional shared
-office feature also opens libp2p connections for presence and end-to-end
-encrypted teammate messages. A self-hosted Circuit Relay v2 host forwards
-encrypted connections; it does not authenticate office membership or grant
-permissions. See [the shared-office architecture](./docs/ARCHITECTURE.md) and
-[relay deployment notes](./relay/README.md).
+## Supported Versions
 
-## Security boundaries
+Only the latest release on **`main`** receives security fixes (currently **`v0.8.8`**).
 
-- Renderer code has no direct Node.js access. Privileged operations pass through
-  narrow `contextBridge` APIs and are validated in the main process.
-- Shared-office peers must be explicitly pinned by public-key fingerprint.
-  Transport Peer IDs, message signatures, office IDs and replay protection are
-  checked before actions are dispatched.
-- The receiving device enforces its locally stored access level for every
-  teammate action. Terminal output sharing requires explicit per-member and
-  per-agent opt-in, and is disabled when access is downgraded or revoked.
-- Terminal output can contain credentials or other private data. It is encrypted
-  in transit, kept in memory for live delivery, and is not added to trigger
-  history.
-- A relay is a network exposure. Bind and publish only the addresses intended
-  for your deployment, persist its identity key with restrictive permissions,
-  terminate public WebSocket TLS at a correctly configured proxy, and enforce
-  host-level network controls.
+## Reporting a Vulnerability
 
-These controls do not replace review of the operating system, agent CLI,
-integrations, relay host, or the prompts and files agents can access.
+Please do **not** open a public issue for security vulnerabilities.  
+Report privately to the **OQVIAN** team via GitHub Security Advisories or email **`ifat@oqviangroup.com`**.
 
-## Reporting a vulnerability
+## Security Architecture (`src-tauri/`)
 
-Please do not post credentials, private keys, invite payloads, or an unpatched
-vulnerability in a public issue. Contact the OQVIAN project maintainers through
-your organization's private security channel and include reproduction steps,
-affected versions, and impact. Do not send live secrets with the report.
-
-## Supported versions
-
-Until OQVIAN publishes a release policy, security fixes are developed against
-the current OFFICE-X source branch. Treat locally built or unreleased versions
-as unsupported for production use.
+- **Fail-closed Webhook Server:** constant-time `x-md-webhook-secret` verification, `Host` header validation, `413 Payload Too Large` cap, vault-first secret lookup (`webhooks.rs`).
+- **Write-Only Secret Vault:** `~/.config/kova-agent/secrets.vault.json` created atomically with `0o600` permissions; raw secret values are never returned to the renderer (`secrets.rs`).
+- **Path & Symlink Containment:** `ox_read_slice` canonicalizes paths, rejects `..` traversal, absolute escapes, and symlinks pointing outside the repository root (`context.rs`).
+- **Trusted-Repo Execution Gate:** `harness_verify` executes checks only inside explicitly allowlisted directories in `trusted-repos.json` with a 60s timeout and 256 KB stream caps (`harness.rs`).
+- **Workspace Isolation:** `Company` and `Personal` workspaces use disjoint hive paths and workspace-scoped SQLite queries (`workspaces.rs`, `comms.rs`, `usage.rs`).
