@@ -254,6 +254,10 @@ export default function Evals() {
           <h2 id="evals-history-heading">Eval history</h2>
           <span className="kova-ops-meta">{runs.length} runs</span>
         </div>
+        {historyError && <div className="ops-alert" role="alert">
+          <span>Could not load eval history. {historyError}</span>
+          <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadHistory()} disabled={loading}>Retry history</button>
+        </div>}
         {loading && !runs.length ? <div className="ops-loading" role="status">
           <p className="ops-loading-label">Loading eval history…</p>
           <div className="ops-skeleton-stack" aria-hidden="true">
@@ -262,10 +266,6 @@ export default function Evals() {
             <span className="ops-skeleton ops-skeleton--row" />
           </div>
         </div>
-          : historyError && runs.length === 0 ? <div className="ops-alert" role="alert">
-            <span>Could not load eval history. {historyError}</span>
-            <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadHistory()} disabled={loading}>Retry history</button>
-          </div>
           : runs.length === 0 ? <p className="kova-ops-meta">No eval runs recorded yet.</p>
           : <div className="kova-ops-table-wrap"><table>
             <thead>

@@ -1,41 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createRequestGate } from '../governorEvals';
+import {
+  parseConflictList,
+  parseHandoffList,
+  parseLeaseList,
+} from '../liveDashboard';
+import type { Conflict, Handoff, Lease } from '../liveDashboard';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
 
 type HarnessEvent = { id: number; kind: string; actor: string; ts: number; payload: Record<string, unknown> };
-type Lease = { taskId: string; agentId: string; patterns: string[] };
-type Handoff = { taskId: string; fromAgent: string; toAgent: string; verifyStatus: string };
-type Conflict = { requestedPattern: string; heldByAgent: string; heldByTask: string };
 type StreamStatus = { running: boolean; url: string };
 const kinds = ['task_started', 'task_finished', 'lease_claimed', 'lease_released', 'verify_finished',
   'handoff_write', 'usage_ingested', 'breaker_tripped', 'breaker_recovered'];
-
-function isLease(value: unknown): value is Lease {
-  if (!value || typeof value !== 'object') return false;
-  const lease = value as Record<string, unknown>;
-  return typeof lease.taskId === 'string' && lease.taskId.length > 0 &&
-    typeof lease.agentId === 'string' && lease.agentId.length > 0 &&
-    Array.isArray(lease.patterns) && lease.patterns.every((pattern) => typeof pattern === 'string');
-}
-
-function isHandoff(value: unknown): value is Handoff {
-  if (!value || typeof value !== 'object') return false;
-  const handoff = value as Record<string, unknown>;
-  return typeof handoff.taskId === 'string' && handoff.taskId.length > 0 &&
-    typeof handoff.fromAgent === 'string' && typeof handoff.toAgent === 'string' &&
-    typeof handoff.verifyStatus === 'string';
-}
-
-function isConflict(value: unknown): value is Conflict {
-  if (!value || typeof value !== 'object') return false;
-  const conflict = value as Record<string, unknown>;
-  return typeof conflict.requestedPattern === 'string' &&
-    typeof conflict.heldByAgent === 'string' && typeof conflict.heldByTask === 'string';
-}
 
 export default function LiveDashboard() {
   const available = isTauri();
@@ -105,11 +85,10 @@ export default function LiveDashboard() {
     Promise.all([invoke<unknown>('harness_lease_list'), invoke<unknown>('harness_handoff_list')])
       .then(([leaseRaw, handoffRaw]) => {
         if (!gate.isCurrent(token)) return;
-        if (!Array.isArray(leaseRaw) || !Array.isArray(handoffRaw)) {
-          throw new Error('The backend returned malformed harness data.');
-        }
-        setLeases(leaseRaw.filter(isLease));
-        setHandoffs(handoffRaw.filter(isHandoff));
+        const nextLeases = parseLeaseList(leaseRaw);
+        const nextHandoffs = parseHandoffList(handoffRaw);
+        setLeases(nextLeases);
+        setHandoffs(nextHandoffs);
         setDataError('');
       }).catch(error => {
         if (gate.isCurrent(token)) setDataError(String(error));
@@ -139,8 +118,7 @@ export default function LiveDashboard() {
     try {
       const result = await invoke<unknown>('harness_lease_check', { patterns: requested });
       if (request !== checkRequest.current) return;
-      if (!Array.isArray(result)) throw new Error('The backend returned malformed lease conflicts.');
-      setConflicts(result.filter(isConflict));
+      setConflicts(parseConflictList(result));
     } catch (error) {
       if (request === checkRequest.current) setCheckError(String(error));
     } finally {
@@ -178,6 +156,7 @@ export default function LiveDashboard() {
       <div className="ops-status-strip">
         <div className="ops-stat">
           <span className="ops-stat-label">Event stream</span>
+          <span className="ops-sr-only" role="status" aria-live="polite">Event stream · {connection}</span>
           <div className="ops-stat-row">
             <span className="kova-ops-badge" data-state={streamTone}>{connection}</span>
             <span className="ops-stat-value">127.0.0.1:48125</span>

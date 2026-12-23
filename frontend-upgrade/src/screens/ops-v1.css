@@ -63,6 +63,18 @@
   text-transform: uppercase;
 }
 
+.ops-v1 .ops-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ── Headers ─────────────────────────────────────────────── */
 
 .kova-diagnostics.ops-v1 > header {
@@ -92,7 +104,7 @@
 /* ── Buttons, chips, badges ──────────────────────────────── */
 
 .ops-v1 .ops-btn,
-.ops-v1 .kova-ops button {
+.ops-v1.kova-ops button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -113,12 +125,12 @@
 }
 
 .ops-v1 .ops-btn:hover:not(:disabled),
-.ops-v1 .kova-ops button:hover:not(:disabled) {
+.ops-v1.kova-ops button:hover:not(:disabled) {
   background: var(--ops-hover);
 }
 
 .ops-v1 .ops-btn:disabled,
-.ops-v1 .kova-ops button:disabled {
+.ops-v1.kova-ops button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -130,19 +142,19 @@
   font-size: 11.5px;
 }
 
-.ops-v1 .kova-ops .kova-ops-primary {
+.ops-v1.kova-ops .kova-ops-primary {
   border-color: var(--ops-accent);
   background: var(--ops-accent);
   color: var(--ops-accent-ink);
   font-weight: 700;
 }
 
-.ops-v1 .kova-ops .kova-ops-primary:hover:not(:disabled) {
+.ops-v1.kova-ops .kova-ops-primary:hover:not(:disabled) {
   border-color: var(--accent-hover, var(--ops-accent));
   background: var(--accent-hover, var(--ops-accent));
 }
 
-.ops-v1 .kova-ops button:focus-visible,
+.ops-v1.kova-ops button:focus-visible,
 .ops-v1 .ops-btn:focus-visible,
 .ops-v1 input:focus-visible,
 .ops-v1 textarea:focus-visible,
@@ -304,9 +316,9 @@
   font-weight: 600;
 }
 
-.kova-diagnostics.ops-v1 .kova-ops input,
-.kova-diagnostics.ops-v1 .kova-ops textarea,
-.kova-diagnostics.ops-v1 .kova-ops select {
+.ops-v1.kova-ops input,
+.ops-v1.kova-ops textarea,
+.ops-v1.kova-ops select {
   width: 100%;
   padding: 7px 9px;
   border: 1px solid var(--ops-line);
@@ -318,13 +330,13 @@
   line-height: 1.45;
 }
 
-.kova-diagnostics.ops-v1 .kova-ops textarea {
+.ops-v1.kova-ops textarea {
   resize: vertical;
   min-height: 62px;
 }
 
-.kova-diagnostics.ops-v1 .kova-ops input::placeholder,
-.kova-diagnostics.ops-v1 .kova-ops textarea::placeholder {
+.ops-v1.kova-ops input::placeholder,
+.ops-v1.kova-ops textarea::placeholder {
   color: var(--ops-muted);
   opacity: 0.85;
 }
@@ -772,7 +784,7 @@
   }
 
   .ops-v1 .ops-btn,
-  .ops-v1 .kova-ops button,
+  .ops-v1.kova-ops button,
   .ops-v1 .kova-ops-meter > span {
     transition: none;
   }
