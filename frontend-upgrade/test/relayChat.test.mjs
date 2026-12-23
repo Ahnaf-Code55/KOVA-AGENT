@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   belongsToWorkspace,
+  createRelayChatState,
   formatRelayTime,
   isRelayMessage,
   isRelayStatus,
   isRoomMessage,
   isValidRoomId,
   mergeRelayMessages,
+  relayChatReducer,
   relayDateTime,
+  relayRoomKey,
 } from '../src/relayChat.ts';
 
 const message = (overrides = {}) => ({
@@ -20,6 +23,27 @@ const message = (overrides = {}) => ({
   sentAt: 1000,
   ...overrides,
 });
+
+const reduce = (state, ...actions) => actions.reduce(relayChatReducer, state);
+
+function loadedWorkspace(workspaceId, rooms, selected = rooms[0]) {
+  let state = createRelayChatState(workspaceId);
+  state = reduce(state,
+    { type: 'rooms_load_started', workspaceId },
+    { type: 'rooms_loaded', workspaceId, rooms },
+  );
+  if (selected && selected !== state.selectedRoom) {
+    state = reduce(state, { type: 'room_selected', room: selected });
+  }
+  return state;
+}
+
+function loadedRoom(state, workspaceId, roomId, messages) {
+  return reduce(state,
+    { type: 'history_load_started', workspaceId, roomId },
+    { type: 'history_loaded', workspaceId, roomId, messages },
+  );
+}
 
 test('room ids mirror the backend validation rule', () => {
   assert.equal(isValidRoomId('general'), true);
@@ -79,4 +103,267 @@ test('relay status and timestamps are validated defensively', () => {
   assert.equal(formatRelayTime(Number.NaN), 'Unknown time');
   assert.equal(relayDateTime(Number.POSITIVE_INFINITY), undefined);
   assert.equal(typeof relayDateTime(0), 'string');
+});
+
+test('delayed send responses after a room or workspace switch only touch the original room', () => {
+  let state = loadedWorkspace('company', ['general', 'random'], 'general');
+  const oldMessage = message({ id: 'old-1', roomId: 'general', body: 'old room history' });
+  const otherMessage = message({ id: 'other-1', roomId: 'random', body: 'newer room history' });
+  state = loadedRoom(state, 'company', 'general', [oldMessage]);
+  state = loadedRoom(state, 'company', 'random', [otherMessage]);
+
+  // Send from #general, then switch to #random while the send is still pending.
+  state = reduce(state,
+    { type: 'room_selected', room: 'general' },
+    { type: 'draft_changed', workspaceId: 'company', roomId: 'general', value: 'slow send' },
+    { type: 'send_started', workspaceId: 'company', roomId: 'general' },
+    { type: 'room_selected', room: 'random' },
+  );
+  const before = state;
+  assert.equal(state.selectedRoom, 'random');
+
+  const sent = message({ id: 'sent-1', roomId: 'general', sender: 'RAHAT', body: 'slow send', sentAt: 3000 });
+  state = reduce(state,
+    { type: 'send_succeeded', workspaceId: 'company', roomId: 'general', message: sent, sentRawBody: 'slow send' },
+    { type: 'send_finished', workspaceId: 'company', roomId: 'general' },
+  );
+
+  const randomKey = relayRoomKey('company', 'random');
+  const generalKey = relayRoomKey('company', 'general');
+  assert.equal(state.selectedRoom, 'random');
+  // The newer view is untouched: it keeps its own loaded history and phase.
+  assert.deepEqual(state.messagesByRoom[randomKey], before.messagesByRoom[randomKey]);
+  assert.equal(state.messagesByRoom[randomKey].phase, 'loaded');
+  assert.deepEqual(state.messagesByRoom[randomKey].items, [otherMessage]);
+  // The finished send landed in its original room only.
+  assert.deepEqual(state.messagesByRoom[generalKey].items.map(item => item.id), ['old-1', 'sent-1']);
+  assert.equal(state.messagesByRoom[generalKey].phase, 'loaded');
+  assert.equal(state.sending[generalKey] ?? false, false);
+  assert.equal(state.drafts[generalKey], '');
+});
+
+test('a delayed send error appears only in the room that sent it', () => {
+  let state = loadedWorkspace('company', ['general', 'random'], 'general');
+  state = loadedRoom(state, 'company', 'general', [message()]);
+  state = loadedRoom(state, 'company', 'random', [message({ id: 'r-1', roomId: 'random', body: 'random message' })]);
+
+  state = reduce(state,
+    { type: 'draft_changed', workspaceId: 'company', roomId: 'general', value: 'will fail' },
+    { type: 'send_started', workspaceId: 'company', roomId: 'general' },
+    { type: 'room_selected', room: 'random' },
+    { type: 'send_failed', workspaceId: 'company', roomId: 'general', error: 'relay offline' },
+    { type: 'send_finished', workspaceId: 'company', roomId: 'general' },
+  );
+
+  assert.equal(state.selectedRoom, 'random');
+  assert.equal(state.sendErrors[relayRoomKey('company', 'general')], 'relay offline');
+  assert.equal(state.sendErrors[relayRoomKey('company', 'random')] ?? '', '');
+  assert.equal(state.messagesByRoom[relayRoomKey('company', 'random')].phase, 'loaded');
+  // The failed draft is preserved for editing or retry.
+  assert.equal(state.drafts[relayRoomKey('company', 'general')], 'will fail');
+
+  // Editing the draft clears the error in that room.
+  state = reduce(state,
+    { type: 'draft_changed', workspaceId: 'company', roomId: 'general', value: 'will retry' },
+  );
+  assert.equal(state.sendErrors[relayRoomKey('company', 'general')] ?? '', '');
+  assert.equal(state.drafts[relayRoomKey('company', 'general')], 'will retry');
+});
+
+test('a delayed send finishing after a workspace switch cannot replace the new workspace view', () => {
+  let state = loadedWorkspace('company', ['general'], 'general');
+  state = loadedRoom(state, 'company', 'general', [message()]);
+  state = reduce(state,
+    { type: 'draft_changed', workspaceId: 'company', roomId: 'general', value: 'cross-workspace send' },
+    { type: 'send_started', workspaceId: 'company', roomId: 'general' },
+    // Switch workspace while the send is in flight.
+    { type: 'workspace_changed', workspaceId: 'personal' },
+    { type: 'rooms_load_started', workspaceId: 'personal' },
+    { type: 'rooms_loaded', workspaceId: 'personal', rooms: ['notes'] },
+  );
+  const personalKey = relayRoomKey('personal', 'notes');
+  const personalMessage = message({ id: 'p-1', workspaceId: 'personal', roomId: 'notes', body: 'personal note' });
+  state = loadedRoom(state, 'personal', 'notes', [personalMessage]);
+  const personalView = state.messagesByRoom[personalKey];
+
+  const sent = message({
+    id: 'sent-ws-1', workspaceId: 'company', roomId: 'general', sender: 'RAHAT',
+    body: 'cross-workspace send', sentAt: 4000,
+  });
+  state = reduce(state,
+    { type: 'send_succeeded', workspaceId: 'company', roomId: 'general', message: sent, sentRawBody: 'cross-workspace send' },
+    { type: 'send_finished', workspaceId: 'company', roomId: 'general' },
+  );
+
+  assert.equal(state.workspaceId, 'personal');
+  assert.equal(state.selectedRoom, 'notes');
+  // The new workspace view was never overwritten by the old workspace's send.
+  assert.deepEqual(state.messagesByRoom[personalKey], personalView);
+  assert.equal(state.messagesByRoom[personalKey].phase, 'loaded');
+  assert.deepEqual(state.messagesByRoom[personalKey].items, [personalMessage]);
+  assert.equal(state.sending[personalKey] ?? false, false);
+  assert.equal(state.sendErrors[personalKey] ?? '', '');
+  assert.deepEqual(
+    state.messagesByRoom[relayRoomKey('company', 'general')].items.map(item => item.id),
+    ['rel-1-1', 'sent-ws-1'],
+  );
+});
+
+test('drafts are scoped by workspace and room and survive pending sends', () => {
+  let state = loadedWorkspace('company', ['general', 'random'], 'general');
+  state = reduce(state,
+    { type: 'draft_changed', workspaceId: 'company', roomId: 'general', value: 'general draft' },
+    { type: 'room_selected', room: 'random' },
+  );
+  // Opening another room shows its own empty draft, not the previous room's.
+  assert.equal(state.drafts[relayRoomKey('company', 'random')] ?? '', '');
+  state = reduce(state,
+    { type: 'draft_changed', workspaceId: 'company', roomId: 'random', value: 'random draft' },
+    { type: 'workspace_changed', workspaceId: 'personal' },
+    { type: 'rooms_load_started', workspaceId: 'personal' },
+    { type: 'rooms_loaded', workspaceId: 'personal', rooms: ['notes'] },
+  );
+  // A switch to another workspace does not carry either draft over.
+  assert.equal(state.selectedRoom, 'notes');
+  assert.equal(state.drafts[relayRoomKey('personal', 'notes')] ?? '', '');
+  state = reduce(state,
+    { type: 'draft_changed', workspaceId: 'personal', roomId: 'notes', value: 'private draft' },
+    { type: 'workspace_changed', workspaceId: 'company' },
+    { type: 'rooms_load_started', workspaceId: 'company' },
+    { type: 'rooms_loaded', workspaceId: 'company', rooms: ['general', 'random'] },
+  );
+  assert.equal(state.selectedRoom, 'general');
+  assert.equal(state.drafts[relayRoomKey('company', 'general')], 'general draft');
+  assert.equal(state.drafts[relayRoomKey('company', 'random')], 'random draft');
+  assert.equal(state.drafts[relayRoomKey('personal', 'notes')], 'private draft');
+
+  // Typing more text while a send is pending is not lost when that send succeeds.
+  state = reduce(state,
+    { type: 'send_started', workspaceId: 'company', roomId: 'general' },
+    { type: 'draft_changed', workspaceId: 'company', roomId: 'general', value: 'general draft + follow-up' },
+    { type: 'send_succeeded', workspaceId: 'company', roomId: 'general', message: message({ id: 'sent-draft-1' }), sentRawBody: 'general draft' },
+    { type: 'send_finished', workspaceId: 'company', roomId: 'general' },
+  );
+  assert.equal(state.drafts[relayRoomKey('company', 'general')], 'general draft + follow-up');
+
+  // An unmodified draft is cleared when its send succeeds.
+  state = reduce(state,
+    { type: 'room_selected', room: 'random' },
+    { type: 'send_started', workspaceId: 'company', roomId: 'random' },
+    { type: 'send_succeeded', workspaceId: 'company', roomId: 'random', message: message({ id: 'sent-draft-2', roomId: 'random' }), sentRawBody: 'random draft' },
+    { type: 'send_finished', workspaceId: 'company', roomId: 'random' },
+  );
+  assert.equal(state.drafts[relayRoomKey('company', 'random')], '');
+  assert.equal(state.drafts[relayRoomKey('company', 'general')], 'general draft + follow-up');
+});
+
+test('live messages arriving while history is loading are kept and merged', () => {
+  let state = loadedWorkspace('company', ['general'], 'general');
+  state = reduce(state, { type: 'history_load_started', workspaceId: 'company', roomId: 'general' });
+
+  // Snapshot was taken before this live message arrived; the response is still pending.
+  const liveDuringLoad = message({ id: 'live-1', roomId: 'general', body: 'arrived during load', sentAt: 2000 });
+  state = reduce(state, { type: 'live_message', message: liveDuringLoad });
+  const generalKey = relayRoomKey('company', 'general');
+  assert.equal(state.messagesByRoom[generalKey].phase, 'loading');
+  assert.deepEqual(state.messagesByRoom[generalKey].items, [liveDuringLoad]);
+
+  const snapshot = [
+    message({ id: 'hist-1', roomId: 'general', body: 'from snapshot', sentAt: 1000 }),
+    message({ id: 'hist-2', roomId: 'general', body: 'also from snapshot', sentAt: 1500 }),
+  ];
+  state = reduce(state, { type: 'history_loaded', workspaceId: 'company', roomId: 'general', messages: snapshot });
+  assert.equal(state.messagesByRoom[generalKey].phase, 'loaded');
+  assert.deepEqual(
+    state.messagesByRoom[generalKey].items.map(item => item.id),
+    ['hist-1', 'hist-2', 'live-1'],
+  );
+
+  // A live message for a room with no history loaded yet is buffered too.
+  const liveNewRoom = message({ id: 'live-2', roomId: 'design', body: 'first in design', sentAt: 3000 });
+  state = reduce(state,
+    { type: 'live_message', message: liveNewRoom },
+    { type: 'room_selected', room: 'design' },
+    { type: 'history_load_started', workspaceId: 'company', roomId: 'design' },
+  );
+  assert.ok(state.roomsByWorkspace.company.rooms.includes('design'));
+  assert.deepEqual(state.messagesByRoom[relayRoomKey('company', 'design')].items, [liveNewRoom]);
+  state = reduce(state, { type: 'history_loaded', workspaceId: 'company', roomId: 'design', messages: [] });
+  assert.deepEqual(state.messagesByRoom[relayRoomKey('company', 'design')].items, [liveNewRoom]);
+  assert.equal(state.messagesByRoom[relayRoomKey('company', 'design')].phase, 'loaded');
+});
+
+test('room history loading refreshes keep loaded messages visible and do not cross rooms', () => {
+  let state = loadedWorkspace('company', ['general', 'random'], 'general');
+  const history = [message({ id: 'h-1' })];
+  state = loadedRoom(state, 'company', 'general', history);
+  state = reduce(state, { type: 'history_load_started', workspaceId: 'company', roomId: 'general' });
+  assert.equal(state.messagesByRoom[relayRoomKey('company', 'general')].phase, 'loaded');
+  assert.deepEqual(state.messagesByRoom[relayRoomKey('company', 'general')].items, history);
+
+  // A late response for a room the user left lands in that room's cache only.
+  state = reduce(state,
+    { type: 'room_selected', room: 'random' },
+    { type: 'history_load_started', workspaceId: 'company', roomId: 'random' },
+  );
+  const randomKey = relayRoomKey('company', 'random');
+  assert.equal(state.messagesByRoom[randomKey].phase, 'loading');
+  state = reduce(state, {
+    type: 'history_loaded', workspaceId: 'company', roomId: 'general',
+    messages: [message({ id: 'h-2', body: 'late', sentAt: 2000 })],
+  });
+  assert.equal(state.messagesByRoom[randomKey].phase, 'loading');
+  assert.deepEqual(state.messagesByRoom[randomKey].items, []);
+  assert.deepEqual(
+    state.messagesByRoom[relayRoomKey('company', 'general')].items.map(item => item.id),
+    ['h-1', 'h-2'],
+  );
+});
+
+test('an explicitly opened room is not replaced by a delayed room list response', () => {
+  let state = createRelayChatState('company');
+  state = reduce(state,
+    { type: 'rooms_load_started', workspaceId: 'company' },
+  );
+  assert.equal(state.roomsByWorkspace.company.status, 'loading');
+  // User opens an empty room by ID while relay_list_rooms is still pending.
+  state = reduce(state, { type: 'room_opened', workspaceId: 'company', room: 'ops' });
+  assert.equal(state.selectedRoom, 'ops');
+  assert.deepEqual(state.roomsByWorkspace.company.rooms, ['ops']);
+
+  // Delayed list response without the empty room must keep the opened room selected.
+  state = reduce(state, { type: 'rooms_loaded', workspaceId: 'company', rooms: ['general', 'random'] });
+  assert.equal(state.selectedRoom, 'ops');
+  assert.equal(state.roomsByWorkspace.company.status, 'loaded');
+  assert.deepEqual(state.roomsByWorkspace.company.rooms, ['general', 'ops', 'random']);
+
+  // Auto-selection still works when the user has not opened a room.
+  let fresh = createRelayChatState('company');
+  fresh = reduce(fresh,
+    { type: 'rooms_load_started', workspaceId: 'company' },
+    { type: 'rooms_loaded', workspaceId: 'company', rooms: ['general', 'random'] },
+  );
+  assert.equal(fresh.selectedRoom, 'general');
+
+  // A room opened in a workspace that is no longer active is ignored.
+  const personal = reduce(fresh,
+    { type: 'workspace_changed', workspaceId: 'personal' },
+    { type: 'room_opened', workspaceId: 'company', room: 'ops' },
+  );
+  assert.equal(personal.workspaceId, 'personal');
+  assert.equal(personal.selectedRoom, '');
+});
+
+test('a live room with no rooms loaded yet still appears and auto-selects', () => {
+  let state = createRelayChatState('company');
+  state = reduce(state,
+    { type: 'rooms_load_started', workspaceId: 'company' },
+    { type: 'rooms_loaded', workspaceId: 'company', rooms: [] },
+  );
+  assert.equal(state.selectedRoom, '');
+  const live = message({ id: 'live-first', roomId: 'general', body: 'hello relay', sentAt: 500 });
+  state = reduce(state, { type: 'live_message', message: live });
+  assert.equal(state.selectedRoom, 'general');
+  assert.deepEqual(state.roomsByWorkspace.company.rooms, ['general']);
+  assert.deepEqual(state.messagesByRoom[relayRoomKey('company', 'general')].items, [live]);
 });
