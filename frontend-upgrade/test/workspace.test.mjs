@@ -70,6 +70,43 @@ test('malformed workspace snapshots reject with a stable error', () => {
   }));
 });
 
+test('workspace snapshot shape edge cases reject malformed entries and enforce bounds', () => {
+  const malformed = /malformed workspace snapshot/;
+  const base = { activeId: 'company', active: { ...company }, workspaces: [{ ...company }, { ...personal }] };
+  assert.throws(() => parseWorkspaceSnapshot({ activeId: 'company', workspaces: [{ ...company }] }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, active: null }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, active: [] }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, activeId: 42 }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, activeId: 'company', workspaces: 'company' }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, workspaces: [null] }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, workspaces: [[]] }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, workspaces: [{ ...company, kind: 42 }] }), malformed);
+  assert.throws(() => parseWorkspaceSnapshot({ ...base, workspaces: [{ ...company, name: 42 }] }), malformed);
+
+  const maxWorkspaces = Array.from({ length: 32 }, (_, index) => ({
+    id: `ws-${index}`,
+    name: `Workspace ${index}`,
+    kind: 'company',
+  }));
+  assert.doesNotThrow(() => parseWorkspaceSnapshot({
+    activeId: 'ws-0',
+    active: maxWorkspaces[0],
+    workspaces: maxWorkspaces,
+  }));
+
+  const maxEmojiName = '😀'.repeat(64);
+  assert.doesNotThrow(() => parseWorkspaceSnapshot({
+    activeId: 'company',
+    active: { ...company, name: maxEmojiName },
+    workspaces: [{ ...company, name: maxEmojiName }],
+  }));
+  assert.throws(() => parseWorkspaceSnapshot({
+    activeId: 'company',
+    active: { ...company, name: `${maxEmojiName}😀` },
+    workspaces: [{ ...company, name: `${maxEmojiName}😀` }],
+  }), malformed);
+});
+
 test('snapshots whose active workspace is missing report it distinctly', () => {
   assert.throws(
     () => parseWorkspaceSnapshot({ activeId: 'ghost', active: { ...company, id: 'ghost' }, workspaces: [company, personal] }),
