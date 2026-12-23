@@ -60,7 +60,14 @@ export default function Governor() {
   const breakersGate = useRef(createRequestGate());
   const clisGate = useRef(createRequestGate());
   const budgetGate = useRef(createRequestGate());
+  const budgetCheckGate = useRef(createRequestGate());
   const reflectionsGate = useRef(createRequestGate());
+
+  function clearBudgetCheck() {
+    budgetCheckGate.current.invalidate();
+    setBudgetCheck(null);
+    setCheckingBudget(false);
+  }
 
   const loadBreakers = useCallback(async () => {
     if (!available) return;
@@ -142,6 +149,7 @@ export default function Governor() {
       breakersGate.current.invalidate();
       clisGate.current.invalidate();
       budgetGate.current.invalidate();
+      budgetCheckGate.current.invalidate();
       reflectionsGate.current.invalidate();
     };
   }, [available, loadBreakers, loadClis, loadBudget, loadReflections]);
@@ -197,11 +205,13 @@ export default function Governor() {
       if (!Number.isFinite(payload.maxCostUsd) || payload.maxCostUsd <= 0) {
         throw new Error('Max cost USD must be a positive number.');
       }
-      // Ignore any read that started before this save.
+      // Ignore any read or preflight check that started before this save.
       budgetGate.current.invalidate();
+      clearBudgetCheck();
       await invoke('harness_budget_write', { payload });
+      budgetGate.current.invalidate();
+      clearBudgetCheck();
       setBudget(payload);
-      setBudgetCheck(null);
       setBudgetMessage('Budget limits saved.');
     } catch (reason) {
       setBudgetError(String(reason));
@@ -213,6 +223,7 @@ export default function Governor() {
   async function runBudgetCheck(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!available || checkingBudget) return;
+    const token = budgetCheckGate.current.next();
     setCheckingBudget(true);
     setBudgetError('');
     try {
@@ -221,12 +232,14 @@ export default function Governor() {
         usedMinutes: Math.max(0, Number(usedMinutes) || 0),
         usedCostUsd: Math.max(0, Number(usedCost) || 0),
       });
+      if (!budgetCheckGate.current.isCurrent(token)) return;
       if (!isBudgetCheckResult(res)) throw new Error('Malformed budget check response.');
       setBudgetCheck(res);
     } catch (reason) {
+      if (!budgetCheckGate.current.isCurrent(token)) return;
       setBudgetError(String(reason));
     } finally {
-      setCheckingBudget(false);
+      if (budgetCheckGate.current.isCurrent(token)) setCheckingBudget(false);
     }
   }
 
@@ -333,18 +346,18 @@ export default function Governor() {
           <div className="kova-ops-fields">
             <div className="kova-ops-field">
               <label htmlFor="budget-turns">Max turns</label>
-              <input id="budget-turns" type="number" min={1} value={budget.maxTurns}
-                onChange={e => { setBudget(b => ({ ...b, maxTurns: Number(e.target.value) })); setBudgetMessage(''); }} />
+              <input id="budget-turns" type="number" min={1} value={budget.maxTurns} disabled={savingBudget}
+                onChange={e => { setBudget(b => ({ ...b, maxTurns: Number(e.target.value) })); setBudgetMessage(''); clearBudgetCheck(); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="budget-minutes">Max minutes</label>
-              <input id="budget-minutes" type="number" min={1} step="0.5" value={budget.maxMinutes}
-                onChange={e => { setBudget(b => ({ ...b, maxMinutes: Number(e.target.value) })); setBudgetMessage(''); }} />
+              <input id="budget-minutes" type="number" min={1} step="0.5" value={budget.maxMinutes} disabled={savingBudget}
+                onChange={e => { setBudget(b => ({ ...b, maxMinutes: Number(e.target.value) })); setBudgetMessage(''); clearBudgetCheck(); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="budget-cost">Max cost (USD)</label>
-              <input id="budget-cost" type="number" min={0.1} step="0.1" value={budget.maxCostUsd}
-                onChange={e => { setBudget(b => ({ ...b, maxCostUsd: Number(e.target.value) })); setBudgetMessage(''); }} />
+              <input id="budget-cost" type="number" min={0.1} step="0.1" value={budget.maxCostUsd} disabled={savingBudget}
+                onChange={e => { setBudget(b => ({ ...b, maxCostUsd: Number(e.target.value) })); setBudgetMessage(''); clearBudgetCheck(); }} />
             </div>
           </div>
           <div className="kova-ops-row">
@@ -359,17 +372,17 @@ export default function Governor() {
             <div className="kova-ops-field">
               <label htmlFor="check-turns">Simulated turns used</label>
               <input id="check-turns" type="number" min={0} value={usedTurns}
-                onChange={e => { setUsedTurns(e.target.value); setBudgetCheck(null); }} />
+                onChange={e => { setUsedTurns(e.target.value); clearBudgetCheck(); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="check-minutes">Simulated minutes used</label>
               <input id="check-minutes" type="number" min={0} step="0.5" value={usedMinutes}
-                onChange={e => { setUsedMinutes(e.target.value); setBudgetCheck(null); }} />
+                onChange={e => { setUsedMinutes(e.target.value); clearBudgetCheck(); }} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="check-cost">Simulated cost (USD)</label>
               <input id="check-cost" type="number" min={0} step="0.1" value={usedCost}
-                onChange={e => { setUsedCost(e.target.value); setBudgetCheck(null); }} />
+                onChange={e => { setUsedCost(e.target.value); clearBudgetCheck(); }} />
             </div>
           </div>
           <div className="kova-ops-meter" role="progressbar" aria-label="Turn usage" aria-valuenow={turnsPct} aria-valuemin={0} aria-valuemax={100}>

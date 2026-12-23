@@ -157,3 +157,21 @@ test('invalidate cancels in-flight requests so selection changes cannot apply st
   // The delayed response then resolves; the component ignores it.
   assert.equal(gate.isCurrent(pending) ? 'applied' : 'ignored', 'ignored');
 });
+
+test('refresh gate drops a delayed initial load after save, and cancels on unmount', () => {
+  const gate = createRequestGate();
+  const initial = gate.next();
+  // Save finishes and starts a newer refresh before the initial load arrives.
+  const afterSave = gate.next();
+  let visible = ['existing-secret', 'my-token'];
+  if (gate.isCurrent(initial)) visible = ['existing-secret'];
+  assert.deepEqual(visible, ['existing-secret', 'my-token']);
+  assert.equal(gate.isCurrent(afterSave), true);
+
+  // Unmount invalidates the pending post-save refresh too.
+  gate.invalidate();
+  assert.equal(gate.isCurrent(afterSave), false);
+  let appliedAfterUnmount = false;
+  if (gate.isCurrent(afterSave)) appliedAfterUnmount = true;
+  assert.equal(appliedAfterUnmount, false);
+});

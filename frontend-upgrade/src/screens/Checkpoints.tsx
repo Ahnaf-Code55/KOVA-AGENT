@@ -27,8 +27,10 @@ export default function Checkpoints() {
       setLoadedPath(repoCwd);
       setMessage(action === 'save' ? 'Checkpoint saved.' : action === 'restore' ? 'Checkpoint files applied. Review the working tree and staging area.' : 'Checkpoints loaded.');
     } catch (error) {
-      setItems([]);
-      setLoadedPath('');
+      if (action === 'list') {
+        setItems([]);
+        setLoadedPath('');
+      }
       setMessage(completed ? `Operation completed, but the checkpoint list could not be refreshed: ${String(error)}` : `Checkpoint operation failed: ${String(error)}`);
     } finally { setBusy(false); }
   }
