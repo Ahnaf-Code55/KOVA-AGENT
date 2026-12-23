@@ -1,0 +1,696 @@
+use crate::util::{hive_root, now_epoch_ms, read_json_capped, strip_ansi, write_json_atomic};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, State};
+
+const MAX_CHECK_BYTES: u64 = 256 * 1024;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_HARNESS_JSON_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Default)]
+pub struct HarnessLock(Mutex<()>);
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn resolve_repo_dir(repo_cwd: Option<String>) -> Result<PathBuf, String> {
+    if let Some(ref raw) = repo_cwd {
+        let p = PathBuf::from(raw.trim());
+        if p.is_dir() {
+            return Ok(p);
+        }
+    }
+    std::env::current_dir().map_err(|e| format!("cwd error: {e}"))
+}
+
+fn read_json_value(path: &Path, fallback: Value) -> Result<Value, String> {
+    read_json_capped(path, MAX_HARNESS_JSON_BYTES, fallback)
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredError {
+    pub file: String,
+    pub line: Option<u32>,
+    pub message: String,
+}
+
+fn parse_compiler_errors(raw: &str) -> Vec<StructuredError> {
+    let clean = strip_ansi(raw);
+    let mut out = Vec::new();
+    for line in clean.lines() {
+        let t = line.trim();
+        // TypeScript: path/file.ts(12,4): error TS2339: ...
+        if let Some(idx) = t.find("): error TS") {
+            let left = &t[..idx];
+            if let Some(p) = left.rfind('(') {
+                let file = left[..p].to_string();
+                let ln = left[p + 1..].split(',').next().and_then(|s| s.parse().ok());
+                out.push(StructuredError {
+                    file,
+                    line: ln,
+                    message: t[idx + 3..].trim().to_string(),
+                });
+                continue;
+            }
+        }
+        // Rust: --> src/foo.rs:12:5
+        if let Some(rest) = t.strip_prefix("--> ") {
+            let mut parts = rest.split(':');
+            let file = parts.next().unwrap_or("").to_string();
+            let ln = parts.next().and_then(|s| s.parse().ok());
+            if !file.is_empty() {
+                out.push(StructuredError {
+                    file,
+                    line: ln,
+                    message: "compiler diagnostic".to_string(),
+                });
+                continue;
+            }
+        }
+        // TypeScript colon format: src/foo.ts:12:4 - error TS...
+        if t.contains(" - error TS") {
+            let mut parts = t.splitn(2, " - ");
+            let loc = parts.next().unwrap_or("");
+            let msg = parts.next().unwrap_or(t).to_string();
+            let mut lp = loc.split(':');
+            let file = lp.next().unwrap_or(loc).to_string();
+            let ln = lp.next().and_then(|s| s.parse().ok());
+            out.push(StructuredError {
+                file,
+                line: ln,
+                message: msg,
+            });
+        }
+        if out.len() >= 25 {
+            break;
+        }
+    }
+    out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateCheckResult {
+    pub name: String,
+    pub ok: bool,
+    pub duration_ms: u64,
+    pub summary: String,
+    pub errors: Vec<StructuredError>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyReport {
+    pub ok: bool,
+    pub cwd: String,
+    pub checks: Vec<GateCheckResult>,
+}
+
+fn trusted_repos_path() -> Result<PathBuf, String> {
+    let base = dirs::config_dir().ok_or_else(|| "Unable to locate config dir".to_string())?;
+    Ok(base.join("office-x").join("trusted-repos.json"))
+}
+
+fn read_trusted_repos() -> Result<Vec<String>, String> {
+    let path = trusted_repos_path()?;
+    let val = read_json_value(&path, json!({ "repos": [] }))?;
+    let arr = val.get("repos").cloned().unwrap_or_else(|| json!([]));
+    serde_json::from_value(arr).map_err(|e| format!("corrupt trusted-repos.json: {e}"))
+}
+
+#[tauri::command]
+pub fn harness_trusted_repos_list(lock: State<'_, HarnessLock>) -> Result<Vec<String>, String> {
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    read_trusted_repos()
+}
+
+#[tauri::command]
+pub fn harness_trusted_repo_add(
+    lock: State<'_, HarnessLock>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let canonical = fs::canonicalize(path.trim())
+        .map_err(|e| format!("invalid repository path: {e}"))?;
+    if !canonical.is_dir() {
+        return Err("trusted repo path must be a directory".to_string());
+    }
+    let norm = canonical.to_string_lossy().to_string();
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let mut repos = read_trusted_repos()?;
+    if !repos.contains(&norm) {
+        if repos.len() >= 64 {
+            return Err("trusted repo limit reached".to_string());
+        }
+        repos.push(norm);
+        write_json_atomic(&trusted_repos_path()?, &json!({ "repos": repos }), MAX_HARNESS_JSON_BYTES)?;
+    }
+    Ok(repos)
+}
+
+#[tauri::command]
+pub fn harness_trusted_repo_remove(
+    lock: State<'_, HarnessLock>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let target = fs::canonicalize(path.trim())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.trim().to_string());
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let mut repos = read_trusted_repos()?;
+    repos.retain(|r| r != &target);
+    write_json_atomic(&trusted_repos_path()?, &json!({ "repos": repos }), MAX_HARNESS_JSON_BYTES)?;
+    Ok(repos)
+}
+
+fn read_stream_capped<R: Read>(mut reader: R) -> String {
+    let mut buf = Vec::new();
+    let _ = reader.by_ref().take(MAX_CHECK_BYTES).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+fn run_check(name: &str, prog: &str, args: &[&str], cwd: &Path) -> GateCheckResult {
+    let start = Instant::now();
+    let mut child = match Command::new(prog)
+        .args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return GateCheckResult {
+                name: name.to_string(),
+                ok: false,
+                duration_ms: start.elapsed().as_millis() as u64,
+                summary: format!("command failed: {e}"),
+                errors: Vec::new(),
+            };
+        }
+    };
+
+    let stdout_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || read_stream_capped(out))
+    });
+    let stderr_handle = child.stderr.take().map(|err| {
+        std::thread::spawn(move || read_stream_capped(err))
+    });
+
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if start.elapsed() >= CHECK_TIMEOUT {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let combined = format!("{stdout}\n{stderr}");
+    let ok = !timed_out && status.is_some_and(|s| s.success());
+    let errors = parse_compiler_errors(&combined);
+    let clean = strip_ansi(&combined);
+    let summary = if timed_out {
+        format!("timed out after {}s", CHECK_TIMEOUT.as_secs())
+    } else if ok {
+        "passed".to_string()
+    } else {
+        clean
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(6)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    GateCheckResult {
+        name: name.to_string(),
+        ok,
+        duration_ms: start.elapsed().as_millis() as u64,
+        summary,
+        errors,
+    }
+}
+
+/// Hard Verification Gate: runs safe fixed checks ONLY inside explicitly trusted
+/// repositories (`trusted-repos.json`) with a 60s timeout and 256 KB stream caps.
+#[tauri::command]
+pub fn harness_verify(
+    lock: State<'_, HarnessLock>,
+    repo_cwd: Option<String>,
+) -> Result<VerifyReport, String> {
+    let raw = repo_cwd
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "repo_cwd is required".to_string())?;
+    let dir = fs::canonicalize(&raw).map_err(|e| format!("invalid repo_cwd: {e}"))?;
+    if !dir.is_dir() {
+        return Err("repo_cwd is not a directory".to_string());
+    }
+    let dir_str = dir.to_string_lossy().to_string();
+    {
+        let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+        let trusted = read_trusted_repos()?;
+        if !trusted.iter().any(|r| r == &dir_str) {
+            return Err(
+                "repository is not trusted; add it via harness_trusted_repo_add first".to_string(),
+            );
+        }
+    }
+
+    let mut checks = Vec::new();
+    if dir.join("tsconfig.web.json").exists() {
+        checks.push(run_check(
+            "typecheck:web",
+            if cfg!(windows) { "npm.cmd" } else { "npm" },
+            &["run", "typecheck:web"],
+            &dir,
+        ));
+    }
+    if dir.join("src-tauri").join("Cargo.toml").exists() {
+        checks.push(run_check(
+            "cargo check",
+            "cargo",
+            &["check", "--manifest-path", "src-tauri/Cargo.toml"],
+            &dir,
+        ));
+    }
+    let ok = !checks.is_empty() && checks.iter().all(|c| c.ok);
+    Ok(VerifyReport {
+        ok,
+        cwd: dir_str,
+        checks,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    pub task_id: String,
+    pub path: String,
+    pub branch: String,
+}
+
+#[tauri::command]
+pub fn harness_worktree_list(repo_cwd: Option<String>) -> Result<Vec<WorktreeInfo>, String> {
+    let dir = resolve_repo_dir(repo_cwd)?;
+    let wt_dir = dir.join(".ox-worktrees");
+    if !wt_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&wt_dir).map_err(|e| format!("read_dir failed: {e}"))? {
+        let entry = entry.map_err(|e| format!("dir entry failed: {e}"))?;
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !meta.file_type().is_symlink() && meta.is_dir() {
+            let task_id = entry.file_name().to_string_lossy().to_string();
+            out.push(WorktreeInfo {
+                branch: format!("ox/{task_id}"),
+                task_id,
+                path: entry.path().to_string_lossy().to_string(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn harness_worktree_create(
+    task_id: String,
+    repo_cwd: Option<String>,
+) -> Result<WorktreeInfo, String> {
+    if !valid_id(&task_id) {
+        return Err("invalid task id (use letters, digits, -, _)".to_string());
+    }
+    let dir = resolve_repo_dir(repo_cwd)?;
+    let wt_root = dir.join(".ox-worktrees");
+    if wt_root.exists() {
+        let meta = fs::symlink_metadata(&wt_root).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err(".ox-worktrees must not be a symlink".to_string());
+        }
+    }
+    fs::create_dir_all(&wt_root).map_err(|e| format!("mkdir failed: {e}"))?;
+    let target = wt_root.join(&task_id);
+    if target.exists() {
+        return Err(format!("worktree already exists: {task_id}"));
+    }
+    let branch = format!("ox/{task_id}");
+    let out = Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            &branch,
+            "--",
+            target.to_str().ok_or("non-utf8 path")?,
+        ])
+        .current_dir(&dir)
+        .output()
+        .map_err(|e| format!("git worktree failed: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(WorktreeInfo {
+        task_id,
+        path: target.to_string_lossy().to_string(),
+        branch,
+    })
+}
+
+#[tauri::command]
+pub fn harness_worktree_remove(task_id: String, repo_cwd: Option<String>) -> Result<bool, String> {
+    if !valid_id(&task_id) {
+        return Err("invalid task id".to_string());
+    }
+    let dir = resolve_repo_dir(repo_cwd)?;
+    let target = dir.join(".ox-worktrees").join(&task_id);
+    if !target.exists() {
+        return Ok(false);
+    }
+    if fs::symlink_metadata(&target)
+        .map_err(|e| e.to_string())?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("refusing to remove symlink worktree".to_string());
+    }
+    let out = Command::new("git")
+        .args([
+            "worktree",
+            "remove",
+            "--force",
+            "--",
+            target.to_str().ok_or("non-utf8 path")?,
+        ])
+        .current_dir(&dir)
+        .output()
+        .map_err(|e| format!("git worktree remove failed: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(true)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopCheckResult {
+    pub thrashing: bool,
+    pub pattern: Option<String>,
+    pub advice: String,
+}
+
+/// Detects 3x repeated actions or alternating A/B/A/B thrashing loops.
+#[tauri::command]
+pub fn harness_check_loop(history: Vec<String>) -> LoopCheckResult {
+    let n = history.len();
+    if n >= 3 && history[n - 1] == history[n - 2] && history[n - 2] == history[n - 3] {
+        return LoopCheckResult {
+            thrashing: true,
+            pattern: Some(format!("repeat×3: {}", history[n - 1])),
+            advice: "Agent is repeating the same action. Interrupt, trim logs, and give a fresh hint or stronger model.".to_string(),
+        };
+    }
+    if n >= 4
+        && history[n - 1] == history[n - 3]
+        && history[n - 2] == history[n - 4]
+        && history[n - 1] != history[n - 2]
+    {
+        return LoopCheckResult {
+            thrashing: true,
+            pattern: Some(format!("oscillating: {} ⇄ {}", history[n - 2], history[n - 1])),
+            advice: "Agent is oscillating between two steps. Escalate to Blind Reviewer mode or reset worktree.".to_string(),
+        };
+    }
+    LoopCheckResult {
+        thrashing: false,
+        pattern: None,
+        advice: "No loop detected.".to_string(),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLease {
+    pub task_id: String,
+    pub agent_id: String,
+    pub patterns: Vec<String>,
+    pub claimed_at: u64,
+}
+
+#[tauri::command]
+pub fn harness_lease_list(lock: State<'_, HarnessLock>) -> Result<Vec<FileLease>, String> {
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let path = hive_root()?.join("leases.json");
+    let val = read_json_value(&path, json!({ "leases": [] }))?;
+    let arr = val.get("leases").cloned().unwrap_or_else(|| json!([]));
+    serde_json::from_value(arr).map_err(|e| format!("invalid leases: {e}"))
+}
+
+fn normalize_pattern(p: &str) -> String {
+    let mut s = p.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+fn patterns_overlap(a: &str, b: &str) -> bool {
+    let na = normalize_pattern(a);
+    let nb = normalize_pattern(b);
+    if na == nb {
+        return true;
+    }
+    let pa = na.trim_end_matches("/**").trim_end_matches("/*");
+    let pb = nb.trim_end_matches("/**").trim_end_matches("/*");
+    pa == pb || na.starts_with(&format!("{pb}/")) || nb.starts_with(&format!("{pa}/"))
+}
+
+#[tauri::command]
+pub fn harness_lease_claim(
+    lock: State<'_, HarnessLock>,
+    task_id: String,
+    agent_id: String,
+    patterns: Vec<String>,
+) -> Result<Vec<FileLease>, String> {
+    if !valid_id(&task_id) || !valid_id(&agent_id) {
+        return Err("invalid task_id or agent_id".to_string());
+    }
+    let clean_patterns: Vec<String> = patterns
+        .into_iter()
+        .map(|s| normalize_pattern(&s))
+        .filter(|s| !s.is_empty())
+        .take(32)
+        .collect();
+    if clean_patterns.is_empty() {
+        return Err("at least one file pattern is required".to_string());
+    }
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let path = hive_root()?.join("leases.json");
+    let val = read_json_value(&path, json!({ "leases": [] }))?;
+    let mut list: Vec<FileLease> =
+        serde_json::from_value(val.get("leases").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("corrupt leases.json: {e}"))?;
+
+    if list.len() >= 100 && !list.iter().any(|l| l.task_id == task_id) {
+        return Err("lease limit reached".to_string());
+    }
+    for existing in &list {
+        if existing.task_id == task_id {
+            continue;
+        }
+        for p in &clean_patterns {
+            if existing.patterns.iter().any(|ep| patterns_overlap(ep, p)) {
+                return Err(format!(
+                    "conflict: '{p}' overlaps lease held by {} ({})",
+                    existing.agent_id, existing.task_id
+                ));
+            }
+        }
+    }
+    list.retain(|l| l.task_id != task_id);
+    list.push(FileLease {
+        task_id,
+        agent_id,
+        patterns: clean_patterns,
+        claimed_at: now_epoch_ms(),
+    });
+    write_json_atomic(&path, &json!({ "leases": list }), MAX_HARNESS_JSON_BYTES)?;
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn harness_lease_release(
+    lock: State<'_, HarnessLock>,
+    task_id: String,
+) -> Result<Vec<FileLease>, String> {
+    if !valid_id(&task_id) {
+        return Err("invalid task_id".to_string());
+    }
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let path = hive_root()?.join("leases.json");
+    let val = read_json_value(&path, json!({ "leases": [] }))?;
+    let mut list: Vec<FileLease> =
+        serde_json::from_value(val.get("leases").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("corrupt leases.json: {e}"))?;
+    list.retain(|l| l.task_id != task_id);
+    write_json_atomic(&path, &json!({ "leases": list }), MAX_HARNESS_JSON_BYTES)?;
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn harness_budget_read(lock: State<'_, HarnessLock>) -> Result<Value, String> {
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let path = hive_root()?.join("budgets.json");
+    read_json_value(
+        &path,
+        json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }),
+    )
+}
+
+#[tauri::command]
+pub fn harness_budget_write(lock: State<'_, HarnessLock>, payload: Value) -> Result<Value, String> {
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let path = hive_root()?.join("budgets.json");
+    write_json_atomic(&path, &payload, MAX_HARNESS_JSON_BYTES)?;
+    Ok(payload)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffPacket {
+    pub task_id: String,
+    pub from_agent: String,
+    pub to_agent: String,
+    pub goal: String,
+    pub files_changed: Vec<String>,
+    pub verify_status: String,
+    pub open_risks: Vec<String>,
+    pub next_step: String,
+    pub created_at: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn harness_handoff_write(
+    lock: State<'_, HarnessLock>,
+    task_id: String,
+    from_agent: String,
+    to_agent: String,
+    goal: String,
+    files_changed: Vec<String>,
+    verify_status: String,
+    open_risks: Option<Vec<String>>,
+    next_step: String,
+) -> Result<HandoffPacket, String> {
+    if !valid_id(&task_id) {
+        return Err("invalid task_id".to_string());
+    }
+    let packet = HandoffPacket {
+        task_id,
+        from_agent: from_agent.trim().chars().take(64).collect(),
+        to_agent: to_agent.trim().chars().take(64).collect(),
+        goal: goal.trim().chars().take(500).collect(),
+        files_changed: files_changed
+            .into_iter()
+            .take(50)
+            .map(|s| s.trim().chars().take(200).collect())
+            .collect(),
+        verify_status: verify_status.trim().chars().take(32).collect(),
+        open_risks: open_risks
+            .unwrap_or_default()
+            .into_iter()
+            .take(20)
+            .map(|s| s.trim().chars().take(240).collect())
+            .collect(),
+        next_step: next_step.trim().chars().take(500).collect(),
+        created_at: now_epoch_ms(),
+    };
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let path = hive_root()?.join("handoffs.json");
+    let val = read_json_value(&path, json!({ "handoffs": [] }))?;
+    let mut list: Vec<HandoffPacket> =
+        serde_json::from_value(val.get("handoffs").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("corrupt handoffs.json: {e}"))?;
+    list.push(packet.clone());
+    if list.len() > 100 {
+        let drop_n = list.len() - 100;
+        list.drain(0..drop_n);
+    }
+    write_json_atomic(&path, &json!({ "handoffs": list }), MAX_HARNESS_JSON_BYTES)?;
+    crate::audit::record_event(
+        "harness",
+        "handoff_write",
+        &packet.from_agent,
+        json!({ "taskId": packet.task_id, "to": packet.to_agent, "status": packet.verify_status }),
+    );
+    Ok(packet)
+}
+
+#[tauri::command]
+pub fn harness_handoff_list(
+    lock: State<'_, HarnessLock>,
+    task_id: Option<String>,
+) -> Result<Vec<HandoffPacket>, String> {
+    let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    let path = hive_root()?.join("handoffs.json");
+    let val = read_json_value(&path, json!({ "handoffs": [] }))?;
+    let mut list: Vec<HandoffPacket> =
+        serde_json::from_value(val.get("handoffs").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("corrupt handoffs.json: {e}"))?;
+    if let Some(ref tid) = task_id {
+        let t = tid.trim();
+        if !t.is_empty() {
+            list.retain(|h| h.task_id == t);
+        }
+    }
+    list.reverse();
+    Ok(list)
+}
+
+/// Low-CPU background cron ticker checking `<hive>/routines.json` once per minute.
+pub fn spawn_routine_scheduler(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let Ok(root) = hive_root() else { continue };
+        let path = root.join("routines.json");
+        let Ok(val) = read_json_value(&path, json!({ "routines": [] })) else {
+            continue;
+        };
+        if let Some(arr) = val.get("routines").and_then(|v| v.as_array()) {
+            let active = arr
+                .iter()
+                .filter(|r| r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
+                .count();
+            if active > 0 {
+                let _ = app.emit(
+                    "routine:tick",
+                    json!({ "activeCount": active, "checkedAt": now_epoch_ms() }),
+                );
+            }
+        }
+    });
+}

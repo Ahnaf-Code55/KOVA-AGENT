@@ -1,0 +1,103 @@
+# KOVA AGENT Backend API (`src-tauri/`)
+
+Frontend owner: **Turjo (`TRahman2414`)** (`src/renderer/**`)  
+Backend owner: **`src-tauri/**`** (Rust / Tauri v2)
+
+All commands are invoked via `window.__TAURI_INTERNALS__.invoke(cmd, args)` (or `window.cth.*`).
+
+## 1. Context Engine (`src-tauri/src/context.rs` + `ox-ctx` MCP binary) — Token Savings
+Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx`
+- One-click setup: `ox-ctx --install claude | codex | cursor | gemini` (creates `.ox-bak` backup, preserves existing servers)
+- Print snippets: `ox-ctx --print-config`
+- `ox_repo_map({ repoCwd?, maxBytes? })` → `{ filesScanned, bytes, truncated, map }`  
+  Deterministic, byte-stable repo map (files + top-level symbols) sorted for prompt caching.
+- `ox_trim_output({ raw, maxLines? })` → `{ originalBytes, trimmedBytes, savedPct, output }`  
+  Strips ANSI codes, collapses repeated lines, prioritizes errors/warnings.
+- `ox_read_slice({ path, startLine, endLine, repoCwd? })` → `{ path, startLine, endLine, totalLines, content }`  
+  Line-numbered file slice reader (blocks `..`, absolute escapes, and symlink escapes outside `repoCwd`; caps at 400 lines / 64 KB).
+- `ox_symbol_search({ query, repoCwd? })` → `[{ file, line, signature }]`  
+  Bounded symbol search (max 30 results).
+
+## 2. Agent Harness Engine (`src-tauri/src/harness.rs`)
+- `harness_trusted_repos_list()` / `harness_trusted_repo_add({ path })` / `harness_trusted_repo_remove({ path })`  
+  Explicit allowlist (`~/.config/office-x/trusted-repos.json`) required before `harness_verify` runs `npm`/`cargo`.
+- `harness_verify({ repoCwd })` → `{ ok, cwd, checks: [{ name, ok, durationMs, summary, errors }] }` (60s timeout, 256 KB stream cap)
+- `harness_worktree_list({ repoCwd? })` → `[{ taskId, path, branch }]`
+- `harness_worktree_create({ taskId, repoCwd? })` → `{ taskId, path, branch }`
+- `harness_worktree_remove({ taskId, repoCwd? })` → `boolean`
+- `harness_check_loop({ history: string[] })` → `{ thrashing, pattern, advice }`
+- `harness_lease_list()` → `[{ taskId, agentId, patterns, claimedAt }]`
+- `harness_lease_claim({ taskId, agentId, patterns })` → `FileLease[]` (rejects overlaps)
+- `harness_lease_release({ taskId })` → `FileLease[]`
+- `harness_budget_read()` / `harness_budget_write({ payload })` → `{ maxTurns, maxMinutes, maxCostUsd }`
+- `harness_handoff_write({ taskId, fromAgent, toAgent, goal, filesChanged, verifyStatus, openRisks?, nextStep })` → `HandoffPacket`  
+  Structured agent-to-agent handoffs persisted to `hive/handoffs.json` (last 100, logs to `audit.jsonl`).
+- `harness_handoff_list({ taskId? })` → `HandoffPacket[]` (newest first)
+- Background event emitted every 60s when routines are enabled: `routine:tick`
+
+## 3. Webhook Server (`src-tauri/src/webhooks.rs`)
+- `webhook_server_status()` → `{ running, port, url, eventCount }`
+- `webhook_server_start({ port? })` → `WebhookServerStatus` (binds `127.0.0.1:47821`)
+- `webhook_server_stop()` → `WebhookServerStatus`
+- `webhook_events_list()` → `[{ id, hookId, receivedAt, payload }]`
+- Inbound HTTP: `GET /health`, `POST /hooks/<id>` (verifies `x-md-webhook-secret` in constant time)
+- Event emitted on receipt: `webhook:inbound`
+
+## 4. Write-Only Secret Vault (`src-tauri/src/secrets.rs`)
+- `secrets_list()` → `[{ name, present, updatedAt }]` (never returns secret values)
+- `secrets_set({ name, value })` → `{ name, present, updatedAt }` (`0o600` file perms)
+- `secrets_delete({ name })` → `boolean`
+
+## 5. Desktop Control (`src-tauri/src/desktop.rs`)
+- `desktop_control_status({ id: "deskdive" | "freefall" })` → `{ id, installed, path, doctorOk, doctorSummary, installHint }`
+
+## 6. Workspaces — Company vs Personal Isolation (`src-tauri/src/workspaces.rs`)
+- `workspace_list()` → `{ activeId, active, workspaces: [{ id, name, kind: "company" | "personal", hiveDir, createdAt }] }`
+- `workspace_switch({ id })` → `WorkspaceSnapshot`
+- `workspace_create({ id, name, kind })` → `WorkspaceSnapshot` (creates isolated `~/.office-x/workspaces/<id>/hive`)
+
+## 7. People, Messaging & Meeting Room (`src-tauri/src/comms.rs`, SQLite WAL)
+All queries are strictly scoped by `workspaceId` so **Company** and **Personal** data never mix.
+- `people_list({ workspaceId })` → `[{ workspaceId, id, name, role, email, channel, updatedAt }]`
+- `people_upsert({ workspaceId, id, name, role?, email?, channel? })` → `PersonRecord`
+- `messages_list({ workspaceId, personId, limit? })` → `[{ id, workspaceId, personId, channel, direction, body, deliveryStatus, createdAt }]`
+- `messages_send({ workspaceId, personId, channel?, body, subject? })` → `MessageRecord`  
+  - `channel: "email"` sends **real email** when `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` (optional `SMTP_PORT`, `SMTP_FROM`) are set in the Secret Vault (passed via stdin JSON, never argv/env). Otherwise stays honestly marked `deliveryStatus: "queued"`.
+  - Other external channels stay `"queued"` until wired.
+- `smtp_status()` → `{ configured, hostPresent, userPresent, passPresent, fromAddrPresent }` (never returns credentials)
+- `meetings_list({ workspaceId })` → `[{ id, workspaceId, title, status, participants, notes, createdAt }]`
+- `meetings_create({ workspaceId, title, participants? })` → `MeetingRecord`
+- `meetings_add_note({ workspaceId, meetingId, note })` → `boolean`
+
+## 8. Eval & Benchmark Runner (`src-tauri/src/evals.rs`)
+- `evals_run({ repoCwd?, label? })` → `{ id, label, passed, total, passRatePct, durationMs, repoMapBytes, trimSavedPct, cases }`  
+  Runs built-in context/token-savings benchmarks (`repo_map`, `trim_output`, `symbol_search`) and persists up to 50 runs to `hive/eval-history.json`.
+- `evals_history()` → `EvalRun[]` (newest first)
+- `evals_compare({ baseId, candidateId })` → `{ passRateDeltaPct, durationDeltaMs, repoMapBytesDelta, trimSavedDeltaPct }`
+
+## 9. Structured Audit Trail (`src-tauri/src/audit.rs`)
+Append-only JSONL log at `~/.local/share/office-x/audit.jsonl` (`0o600` perms).
+- `audit_append({ category, action, actor?, detail? })` → `AuditEntry`
+- `audit_list({ limit?, category? })` → `AuditEntry[]` (newest first, max 500)
+- `audit_export()` → raw JSONL string (last 5 MB)
+
+## 10. Live Cost & Token Tracker (`src-tauri/src/usage.rs`, SQLite WAL)
+Workspace-isolated usage database at `~/.local/share/office-x/usage.db`.
+- `usage_record({ workspaceId, agentId, model, taskId?, inputTokens, outputTokens, cacheReadTokens?, costUsd? })` → `UsageRecord`
+- `usage_list({ workspaceId, limit? })` → `UsageRecord[]` (newest first, max 500)
+- `usage_summary({ workspaceId, sinceMs? })` → `{ turns, inputTokens, outputTokens, cacheReadTokens, totalTokens, cacheHitPct, totalCostUsd, byAgent, byModel }`
+
+## 11. Native Rust Relay Service (`src-tauri/src/relay.rs`)
+Lightweight local Shared Office room relay (`127.0.0.1:48120`, emits `relay:message` event).
+- `relay_status()` → `{ running, port, url, rooms, totalMessages }`
+- `relay_start({ port? })` → `RelayStatus`
+- `relay_stop()` → `RelayStatus`
+- HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages`, `POST /rooms/<id>/messages`
+
+## 12. Core (`config.rs`, `fs_ops.rs`, `pty.rs`, `hive.rs`, `db.rs`, `features.rs`)
+- Config: `config_read`, `config_write`
+- FS: `fs_list_dir`, `fs_read_text`, `fs_write_text`, `fs_stat`
+- PTY: `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, `pty_list` (events: `pty:data:<id>`, `pty:exit:<id>`)
+- Hive: `hive_health`, `hive_list_agents`, `hive_board`, `hive_read_memory`, `hive_read_tasks`, `hive_write_tasks`
+- SQLite: `history_add`, `history_list`, `team_list_members`
+- Features: `git_diff_summary`, `routines_read`, `routines_write`, `replay_read`, `replay_append`

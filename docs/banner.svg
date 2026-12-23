@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-labelledby="title desc">
+  <title id="title">OFFICE-X</title>
+  <desc id="desc">A desktop office for AI agents and real teammates.</desc>
+  <rect width="1280" height="400" fill="#101a35"/>
+  <path d="M0 318h1280M0 334h1280M160 0v400M176 0v400M1096 0v400M1112 0v400" stroke="#16428b" stroke-width="2" opacity=".65"/>
+  <image href="brand-assets/officex-logo.svg" x="90" y="70" width="250" height="250"/>
+  <text x="392" y="190" fill="#f5f3ec" font-family="system-ui,sans-serif" font-size="74" font-weight="800" letter-spacing="6">OFFICE-X</text>
+  <text x="398" y="245" fill="#24c8ee" font-family="ui-monospace,monospace" font-size="24" letter-spacing="3">YOUR AGENTS. YOUR TEAM. ONE OFFICE.</text>
+  <text x="398" y="290" fill="#d2ddf4" font-family="system-ui,sans-serif" font-size="21">A desktop workspace by OQVIAN</text>
+</svg>

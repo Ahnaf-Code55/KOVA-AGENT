@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OFFICE-X vs munder-difflin 0.6.1 — Have / Don't Have</title>
+  <style>
+    :root {
+      --bg: #0c0e12;
+      --surface: #141820;
+      --surface-2: #1a1f2a;
+      --border: #262d3b;
+      --text: #eef1f7;
+      --muted: #8b95a8;
+      --accent: #6aa7ff;
+      --have: #22c55e;
+      --have-bg: rgba(34, 197, 94, 0.12);
+      --both: #38bdf8;
+      --both-bg: rgba(56, 189, 248, 0.12);
+      --miss: #f59e0b;
+      --miss-bg: rgba(245, 158, 11, 0.12);
+      --sec: #fb7185;
+      --sec-bg: rgba(251, 113, 133, 0.13);
+      --removed: #a78bfa;
+      --removed-bg: rgba(167, 139, 250, 0.12);
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background:
+        radial-gradient(900px 500px at 12% -10%, rgba(106, 167, 255, 0.12), transparent 60%),
+        radial-gradient(800px 480px at 90% 0%, rgba(34, 197, 94, 0.08), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+    }
+
+    .wrap {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 28px;
+    }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    h1 {
+      font-size: clamp(26px, 3.6vw, 40px);
+      line-height: 1.1;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      margin: 8px 0 0;
+      max-width: 680px;
+      font-size: 15px;
+    }
+
+    .version-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+    .version-pill .v-old { color: var(--have); }
+    .version-pill .arrow { color: var(--muted); }
+    .version-pill .v-new { color: var(--miss); }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .stat .label {
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      font-family: var(--mono);
+    }
+    .stat .val {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-top: 4px;
+    }
+    .stat .hint {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .stat.ahead .val { color: var(--have); }
+    .stat.behind .val { color: var(--miss); }
+    .stat.conflict .val { color: var(--sec); }
+    .stat.both .val { color: var(--both); }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 22px;
+      padding: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      position: sticky;
+      top: 12px;
+      z-index: 10;
+      backdrop-filter: blur(12px);
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      font-family: var(--sans);
+    }
+    .tab:hover { color: var(--text); background: var(--surface-2); }
+    .tab.active {
+      color: var(--text);
+      background: var(--surface-2);
+      border-color: var(--border);
+    }
+    .tab .count {
+      margin-left: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      opacity: 0.75;
+    }
+
+    .search-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      min-width: 220px;
+      max-width: 320px;
+    }
+
+    input[type="search"] {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      outline: none;
+    }
+    input[type="search"]:focus { border-color: var(--accent); }
+
+    .columns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+    @media (max-width: 900px) {
+      .columns { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.015);
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .dot.have { background: var(--have); box-shadow: 0 0 10px rgba(34, 197, 94, 0.6); }
+    .dot.miss { background: var(--miss); box-shadow: 0 0 10px rgba(245, 158, 11, 0.6); }
+    .dot.both { background: var(--both); box-shadow: 0 0 10px rgba(56, 189, 248, 0.5); }
+
+    .panel-body {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 14px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      transition: border-color 0.15s ease, transform 0.12s ease;
+    }
+    .item:hover {
+      border-color: #364155;
+      transform: translateY(-1px);
+    }
+    .item.hidden { display: none; }
+    .item.selected {
+      border-color: var(--accent);
+      background: rgba(106, 167, 255, 0.08);
+    }
+
+    .item input[type="checkbox"] {
+      margin-top: 3px;
+      accent-color: var(--accent);
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .item-content { flex: 1; min-width: 0; }
+    .item-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .item-title {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .item-desc {
+      color: var(--muted);
+      font-size: 12.5px;
+      margin: 0;
+    }
+
+    .badge {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .b-have { color: var(--have); background: var(--have-bg); }
+    .b-both { color: var(--both); background: var(--both-bg); }
+    .b-miss { color: var(--miss); background: var(--miss-bg); }
+    .b-sec { color: var(--sec); background: var(--sec-bg); }
+    .b-cat { color: #cbd5e1; background: rgba(148, 163, 184, 0.12); }
+    .b-rem { color: var(--removed); background: var(--removed-bg); }
+
+    .both-section {
+      margin-top: 20px;
+    }
+    .both-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      padding: 12px;
+    }
+
+    .selection-bar {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(120px);
+      background: #172030;
+      border: 1px solid #35507a;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+      border-radius: 999px;
+      padding: 10px 14px 10px 20px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      z-index: 50;
+      transition: transform 0.22s ease;
+    }
+    .selection-bar.show { transform: translateX(-50%) translateY(0); }
+    .selection-bar span { font-size: 13px; color: var(--text); }
+    .btn {
+      background: var(--accent);
+      color: #08111f;
+      border: none;
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .btn:hover { filter: brightness(1.08); }
+    .btn-ghost {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+
+    .note {
+      margin-top: 22px;
+      padding: 14px 18px;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      border-radius: var(--radius);
+      font-size: 13px;
+      color: #fcd34d;
+    }
+    .note strong { color: #fef08a; }
+    code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    .empty {
+      padding: 28px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <div class="eyebrow">OFFICE-X · Upstream Sync Report</div>
+        <h1>Have vs. Don’t Have</h1>
+        <p class="subtitle">
+          Side-by-side comparison of OFFICE-X <code>main</code> and <code>HarnessMD/munder-difflin</code> (<code>upstream/main</code>).
+          Tick any missing items on the right to build a cherry-pick list.
+        </p>
+      </div>
+      <div class="version-pill">
+        <span class="v-old">OFFICE-X 0.4.6</span>
+        <span class="arrow">→</span>
+        <span class="v-new">Upstream 0.6.1</span>
+      </div>
+    </header>
+
+    <section class="stats">
+      <div class="stat ahead">
+        <div class="label">Commits Ahead</div>
+        <div class="val">+90</div>
+        <div class="hint">Custom OFFICE-X features on main</div>
+      </div>
+      <div class="stat behind">
+        <div class="label">Commits Behind</div>
+        <div class="val">547</div>
+        <div class="hint">131 app/test commits (rest blog/site/SEO)</div>
+      </div>
+      <div class="stat conflict">
+        <div class="label">Dry-Run Conflicts</div>
+        <div class="val">398</div>
+        <div class="hint">Why a blind merge isn't safe</div>
+      </div>
+      <div class="stat both">
+        <div class="label">Already Shared</div>
+        <div class="val">4</div>
+        <div class="hint">Models &amp; core role fields in both</div>
+      </div>
+    </section>
+
+    <div class="controls">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-filter="all">All <span class="count" id="c-all"></span></button>
+        <button class="tab" data-filter="have">OFFICE-X Only <span class="count" id="c-have"></span></button>
+        <button class="tab" data-filter="miss">Don't Have <span class="count" id="c-miss"></span></button>
+        <button class="tab" data-filter="sec">Security Fixes <span class="count" id="c-sec"></span></button>
+        <button class="tab" data-filter="both">Already Shared <span class="count" id="c-both"></span></button>
+      </div>
+      <div class="search-wrap">
+        <input id="search" type="search" placeholder="Search features, models, PRs…" />
+      </div>
+    </div>
+
+    <div class="columns">
+      <section class="panel" id="panel-have">
+        <div class="panel-head">
+          <h2><span class="dot have"></span>What OFFICE-X HAS</h2>
+          <span class="badge b-have">Unique to us</span>
+        </div>
+        <div class="panel-body" id="list-have"></div>
+      </section>
+
+      <section class="panel" id="panel-miss">
+        <div class="panel-head">
+          <h2><span class="dot miss"></span>What OFFICE-X DON'T HAVE</h2>
+          <span class="badge b-miss">Pick to port</span>
+        </div>
+        <div class="panel-body" id="list-miss"></div>
+      </section>
+    </div>
+
+    <section class="panel both-section" id="panel-both">
+      <div class="panel-head">
+        <h2><span class="dot both"></span>Already in Both</h2>
+        <span class="badge b-both">No action needed</span>
+      </div>
+      <div class="both-grid" id="list-both"></div>
+    </section>
+
+    <div class="note">
+      <strong>Heads up before porting:</strong> Upstream <code>0.6.0</code> removed <strong>Freeflow dictation</strong> and the
+      <strong>office theme picker</strong>, and switched updates from an in-app auto-updater to a source-only notice.
+      Also note upstream requires Node <code>20</code> or <code>22</code> (<code>.nvmrc</code>) for native rebuilds.
+    </div>
+  </div>
+
+  <div class="selection-bar" id="sel-bar">
+    <span id="sel-text">0 items selected to port</span>
+    <button class="btn" id="copy-btn">Copy list</button>
+    <button class="btn btn-ghost" id="clear-btn">Clear</button>
+  </div>
+
+  <script>
+    const HAVE = [
+      { title: "3D Office v2 + Modern Look", cat: "3D / UI", desc: "Real 3D furniture, time-of-day lighting, thought bubbles, camera focus/reset, HQ/LQ toggle, lower memory." },
+      { title: "Human 3D Animations", cat: "3D / UI", desc: "Nose picking, carrying, approval, rage, and brawls on the office floor." },
+      { title: "Shared Office & Teammates", cat: "Collab", desc: "Remote agents on the floor, shared workspace, reliable response routing, team block hierarchy." },
+      { title: "Team Chat @mentions & Scroll Lock", cat: "Collab", desc: "Agents @tag you with pop-ups, scroll position stays put, office party celebration when everyone finishes." },
+      { title: "WebRTC Voice Calls (rtc-signal)", cat: "Collab", desc: "Human-to-human voice calls built into the office." },
+      { title: "Hermes Agent & Kilo Code Providers", cat: "Providers", desc: "Extra agent providers plus OpenRouter free models and OpenCode Go models + usage windows." },
+      { title: "Local LLM Defaults", cat: "Providers", desc: "Ollama runs with 32k context and custom llama-server endpoints default to 64k." },
+      { title: "Model Roles & Token Savers", cat: "Perf", desc: "Opus 5.5 / GPT 6.1 Sol orchestrate; Haiku 5.5 / GPT 6 Luna for workers; rtk integration; 100k compact; Ponytail/Caveman." },
+      { title: "Savage Mode", cat: "Tone", desc: "Blunt, sarcastic agent tone with a Settings toggle (default on)." },
+      { title: "Low-RAM Boot & Spawn Throttle", cat: "Perf", desc: "Starts only 2 agents at boot (rest restore on demand); orchestrator spawns max 3 workers one-by-one." },
+      { title: "Slack Prompt Planner", cat: "Integrations", desc: "One agent writes per-person prompts directly in-thread." },
+      { title: "Meeting Speech (Groq / whisper.cpp)", cat: "Audio", desc: "Uses Groq Whisper when a key is set, local whisper.cpp otherwise." },
+      { title: "Codex Folder-Trust Preservation", cat: "CLI", desc: "Keeps Codex worker folder decisions across office launches." },
+      { title: "Claude --chrome Flag", cat: "CLI", desc: "Claude agents start with --chrome for the Claude in Chrome extension." }
+    ];
+
+    const MISS = [
+      { title: "Claude Opus 5.6 & Sonnet 5.6", cat: "Models", desc: "Latest Anthropic slugs added to docs/model-catalog.json and pickers." },
+      { title: "GPT-6.3 Astra & GPT-6.1 Terra", cat: "Models", desc: "New Codex / OpenCode / Crush model entries." },
+      { title: "Gemini 4 Carbon / Neon / Argon", cat: "Models", desc: "New Antigravity and Cursor model picker entries." },
+      { title: "Updated OpenCode & Live List Parsing", cat: "Models", desc: "Refreshed OpenCode catalog rows and reads every model the live list names." },
+      { title: "Agents Sleep When Idle (0.6.0)", cat: "Engine", desc: "Configurable idle timeout shows a Sleeping card with a Wake button on the terminal." },
+      { title: "Live Secrets via md-secret (0.6.0)", cat: "Engine", desc: "Keys saved in Settings reach running agents immediately with no restart." },
+      { title: "Per-Agent MCP & Token Cap (0.6.0)", cat: "Engine", desc: "Override floor-wide MCP servers per agent and cap tokens in Command Center." },
+      { title: "Inbound Webhooks & Temps (0.6.0)", cat: "Integrations", desc: "GitHub, Linear, Telegram, custom webhooks, tunnel, integration broker, temp workers." },
+      { title: "Engine Catch-Up (0.6.0)", cat: "Engine", desc: "Mail & wake, compaction by size, clear on work switch, memory trim & index, crashed-window recovery, retention sweep." },
+      { title: "New Top Bar & Task IDs (0.6.0)", cat: "UI", desc: "Top bar with version, auto mode, limits, theme, settings, focus; task IDs shown on kanban cards." },
+      { title: "Bundled Fonts & IME Enter Fix", cat: "UI", desc: "No Google Fonts fetch at launch; CJK Enter selects candidate instead of sending early." },
+      { title: "Agent Nameplates at Feet", cat: "UI", desc: "Displays each agent's display name on a nameplate on the office floor." },
+      { title: "Qwen Code Token Usage Reader", cat: "Usage", desc: "Reads Qwen Code usage from its own file with PID reuse safety." },
+      { title: "Grok CLI Usage Costing", cat: "Usage", desc: "Costs Grok agents from the usage file their CLI already writes (#536)." },
+      { title: "Toolbar Limits Chip (15 min poll)", cat: "Usage", desc: "One chip meter per model group with group name in status label; fleet tok/min floor fix." },
+      { title: "Slack Target Validation (#664)", cat: "Security", sec: true, desc: "Accepts a Slack target only in Slack's own valid shape." },
+      { title: "Qwen Settings Hang Fix (#985)", cat: "Security", sec: true, desc: "Prevents a malicious/bad project Qwen settings file from hanging the app." },
+      { title: "Status Line Token Stripping (#532)", cat: "Security", sec: true, desc: "Runs the user's status line without leaking the app's tokens." },
+      { title: "Bounded Hook Stdin & Symlink Guard (#977)", cat: "Security", sec: true, desc: "Bounds hook stdin reads; archive queue follows no symlinks and never overwrites receipts." },
+      { title: "CLI Readiness Safe Node Lookup (#993)", cat: "Security", sec: true, desc: "Never executes a node binary from the project folder." },
+      { title: "Markdown Link Extension Decode Fix", cat: "Security", sec: true, desc: "Judges link file extensions on the decoded file name." },
+      { title: "Hive Stability & HITL Classifier (#677)", cat: "Hive", desc: "Archive sessionless temps, plural approval detection, no temp restore at launch, isGod restart fix (#994)." },
+      { title: "Windows / Cross-Platform CLI Fixes", cat: "CLI", desc: "pty-submit plain Return fallback for CSI u drops, Grok PowerShell literals (#750), folder-trust path (#607), manual /compact turn end (#1015), Copilot Hive paths." },
+      { title: "Source-Only Update Notice", cat: "Note", rem: true, desc: "Replaces in-app auto-updater; upstream 0.6.0 removed Freeflow dictation & theme picker." }
+    ];
+
+    const BOTH = [
+      { title: "Claude 5.5 Family", desc: "Opus 5.5, Sonnet 5.5, and Haiku 5.5 are already in OFFICE-X." },
+      { title: "GPT-6 Family", desc: "GPT 6.1 Sol, GPT-6 Astra, and GPT-6 Luna are already in OFFICE-X." },
+      { title: "isGod Orchestrator Role", desc: "Present in 38 files (upstream only added a restart-preservation patch #994)." },
+      { title: "Codex Folder-Trust Goal", desc: "Both handle worker folder-trust persistence differently." }
+    ];
+
+    const selected = new Set();
+    let activeFilter = "all";
+    let query = "";
+
+    const elHave = document.getElementById("list-have");
+    const elMiss = document.getElementById("list-miss");
+    const elBoth = document.getElementById("list-both");
+    const selBar = document.getElementById("sel-bar");
+    const selText = document.getElementById("sel-text");
+
+    function render() {
+      const q = query.trim().toLowerCase();
+      const match = (it) => !q || (it.title + " " + it.desc + " " + it.cat).toLowerCase().includes(q);
+
+      const showHave = activeFilter === "all" || activeFilter === "have";
+      const showMiss = activeFilter === "all" || activeFilter === "miss" || activeFilter === "sec";
+      const showBoth = activeFilter === "all" || activeFilter === "both";
+
+      document.getElementById("panel-have").style.display = showHave ? "" : "none";
+      document.getElementById("panel-miss").style.display = showMiss ? "" : "none";
+      document.getElementById("panel-both").style.display = showBoth ? "" : "none";
+
+      elHave.innerHTML = HAVE.filter(match).map(it => `
+        <div class="item">
+          <div class="item-content">
+            <div class="item-top">
+              <span class="item-title">${it.title}</span>
+              <span class="badge b-cat">${it.cat}</span>
+            </div>
+            <p class="item-desc">${it.desc}</p>
+          </div>
+        </div>
+      `).join("") || `<div class="empty">No matching items.</div>`;
+
+      const filteredMiss = MISS.filter(it => {
+        if (activeFilter === "sec" && !it.sec) return false;
+        return match(it);
+      });
+
+      elMiss.innerHTML = filteredMiss.map((it) => {
+        const idx = MISS.indexOf(it);
+        const checked = selected.has(idx);
+        const badgeClass = it.sec ? "b-sec" : it.rem ? "b-rem" : "b-cat";
+        return `
+          <label class="item ${checked ? "selected" : ""}" style="cursor:pointer">
+            <input type="checkbox" data-idx="${idx}" ${checked ? "checked" : ""} />
+            <div class="item-content">
+              <div class="item-top">
+                <span class="item-title">${it.title}</span>
+                <span class="badge ${badgeClass}">${it.cat}</span>
+              </div>
+              <p class="item-desc">${it.desc}</p>
+            </div>
+          </label>
+        `;
+      }).join("") || `<div class="empty">No matching items.</div>`;
+
+      elMiss.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        cb.addEventListener("change", (e) => {
+          const idx = Number(e.target.dataset.idx);
+          if (e.target.checked) selected.add(idx);
+          else selected.delete(idx);
+          updateSelectionBar();
+          e.target.closest(".item").classList.toggle("selected", e.target.checked);
+        });
+      });
+
+      elBoth.innerHTML = BOTH.filter(match).map(it => `
+        <div class="item">
+          <div class="item-content">
+            <div class="item-top">
+              <span class="item-title">${it.title}</span>
+              <span class="badge b-both">Shared</span>
+            </div>
+            <p class="item-desc">${it.desc}</p>
+          </div>
+        </div>
+      `).join("") || `<div class="empty">No matching items.</div>`;
+
+      document.getElementById("c-all").textContent = HAVE.length + MISS.length + BOTH.length;
+      document.getElementById("c-have").textContent = HAVE.length;
+      document.getElementById("c-miss").textContent = MISS.length;
+      document.getElementById("c-sec").textContent = MISS.filter(x => x.sec).length;
+      document.getElementById("c-both").textContent = BOTH.length;
+    }
+
+    function updateSelectionBar() {
+      const n = selected.size;
+      selText.textContent = `${n} item${n === 1 ? "" : "s"} selected to port`;
+      selBar.classList.toggle("show", n > 0);
+    }
+
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeFilter = btn.dataset.filter;
+        render();
+      });
+    });
+
+    document.getElementById("search").addEventListener("input", (e) => {
+      query = e.target.value;
+      render();
+    });
+
+    document.getElementById("clear-btn").addEventListener("click", () => {
+      selected.clear();
+      updateSelectionBar();
+      render();
+    });
+
+    document.getElementById("copy-btn").addEventListener("click", async () => {
+      const lines = [...selected].sort((a, b) => a - b).map(i => `- ${MISS[i].title} (${MISS[i].cat})`);
+      const text = "Please port these from upstream munder-difflin 0.6.1:\n" + lines.join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        const btn = document.getElementById("copy-btn");
+        btn.textContent = "Copied!";
+        setTimeout(() => btn.textContent = "Copy list", 1500);
+      } catch {
+        prompt("Copy this list:", text);
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>

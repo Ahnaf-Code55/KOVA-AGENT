@@ -1,0 +1,274 @@
+//! Standalone `ox-ctx` MCP stdio server binary.
+//!
+//! Exposes OFFICE-X's token-saving Rust context engine (`ox_repo_map`,
+//! `ox_trim_output`, `ox_read_slice`, `ox_symbol_search`) to any MCP client
+//! (Claude Code, Codex, Gemini CLI, Cursor, OpenCode) over newline-delimited
+//! JSON-RPC 2.0 on stdin/stdout. Zero extra dependencies.
+
+use office_x_lib::context::{ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+
+fn tools_schema() -> Value {
+    json!([
+        {
+            "name": "ox_repo_map",
+            "description": "Returns a deterministic, byte-stable repo map (sorted files + top-level symbols) ideal for prompt caching and low token usage.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repoCwd": { "type": "string", "description": "Optional repository root path." },
+                    "maxBytes": { "type": "integer", "description": "Optional byte cap (512..65536, default 12288)." }
+                }
+            }
+        },
+        {
+            "name": "ox_trim_output",
+            "description": "Strips ANSI codes, collapses duplicate lines, and prioritizes diagnostics from noisy logs/builds to save context tokens.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["raw"],
+                "properties": {
+                    "raw": { "type": "string", "description": "Raw command/build output to compress." },
+                    "maxLines": { "type": "integer", "description": "Optional target line count (10..400, default 60)." }
+                }
+            }
+        },
+        {
+            "name": "ox_read_slice",
+            "description": "Reads a safe, line-numbered slice of a file strictly inside repoCwd (blocks .. traversal and symlink escapes).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path", "startLine", "endLine"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "startLine": { "type": "integer" },
+                    "endLine": { "type": "integer" },
+                    "repoCwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "ox_symbol_search",
+            "description": "Bounded symbol search returning up to 30 compact { file, line, signature } matches.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "repoCwd": { "type": "string" }
+                }
+            }
+        }
+    ])
+}
+
+fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "ox_repo_map" => {
+            let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
+            let max_bytes = args.get("maxBytes").and_then(|v| v.as_u64()).map(|n| n as usize);
+            let res = ox_repo_map(repo_cwd, max_bytes)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_trim_output" => {
+            let raw = args
+                .get("raw")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'raw' string".to_string())?;
+            let max_lines = args.get("maxLines").and_then(|v| v.as_u64()).map(|n| n as usize);
+            let res = ox_trim_output(raw.to_string(), max_lines);
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_read_slice" => {
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'path' string".to_string())?;
+            let start = args.get("startLine").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let end = args.get("endLine").and_then(|v| v.as_u64()).unwrap_or(start as u64) as usize;
+            let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
+            let res = ox_read_slice(path.to_string(), start, end, repo_cwd)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_symbol_search" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'query' string".to_string())?;
+            let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
+            let res = ox_symbol_search(query.to_string(), repo_cwd)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        _ => Err(format!("unknown tool: {name}")),
+    }
+}
+
+fn handle_request(req: &Value) -> Option<Value> {
+    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    // Notifications carry no `id` and expect no reply.
+    let id = req.get("id").cloned()?;
+
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "ox-ctx", "version": env!("CARGO_PKG_VERSION") }
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools_schema() }),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match call_tool(name, &args) {
+                Ok(val) => json!({
+                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val).unwrap_or_default() }],
+                    "isError": false
+                }),
+                Err(msg) => json!({
+                    "content": [{ "type": "text", "text": msg }],
+                    "isError": true
+                }),
+            }
+        }
+        _ => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("method not found: {method}") }
+            }));
+        }
+    };
+
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    }))
+}
+
+fn print_configs(exe_path: &str) {
+    let json_snippet = json!({
+        "mcpServers": {
+            "ox-ctx": {
+                "command": exe_path,
+                "args": []
+            }
+        }
+    });
+    println!("# Claude Code / Cursor / Gemini CLI (merge into mcpServers):");
+    println!("{}", serde_json::to_string_pretty(&json_snippet).unwrap_or_default());
+    println!("\n# Codex (~/.codex/config.toml):");
+    println!("[mcp_servers.ox-ctx]\ncommand = \"{exe_path}\"\nargs = []");
+}
+
+fn install_json_host(path: &std::path::Path, exe_path: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let mut doc: Value = if path.exists() {
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+        let bak = path.with_extension("json.ox-bak");
+        let _ = std::fs::write(&bak, &raw);
+        serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?
+    } else {
+        json!({})
+    };
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    let servers = obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "mcpServers is not a JSON object".to_string())?;
+    servers.insert(
+        "ox-ctx".to_string(),
+        json!({ "command": exe_path, "args": [] }),
+    );
+    let out = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    std::fs::write(path, out).map_err(|e| format!("write failed: {e}"))?;
+    println!("Installed ox-ctx MCP entry into {}", path.display());
+    Ok(())
+}
+
+fn install_host(host: &str, exe_path: &str) -> Result<(), String> {
+    let home = dirs::home_dir().ok_or_else(|| "unable to locate home dir".to_string())?;
+    match host {
+        "claude" => install_json_host(&home.join(".claude.json"), exe_path),
+        "cursor" => install_json_host(&home.join(".cursor").join("mcp.json"), exe_path),
+        "gemini" => install_json_host(&home.join(".gemini").join("settings.json"), exe_path),
+        "codex" => {
+            let path = home.join(".codex").join("config.toml");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+            }
+            let existing = if path.exists() {
+                let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                if raw.contains("[mcp_servers.ox-ctx]") {
+                    println!("ox-ctx already configured in {}", path.display());
+                    return Ok(());
+                }
+                let _ = std::fs::write(path.with_extension("toml.ox-bak"), &raw);
+                raw
+            } else {
+                String::new()
+            };
+            let block = format!("{existing}\n[mcp_servers.ox-ctx]\ncommand = \"{exe_path}\"\nargs = []\n");
+            std::fs::write(&path, block).map_err(|e| e.to_string())?;
+            println!("Installed ox-ctx MCP entry into {}", path.display());
+            Ok(())
+        }
+        _ => Err("supported hosts: claude | codex | cursor | gemini".to_string()),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let exe_path = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "ox-ctx".to_string());
+
+    if args.len() >= 2 && args[1] == "--print-config" {
+        print_configs(&exe_path);
+        return;
+    }
+    if args.len() >= 3 && args[1] == "--install" {
+        if let Err(e) = install_host(&args[2], &exe_path) {
+            eprintln!("ox-ctx install error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") }
+                });
+                let _ = writeln!(out, "{err}");
+                let _ = out.flush();
+                continue;
+            }
+        };
+        if let Some(resp) = handle_request(&req) {
+            let _ = writeln!(out, "{resp}");
+            let _ = out.flush();
+        }
+    }
+}

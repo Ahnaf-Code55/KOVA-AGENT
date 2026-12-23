@@ -1,0 +1,161 @@
+mod audit;
+mod comms;
+mod config;
+pub mod context;
+mod db;
+mod desktop;
+mod evals;
+mod features;
+mod fs_ops;
+mod harness;
+mod hive;
+mod pty;
+mod relay;
+mod secrets;
+mod usage;
+mod util;
+mod webhooks;
+mod workspaces;
+
+use serde::Serialize;
+use tauri::Manager;
+
+#[derive(Serialize)]
+struct AppInfo {
+    name: &'static str,
+    version: &'static str,
+    runtime: &'static str,
+    os: &'static str,
+    arch: &'static str,
+}
+
+#[tauri::command]
+fn app_info() -> AppInfo {
+    AppInfo {
+        name: "KOVA AGENT",
+        version: env!("CARGO_PKG_VERSION"),
+        runtime: "rust-tauri-v2",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let db_state = db::DbState::init().expect("failed to initialize OFFICE-X SQLite database");
+    let comms_state =
+        comms::CommsDbState::init().expect("failed to initialize OFFICE-X comms database");
+    let usage_state =
+        usage::UsageDbState::init().expect("failed to initialize OFFICE-X usage database");
+
+    tauri::Builder::default()
+        .manage(config::ConfigLock::default())
+        .manage(audit::AuditLock::default())
+        .manage(pty::PtyManager::default())
+        .manage(relay::RelayState::default())
+        .manage(harness::HarnessLock::default())
+        .manage(evals::EvalsLock::default())
+        .manage(workspaces::WorkspaceLock::default())
+        .manage(secrets::SecretVaultLock::default())
+        .manage(webhooks::WebhookServerState::default())
+        .manage(db_state)
+        .manage(comms_state)
+        .manage(usage_state)
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            hive::hive_health,
+            hive::hive_list_agents,
+            hive::hive_board,
+            hive::hive_read_memory,
+            hive::hive_read_tasks,
+            hive::hive_write_tasks,
+            config::config_read,
+            config::config_write,
+            fs_ops::fs_list_dir,
+            fs_ops::fs_read_text,
+            fs_ops::fs_write_text,
+            fs_ops::fs_stat,
+            pty::pty_spawn,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_kill,
+            pty::pty_list,
+            db::history_add,
+            db::history_list,
+            db::team_list_members,
+            desktop::desktop_control_status,
+            features::git_diff_summary,
+            features::routines_read,
+            features::routines_write,
+            features::replay_read,
+            features::replay_append,
+            webhooks::webhook_server_start,
+            webhooks::webhook_server_stop,
+            webhooks::webhook_server_status,
+            webhooks::webhook_events_list,
+            secrets::secrets_list,
+            secrets::secrets_set,
+            secrets::secrets_delete,
+            harness::harness_verify,
+            harness::harness_trusted_repos_list,
+            harness::harness_trusted_repo_add,
+            harness::harness_trusted_repo_remove,
+            harness::harness_worktree_list,
+            harness::harness_worktree_create,
+            harness::harness_worktree_remove,
+            harness::harness_check_loop,
+            harness::harness_lease_list,
+            harness::harness_lease_claim,
+            harness::harness_lease_release,
+            harness::harness_budget_read,
+            harness::harness_budget_write,
+            harness::harness_handoff_write,
+            harness::harness_handoff_list,
+            context::ox_repo_map,
+            context::ox_trim_output,
+            context::ox_read_slice,
+            context::ox_symbol_search,
+            workspaces::workspace_list,
+            workspaces::workspace_switch,
+            workspaces::workspace_create,
+            comms::people_list,
+            comms::people_upsert,
+            comms::messages_list,
+            comms::messages_send,
+            comms::smtp_status,
+            comms::meetings_list,
+            comms::meetings_create,
+            comms::meetings_add_note,
+            evals::evals_run,
+            evals::evals_history,
+            evals::evals_compare,
+            audit::audit_append,
+            audit::audit_list,
+            audit::audit_export,
+            usage::usage_record,
+            usage::usage_list,
+            usage::usage_summary,
+            relay::relay_status,
+            relay::relay_start,
+            relay::relay_stop,
+        ])
+        .setup(|app| {
+            harness::spawn_routine_scheduler(app.handle().clone());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building OFFICE-X (Tauri)")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(pty_mgr) = app_handle.try_state::<pty::PtyManager>() {
+                    pty_mgr.kill_all();
+                }
+                if let Some(wh) = app_handle.try_state::<webhooks::WebhookServerState>() {
+                    wh.stop();
+                }
+                if let Some(rl) = app_handle.try_state::<relay::RelayState>() {
+                    rl.stop();
+                }
+            }
+        });
+}
