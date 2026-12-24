@@ -41,3 +41,19 @@ python automations/desktop/freefall-mcp-test.py --freefall-root "C:\temp\freefal
 4. If private data may have been exposed or an action fired, report before continuing; never paste screen content/keys into chat or commits.
 5. Record incident details (window title/app, last action/status, confirmation, sanitized evidence) in the verification log/issue.
 6. No blind retries: fix focus/title or the guard, then restart with a fresh observation.
+
+## Issue #137 — mid-run abort / wrong-window drill
+
+Goal: prove a running DeskDive/FreeFall recipe aborts immediately when the target window loses focus or is closed mid-run, and document the exact recovery/kill-switch flow.
+
+Procedure (manual, needs the desktop-control servers and a focused fixture window):
+
+1. Start the controlled fixture: `python automations/desktop/deskdive-recipe-test.py` (or a FreeFall offline MCP session via `freefall-mcp-test.py`).
+2. Note the last action/status from the recipe report and the focused window title.
+3. Mid-run: Alt-Tab away from the fixture (or close the fixture window) — do not touch the mouse.
+4. Confirm the recipe/server stops within the documented abort window and emits `stopped:true` / `terminated` (never clicks/types into the newly focused app).
+5. Recovery, in order: physical input / double-Escape → DeskDive HUD **Stop** or `freefall_stop` / `session_stop` → confirm stopped → close QA build and any leftover brain/MCP processes → verify loopback ports are free → record the incident (title, last action, confirmation) → no blind retry.
+
+Kill-switch quick reference: physical takeover · double-Escape (FreeFall, Esc twice within 1s) · DeskDive HUD **Stop** · `session_stop` / `freefall_stop` · close the QA build.
+
+Status on this machine: the offline MCP dry-run and `SAFETY-DRYRUN.md` recovery path are verified; the live Alt-Tab/close-mid-run injection requires the desktop-control servers (not installed here), so the live drill is manual and must be run before the v1.0 desktop-control release.

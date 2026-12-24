@@ -716,4 +716,91 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn trim_output_handles_100k_repeated_csi_sequences() {
+        let raw = "\x1b[31m".repeat(100_000);
+        let start = std::time::Instant::now();
+        let res = ox_trim_output(raw, None);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "too slow: {elapsed:?}"
+        );
+        assert!(!res.output.contains('\x1b'), "raw ESC leaked");
+        assert!(
+            res.output.len() <= 64,
+            "output not bounded: {} bytes",
+            res.output.len()
+        );
+    }
+
+    #[test]
+    fn trim_output_handles_nested_and_malformed_escapes() {
+        let inputs = [
+            "\x1b[\x1b[1;32m\x1b]0;title\x07",
+            "\x1b[31",
+            "\x1b[",
+            "\x1b",
+            "\x1b]0;title\x07",
+            "abc\x1b",
+            "abc\x1b[31",
+            "abc\x1b[1;32m",
+        ];
+        for input in inputs {
+            let res = ox_trim_output(input.to_string(), None);
+            assert_eq!(res.original_bytes, input.len());
+        }
+    }
+
+    #[test]
+    fn trim_output_keeps_nul_bytes_within_lines() {
+        let raw = "a\x00b\nc\nd\x00e\n".to_string();
+        let res = ox_trim_output(raw, None);
+        assert!(res.output.contains("a\x00b"));
+        assert!(res.output.contains("d\x00e"));
+    }
+
+    #[test]
+    fn trim_output_handles_bidi_override_chars() {
+        let raw = "a\u{202E}b\u{202B}c\nd\n".to_string();
+        let res = ox_trim_output(raw, None);
+        assert!(res.output.contains('\u{202E}'));
+        assert!(res.output.contains('\u{202B}'));
+    }
+
+    #[test]
+    fn trim_output_handles_utf8_cut_at_max_input_bytes() {
+        let s = "€".repeat(700_000);
+        assert!(s.len() > MAX_TRIM_INPUT_BYTES);
+        let res = ox_trim_output(s, None);
+        assert_eq!(res.original_bytes, 2_100_000);
+        assert!(
+            res.output.len() <= MAX_TRIM_INPUT_BYTES,
+            "boundary slicing not bounded"
+        );
+        assert!(std::str::from_utf8(res.output.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn trim_output_utf8_cut_lands_mid_character() {
+        let mut s = "a".repeat(MAX_TRIM_INPUT_BYTES - 1);
+        s.push('€');
+        assert!(s.len() > MAX_TRIM_INPUT_BYTES);
+        let res = ox_trim_output(s, None);
+        assert!(
+            res.output.len() < MAX_TRIM_INPUT_BYTES,
+            "partial trailing char not floored"
+        );
+        assert!(!res.output.contains('€'), "cut char leaked into output");
+    }
+
+    #[test]
+    fn trim_output_handles_1mb_single_line_without_newline() {
+        let raw = "x".repeat(1_000_000);
+        let res = ox_trim_output(raw, None);
+        assert_eq!(res.original_bytes, 1_000_000);
+        assert_eq!(res.output.len(), 1_000_000);
+        assert!(res.output.contains('x'));
+    }
 }
