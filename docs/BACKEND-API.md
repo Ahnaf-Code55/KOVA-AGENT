@@ -130,7 +130,7 @@ Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes com
 - FS: `fs_list_dir`, `fs_read_text`, `fs_write_text`, `fs_stat`
 - PTY: `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, `pty_list` (events: `pty:data:<id>`, `pty:exit:<id>`)
 - Hive: `hive_health`, `hive_list_agents`, `hive_board`, `hive_read_memory`, `hive_read_tasks`, `hive_write_tasks`
-- SQLite: `history_add`, `history_list`, `team_list_members`, `ai_team_list`, `ai_team_upsert`
+- SQLite: `history_add({ workspaceId, agentId, text })`, `history_list({ workspaceId, agentId?, limit? })`, `team_list_members({ workspaceId })`, `ai_team_list({ workspaceId })`, `ai_team_upsert({ workspaceId, agent })` — all strictly scoped by `workspaceId` (Issue #111; legacy history/team rows migrate to `company`)
 - Features: `git_diff_summary`, `routines_read`, `routines_write`, `replay_read`, `replay_append`
 
 ## 15. Live SSE Harness Event Stream (`src-tauri/src/events.rs`)
