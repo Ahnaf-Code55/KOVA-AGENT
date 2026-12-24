@@ -199,7 +199,7 @@ export default function OverviewBackend({
           </button>
         </div>
       ) : data === null ? (
-        <div className="ov-dashboard" aria-busy="true">
+        <div className="ov-dashboard">
           <p className="ov-sr-only" role="status">Loading overview…</p>
           <div className="ov-kpis" aria-hidden="true">
             <span className="ov-skeleton ov-skeleton--kpi" />

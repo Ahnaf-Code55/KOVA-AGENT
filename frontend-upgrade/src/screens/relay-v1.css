@@ -199,6 +199,13 @@
   margin: 3px 0 0;
   color: var(--rv-muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.relay-v1 .relay-meta span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .relay-v1 .relay-count {
