@@ -10,6 +10,7 @@ use kova_agent_lib::context::{
 };
 use kova_agent_lib::governor::{add_reflection_internal, search_reflections_internal};
 use kova_agent_lib::harness::check_lease_conflicts;
+use kova_agent_lib::util::{hive_root, read_json_capped, require_json_object};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
@@ -161,14 +162,15 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             Ok(json!({ "ok": conflicts.is_empty(), "conflicts": conflicts }))
         }
         "ox_budget_status" => {
-            let home = dirs::home_dir().ok_or_else(|| "unable to locate home dir".to_string())?;
-            let path = home.join(".kova-agent").join("hive").join("budgets.json");
-            if path.exists() {
-                let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                serde_json::from_str(&raw).map_err(|e| format!("invalid budgets.json: {e}"))
-            } else {
-                Ok(json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }))
-            }
+            const MAX_BUDGET_BYTES: u64 = 2 * 1024 * 1024;
+            let path = hive_root()?.join("budgets.json");
+            let value = read_json_capped(
+                &path,
+                MAX_BUDGET_BYTES,
+                json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }),
+            )?;
+            require_json_object(&value, &path)?;
+            Ok(value)
         }
         "ox_reflect" => {
             let task_id = args
@@ -243,6 +245,20 @@ fn handle_request(req: &Value) -> Option<Value> {
     }))
 }
 
+fn print_help() {
+    println!(
+        "ox-ctx v{} - KOVA AGENT token-saving MCP stdio server\n\n\
+         USAGE:\n  \
+         ox-ctx                     Run the MCP stdio server\n  \
+         ox-ctx --doctor            Report host config status and cache size\n  \
+         ox-ctx --install <host>    Install into claude | codex | cursor | gemini | opencode\n  \
+         ox-ctx --print-config      Print manual config snippets\n  \
+         ox-ctx --clear-cache       Clear the ox-ctx repo/symbol cache\n  \
+         ox-ctx --help              Show this help",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn print_configs(exe_path: &str) {
     let json_snippet = json!({
         "mcpServers": {
@@ -252,10 +268,21 @@ fn print_configs(exe_path: &str) {
             }
         }
     });
+    let opencode_snippet = json!({
+        "mcp": {
+            "ox-ctx": {
+                "type": "local",
+                "command": [exe_path],
+                "enabled": true
+            }
+        }
+    });
     println!("# Claude Code / Cursor / Gemini CLI (merge into mcpServers):");
     println!("{}", serde_json::to_string_pretty(&json_snippet).unwrap_or_default());
     println!("\n# Codex (~/.codex/config.toml):");
     println!("[mcp_servers.ox-ctx]\ncommand = \"{exe_path}\"\nargs = []");
+    println!("\n# OpenCode (~/.config/opencode/opencode.json):");
+    println!("{}", serde_json::to_string_pretty(&opencode_snippet).unwrap_or_default());
 }
 
 fn install_json_host(path: &std::path::Path, exe_path: &str) -> Result<(), String> {
@@ -288,12 +315,54 @@ fn install_json_host(path: &std::path::Path, exe_path: &str) -> Result<(), Strin
     Ok(())
 }
 
+fn opencode_config_path(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(".config").join("opencode").join("opencode.json")
+}
+
+fn install_opencode_host(path: &std::path::Path, exe_path: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let mut doc: Value = if path.exists() {
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+        let bak = path.with_extension("json.ox-bak");
+        let _ = std::fs::write(&bak, &raw);
+        serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?
+    } else {
+        json!({})
+    };
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    let servers = obj
+        .entry("mcp".to_string())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "mcp is not a JSON object".to_string())?;
+    servers.insert(
+        "ox-ctx".to_string(),
+        json!({ "type": "local", "command": [exe_path], "enabled": true }),
+    );
+    let out = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    std::fs::write(path, out).map_err(|e| format!("write failed: {e}"))?;
+    println!("Installed ox-ctx MCP entry into {}", path.display());
+    Ok(())
+}
+
+fn opencode_has_ox_ctx(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|doc| doc.get("mcp").and_then(|mcp| mcp.get("ox-ctx")).cloned())
+        .is_some_and(|entry| entry.is_object())
+}
+
 fn install_host(host: &str, exe_path: &str) -> Result<(), String> {
     let home = dirs::home_dir().ok_or_else(|| "unable to locate home dir".to_string())?;
     match host {
         "claude" => install_json_host(&home.join(".claude.json"), exe_path),
         "cursor" => install_json_host(&home.join(".cursor").join("mcp.json"), exe_path),
         "gemini" => install_json_host(&home.join(".gemini").join("settings.json"), exe_path),
+        "opencode" => install_opencode_host(&opencode_config_path(&home), exe_path),
         "codex" => {
             let path = home.join(".codex").join("config.toml");
             if let Some(parent) = path.parent() {
@@ -315,7 +384,15 @@ fn install_host(host: &str, exe_path: &str) -> Result<(), String> {
             println!("Installed ox-ctx MCP entry into {}", path.display());
             Ok(())
         }
-        _ => Err("supported hosts: claude | codex | cursor | gemini".to_string()),
+        _ => Err("supported hosts: claude | codex | cursor | gemini | opencode".to_string()),
+    }
+}
+
+fn host_status(path: &std::path::Path, configured: impl FnOnce(&str) -> bool) -> &'static str {
+    match std::fs::read_to_string(path) {
+        Ok(raw) if configured(&raw) => "installed",
+        Ok(_) => "present (ox-ctx not configured)",
+        Err(_) => "not found",
     }
 }
 
@@ -332,13 +409,12 @@ fn run_doctor() {
         ("codex", home.join(".codex").join("config.toml"), "mcp_servers.ox-ctx"),
     ];
     for (name, path, needle) in hosts {
-        let status = match std::fs::read_to_string(&path) {
-            Ok(raw) if raw.contains(needle) => "installed",
-            Ok(_) => "present (ox-ctx not configured)",
-            Err(_) => "not found",
-        };
-        println!("  host {name:<6}: {status} ({})", path.display());
+        let status = host_status(&path, |raw| raw.contains(needle));
+        println!("  host {name:<8}: {status} ({})", path.display());
     }
+    let opencode_path = opencode_config_path(&home);
+    let opencode_status = host_status(&opencode_path, opencode_has_ox_ctx);
+    println!("  host {:<8}: {opencode_status} ({})", "opencode", opencode_path.display());
     if let Some(cache) = dirs::cache_dir().map(|c| c.join("kova-agent").join("ox-ctx")) {
         let (count, bytes) = std::fs::read_dir(&cache)
             .ok()
@@ -360,6 +436,10 @@ fn main() {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "ox-ctx".to_string());
 
+    if args.len() >= 2 && matches!(args[1].as_str(), "--help" | "-h") {
+        print_help();
+        return;
+    }
     if args.len() >= 2 && args[1] == "--doctor" {
         run_doctor();
         return;
@@ -416,5 +496,73 @@ fn main() {
             let _ = writeln!(out, "{resp}");
             let _ = out.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_config(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ox-ctx-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("opencode.json")
+    }
+
+    #[test]
+    fn opencode_install_registers_local_mcp_and_preserves_existing_config() {
+        let path = temp_config("install");
+        std::fs::write(
+            &path,
+            r#"{"theme":"kova","mcp":{"existing":{"type":"local","command":["existing"],"enabled":true}}}"#,
+        )
+        .unwrap();
+
+        install_opencode_host(&path, "/opt/ox-ctx").unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let doc: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(doc["theme"], "kova");
+        assert!(doc["mcp"]["existing"].is_object());
+        assert_eq!(
+            doc["mcp"]["ox-ctx"],
+            json!({"type": "local", "command": ["/opt/ox-ctx"], "enabled": true})
+        );
+        assert!(opencode_has_ox_ctx(&raw));
+        let backup = std::fs::read_to_string(path.with_extension("json.ox-bak")).unwrap();
+        assert!(backup.contains("existing"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn opencode_detection_handles_missing_and_malformed_entries() {
+        assert!(!opencode_has_ox_ctx("{}"));
+        assert!(!opencode_has_ox_ctx("not json"));
+        assert!(!opencode_has_ox_ctx(r#"{"mcp":{"other":{"type":"local"}}}"#));
+        assert!(!opencode_has_ox_ctx(r#"{"mcp":{"ox-ctx":"wrong"}}"#));
+        assert!(opencode_has_ox_ctx(
+            r#"{"mcp":{"ox-ctx":{"type":"local","command":["/opt/ox-ctx"]}}}"#
+        ));
+    }
+
+    #[test]
+    fn doctor_reports_opencode_config_status() {
+        let path = temp_config("doctor");
+        let missing = host_status(&path, opencode_has_ox_ctx);
+        assert_eq!(missing, "not found");
+        std::fs::write(&path, r#"{"mcp":{}}"#).unwrap();
+        let present = host_status(&path, opencode_has_ox_ctx);
+        assert_eq!(present, "present (ox-ctx not configured)");
+        std::fs::write(&path, r#"{"mcp":{"ox-ctx":{"type":"local","command":["/opt/ox-ctx"]}}}"#).unwrap();
+        let installed = host_status(&path, opencode_has_ox_ctx);
+        assert_eq!(installed, "installed");
+        let home = path.parent().unwrap().join("home");
+        assert_eq!(
+            opencode_config_path(&home),
+            home.join(".config").join("opencode").join("opencode.json")
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

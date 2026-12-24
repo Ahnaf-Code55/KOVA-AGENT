@@ -27,6 +27,25 @@ jobs:
       - name: Release links consistent
         run: npm run check:links
 
+  evals-automations:
+    name: Evals & Automations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Eval task self-check
+        run: python3 evals/run_evals.py self-check
+      - name: Automation script syntax
+        run: |
+          node --check automations/smoke-check.mjs
+          bash -n automations/webhooks/send-webhook.sh
+
   build:
     name: Build
     runs-on: ubuntu-latest

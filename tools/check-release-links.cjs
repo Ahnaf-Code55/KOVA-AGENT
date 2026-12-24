@@ -2,28 +2,18 @@
 'use strict';
 
 /**
- * Release gate: every download link we advertise must actually resolve.
- *
- * WHY THIS EXISTS. RELEASE.md is published verbatim as the GitHub release body,
- * and its download table links to
- * `/releases/latest/download/Munder-Difflin-<version>-<platform>.<ext>`. That URL
- * form requires the EXACT filename present in whichever release is currently
- * "latest", and electron-builder bakes ${version} into every artifact name — so a
- * version string left behind in RELEASE.md turns all four download links into
- * hard 404s the moment the next release ships.
- *
- * That is not hypothetical. The table sat pinned at 0.3.2 from v0.3.4 through
- * v0.3.7, and mac DMG downloads fell from 118 and 76 on v0.3.2/v0.3.3 to single
- * digits on every release after. Nothing failed, nothing warned; the release
- * simply stopped being installable for anyone arriving through GitHub, and the
- * page even claimed the opposite ("stays correct across versions").
+ * Release gate for KOVA AGENT (Tauri v2) release links and advertised versions.
  *
  * Two modes:
- *   (default) offline — every advertised version string matches package.json,
- *             except the website fallback, which may be newer (see rule 3).
- *             Run this BEFORE tagging, when the assets do not exist yet.
- *   --live    also HEADs each URL and requires 200. Run this AFTER publishing
- *             the release, which is the only moment the answer is meaningful.
+ *   (default) offline — checks RELEASE.md names the package.json version,
+ *             points at Ahnaf-Code55/KOVA-AGENT, carries no legacy
+ *             Munder-Difflin artifacts/URLs, and any KOVA.AGENT installer names
+ *             carry the current version. Also checks docs/llms.txt. Run BEFORE
+ *             tagging, when the release assets do not exist yet.
+ *   --live    also fetches the GitHub release for v<version>, requires the
+ *             Linux (.AppImage/.deb/.rpm), Windows (.exe/.msi), and macOS (.dmg)
+ *             installers to be present, and HEADs every asset URL. Run AFTER
+ *             the Release Installers workflow publishes the tag.
  */
 
 const fs = require('node:fs');
@@ -33,59 +23,54 @@ const root = path.join(__dirname, '..');
 const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 const releaseMd = fs.readFileSync(path.join(root, 'RELEASE.md'), 'utf8');
 
+const repo = 'Ahnaf-Code55/KOVA-AGENT';
+const repoUrl = `https://github.com/${repo}`;
+const releaseUrl = `${repoUrl}/releases/tag/v${version}`;
 const problems = [];
 
-// -1, 0 or 1 for plain x.y.z strings, which is all these files ever carry.
-function compareVersions(a, b) {
-  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-  return 0;
+if (!/^\d+\.\d+\.\d+$/.test(version)) {
+  problems.push(`package.json version must be a plain x.y.z release version, got ${version}`);
 }
 
-// — 1. every pinned artifact name must carry the current version —
-const assetRe = /Munder-Difflin-(\d+\.\d+\.\d+)-([^\s`)]+)/g;
+// — 1. RELEASE.md must describe the current KOVA AGENT release —
+if (!releaseMd.includes(`# KOVA AGENT v${version}`)) {
+  problems.push(`RELEASE.md heading must name v${version}`);
+}
+if (!releaseMd.includes(`Current release: **\`v${version}\`**`)) {
+  problems.push(`RELEASE.md "Current release" line must name v${version}`);
+}
+if (!releaseMd.includes(repoUrl)) {
+  problems.push(`RELEASE.md must link ${repoUrl}`);
+}
+if (/Munder-Difflin|HarnessMD\/munder-difflin/i.test(releaseMd)) {
+  problems.push('RELEASE.md still references legacy Munder-Difflin artifacts/URLs');
+}
+
+// — 2. every KOVA.AGENT installer name in RELEASE.md must carry the current version —
+const assetRe = /KOVA\.AGENT[-_](\d+\.\d+\.\d+)[-_]([^\s`)\]"']+)/g;
 const assets = new Set();
 for (const m of releaseMd.matchAll(assetRe)) {
   if (m[1] !== version) {
-    problems.push(`RELEASE.md advertises Munder-Difflin-${m[1]}-${m[2]} but package.json says ${version}`);
+    problems.push(`RELEASE.md advertises KOVA.AGENT ${m[1]} installer (${m[0]}) but package.json says ${version}`);
   }
-  assets.add(`Munder-Difflin-${m[1]}-${m[2]}`);
-}
-// From 0.6.0 releases are source only, so RELEASE.md may name no installer at
-// all. Any installer name it still carries must match package.json.
-
-// — 2. source tarball tags too; a stale tag silently ships last release's source —
-for (const m of releaseMd.matchAll(/archive\/refs\/tags\/v(\d+\.\d+\.\d+)/g)) {
-  if (m[1] !== version) {
-    problems.push(`RELEASE.md links source for tag v${m[1]} but package.json says ${version}`);
-  }
+  assets.add(`KOVA.AGENT-${m[1]}-${m[2]}`);
 }
 
-// — 3. the website's direct download version —
-//   The site links straight to files on its own release host (BASE in
-//   docs/index.html), and that host can ship ahead of main: 0.5.2 went out as
-//   binaries while package.json on main stayed at 0.4.6, and this rule turned
-//   every PR red for a site that was correct. So a NEWER fallback is allowed and
-//   an OLDER one is still stale. --live proves the newer files really exist.
-const indexHtml = path.join(root, 'docs/index.html');
-const siteAssets = [];
-if (fs.existsSync(indexHtml)) {
-  const html = fs.readFileSync(indexHtml, 'utf8');
-  const m = /var REL = '(\d+\.\d+\.\d+)'/.exec(html);
-  if (m && compareVersions(m[1], version) < 0) {
-    problems.push(`docs/index.html download fallback is ${m[1]}, older than package.json ${version}`);
+// — 3. any GitHub release URLs in RELEASE.md must use the KOVA repo and current tag —
+const releaseUrlRe = /https:\/\/github\.com\/([^/\s`)]+)\/([^/\s`)]+)\/releases(?:\/([^\s`)]*))?/g;
+for (const m of releaseMd.matchAll(releaseUrlRe)) {
+  const target = `${m[1]}/${m[2]}`;
+  if (target !== repo) {
+    problems.push(`RELEASE.md links releases for ${target}, expected ${repo}`);
+    continue;
   }
-  const base = /var BASE = '([^']+)'/.exec(html);
-  if (m && base) {
-    for (const f of html.matchAll(/'Munder-Difflin-' \+ REL \+ '([^']+)'/g)) {
-      siteAssets.push(`${base[1]}Munder-Difflin-${m[1]}${f[1]}`);
-    }
+  const tag = /^tag\/v(\d+\.\d+\.\d+)$/.exec(m[3] || '');
+  if (tag && tag[1] !== version) {
+    problems.push(`RELEASE.md links release tag v${tag[1]} but package.json says ${version}`);
   }
 }
 
 // — 4. llms.txt, which advertises the current version to crawlers and LLMs —
-//   Added in 0.4.3: this file sat at 0.4.1 for two releases while the checker
-//   stayed green, because nothing was watching it.
 const llms = path.join(root, 'docs/llms.txt');
 if (fs.existsSync(llms)) {
   const m = /Current version:\s*(\d+\.\d+\.\d+)/.exec(fs.readFileSync(llms, 'utf8'));
@@ -99,7 +84,11 @@ async function head(url, label) {
   let status = 0;
   try {
     // GitHub 302s asset downloads to a CDN, so follow it; HEAD is enough.
-    status = (await fetch(url, { method: 'HEAD', redirect: 'follow' })).status;
+    status = (await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      headers: { 'User-Agent': 'kova-release-links' },
+    })).status;
   } catch (e) {
     problems.push(`${label} — request failed: ${e.message}`);
     return;
@@ -108,21 +97,68 @@ async function head(url, label) {
   else console.log(`  ok  ${label}`);
 }
 
+async function fetchRelease() {
+  const api = `https://api.github.com/repos/${repo}/releases/tags/v${version}`;
+  let res;
+  try {
+    res = await fetch(api, {
+      headers: {
+        'Accept': 'application/vnd.github+json',
+        'User-Agent': 'kova-release-links',
+      },
+    });
+  } catch (e) {
+    problems.push(`GitHub release v${version} — request failed: ${e.message}`);
+    return null;
+  }
+  if (!res.ok) {
+    problems.push(`GitHub release v${version} not found at ${releaseUrl} (API HTTP ${res.status})`);
+    return null;
+  }
+  return res.json();
+}
+
 async function checkLive() {
-  const base = 'https://github.com/HarnessMD/munder-difflin/releases/latest/download/';
-  for (const name of assets) await head(base + name, name);
-  for (const url of siteAssets) await head(url, url);
+  console.log(`Checking KOVA AGENT release v${version} at ${releaseUrl}…`);
+  const release = await fetchRelease();
+  if (!release) return;
+  if (release.html_url !== releaseUrl) {
+    problems.push(`release page is ${release.html_url}, expected ${releaseUrl}`);
+  }
+
+  const names = (release.assets || []).map((asset) => asset.name);
+  const required = [
+    ['Linux AppImage', /\.AppImage$/],
+    ['Linux .deb', /\.deb$/],
+    ['Linux .rpm', /\.rpm$/],
+    ['Windows setup .exe', /setup\.exe$/],
+    ['Windows .msi', /\.msi$/],
+    ['macOS .dmg', /\.dmg$/],
+  ];
+  for (const [label, re] of required) {
+    const match = names.find((name) => re.test(name));
+    if (!match) problems.push(`release v${version} is missing a ${label} installer`);
+    else if (!match.startsWith('KOVA.AGENT') || !match.includes(version)) {
+      problems.push(`release asset ${match} does not match KOVA.AGENT naming for v${version}`);
+    }
+  }
+  for (const name of names) {
+    if (/^linuxdeploy/i.test(name)) {
+      problems.push(`release v${version} contains stray helper asset ${name}`);
+    }
+  }
+
+  for (const asset of release.assets || []) {
+    await head(asset.browser_download_url, asset.name);
+  }
 }
 
 (async () => {
-  if (process.argv.includes('--live')) {
-    console.log(`Checking advertised downloads for v${version} against the live latest release…`);
-    await checkLive();
-  }
+  if (process.argv.includes('--live')) await checkLive();
   if (problems.length) {
-    console.error(`\n✗ release links are wrong (${problems.length}):`);
+    console.error(`\n✗ release checks failed (${problems.length}):`);
     for (const p of problems) console.error(`  - ${p}`);
-    console.error('\nFix RELEASE.md / docs/index.html / docs/llms.txt to match package.json before releasing.');
+    console.error('\nFix RELEASE.md / docs/llms.txt / the GitHub release before publishing.');
     process.exit(1);
   }
   console.log(`✓ release links consistent at v${version}`);

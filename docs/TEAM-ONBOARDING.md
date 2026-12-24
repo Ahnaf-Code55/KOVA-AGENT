@@ -40,6 +40,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
 cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx
 ./src-tauri/target/debug/ox-ctx --doctor
+./src-tauri/target/debug/ox-ctx --install opencode   # or: claude | codex | cursor | gemini
 
 # 2. Run the upgraded React UI
 cd frontend-upgrade && npm ci && npm run dev
@@ -59,7 +60,7 @@ cd frontend-upgrade && npm ci && npm run dev
 
 ## Working Rules
 1. **Branch → PR → Squash-merge:** never push directly over someone else's active files.
-2. **Version bumps:** always **`+0.0.1`** per release (`v0.8.11` → `v0.8.12`).
+2. **Version bumps:** always **`+0.0.1`** per release (`v0.8.13` → `v0.8.14`).
 3. **Never commit secrets:** API keys/SMTP creds stay in the OS keychain / `0o600` vault or local `.env`.
 4. **Check before merging:**
    - Rust edits: `cargo test`, `cargo clippy --all-targets --no-deps -- -D warnings`, `cargo build --bin ox-ctx`

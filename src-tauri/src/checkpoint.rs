@@ -103,9 +103,41 @@ fn parse_nul_paths(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn find_untracked_conflicts(snapshot_paths: &[String], untracked_paths: &[String]) -> Vec<String> {
+fn find_untracked_conflicts(
+    root: &Path,
+    snapshot_paths: &[String],
+    untracked_paths: &[String],
+) -> Vec<String> {
     let mut conflicts = BTreeSet::new();
     for unt in untracked_paths {
+        let full = root.join(unt);
+        // Guard: an untracked symlink whose target escapes the repository must
+        // never be followed or clobbered by a restore. Treat it as a conflict so
+        // restore aborts before touching anything outside the repo. Uses
+        // symlink_metadata so the link itself is inspected, not its target.
+        let escapes = fs::symlink_metadata(&full)
+            .ok()
+            .and_then(|m| {
+                if m.file_type().is_symlink() {
+                    fs::read_link(&full).ok().map(|target| {
+                        let resolved = if target.is_absolute() {
+                            target
+                        } else {
+                            full.parent().unwrap_or(root).join(target)
+                        };
+                        fs::canonicalize(&resolved)
+                            .map(|real| !real.starts_with(root))
+                            .unwrap_or(false)
+                    })
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false);
+        if escapes {
+            conflicts.insert(unt.clone());
+            continue;
+        }
         for snap in snapshot_paths {
             let exact = snap == unt;
             let parent_file = snap.starts_with(unt.as_str())
@@ -303,7 +335,7 @@ pub fn checkpoint_restore(id: String, repo_cwd: Option<String>) -> Result<String
     )?);
     let untracked_paths = parse_nul_paths(&git_stdout(&root, &["ls-files", "--others", "-z"])?);
 
-    let conflicts = find_untracked_conflicts(&snapshot_paths, &untracked_paths);
+    let conflicts = find_untracked_conflicts(&root, &snapshot_paths, &untracked_paths);
     if !conflicts.is_empty() {
         return Err(format!(
             "checkpoint restore aborted: would overwrite untracked path(s): {}",
@@ -345,6 +377,9 @@ mod tests {
         run(&["init", "-q"]);
         run(&["config", "user.email", "test@kova.local"]);
         run(&["config", "user.name", "KOVA Test"]);
+        // Keep test repos byte-stable on Windows even when global core.autocrlf is enabled.
+        run(&["config", "core.autocrlf", "false"]);
+        run(&["config", "core.eol", "lf"]);
         dir
     }
 
@@ -374,7 +409,7 @@ mod tests {
             "ok.txt".to_string(),
             "keep.txt".to_string(),
         ];
-        let conflicts = find_untracked_conflicts(&snap, &untracked);
+        let conflicts = find_untracked_conflicts(Path::new("."), &snap, &untracked);
         assert_eq!(conflicts, vec!["a/nested.txt", "dir", "ok.txt"]);
     }
 
@@ -574,16 +609,182 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // std::os::unix::symlink does not exist on Windows
+    fn checkpoint_restore_aborts_untracked_symlink_pointing_outside_repo() {
+        use std::os::unix::fs::symlink;
+
+        let dir = init_temp_repo("kova-cp-symlink-outside");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        let outside_file = outside.join("inside.txt");
+        fs::write(&outside_file, "outside-secret\n").expect("write outside file");
+
+        // Snapshot tracks a file named `linked`.
+        fs::write(dir.join("linked"), "snap-linked\n").expect("write linked");
+        git_run(&dir, &["add", "linked"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
+        let cp = checkpoint_save(Some("snap".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        // Replace tracked `linked` with an untracked symlink to a directory
+        // OUTSIDE the repo.
+        git_run(&dir, &["rm", "--cached", "linked"]);
+        fs::remove_file(dir.join("linked")).expect("rm linked");
+        symlink(&outside, dir.join("linked")).expect("symlink outside");
+
+        // Outside file content before restore (must remain untouched).
+        let before = fs::read_to_string(&outside_file).expect("read outside file");
+
+        let err = checkpoint_restore(cp.id, Some(dir.to_string_lossy().to_string()))
+            .expect_err("restore must abort on untracked symlink escaping repo");
+        assert!(
+            err.contains("linked"),
+            "error must name the symlinked path: {err}"
+        );
+
+        // Invariants: symlink not followed, outside file untouched, repo not modified.
+        assert_eq!(
+            fs::read_to_string(&outside_file).expect("read outside file"),
+            before,
+            "outside file must remain untouched"
+        );
+        assert!(dir.join("linked").is_symlink(), "symlink must not be dereferenced");
+        let note = dir.join("note.txt");
+        if note.exists() {
+            assert_eq!(
+                fs::read_to_string(&note).expect("read note"),
+                "untouched\n"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_restore_does_not_panic_on_read_only_tracked_file() {
+        let dir = init_temp_repo("kova-cp-read-only");
+        let ro = dir.join("ro.txt");
+        fs::write(&ro, "snap-ro\n").expect("write ro");
+        git_run(&dir, &["add", "ro.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
+        let cp = checkpoint_save(Some("baseline".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        // Make the tracked file read-only and modify it in the working tree.
+        fs::write(&ro, "modified-ro\n").expect("modify ro");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            use std::fs::Permissions;
+            fs::set_permissions(&ro, Permissions::from_mode(0o444)).expect("chmod 0444");
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows has no 0o444, but Permissions::set_readonly is portable.
+            let mut perms = ro.metadata().expect("stat").permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&ro, perms).expect("set readonly");
+        }
+        assert!(ro.metadata().expect("stat").permissions().readonly());
+
+        // Restore must not panic and must not corrupt the repo.
+        let res = checkpoint_restore(cp.id, Some(dir.to_string_lossy().to_string()));
+        assert!(
+            res.is_ok(),
+            "restore must be a clean result, not a panic: {res:?}"
+        );
+        // On Linux checkout-index overwrites read-only tracked files; content
+        // must equal the snapshot and the index must match the snapshot tree.
+        assert_eq!(fs::read_to_string(&ro).expect("read ro"), "snap-ro\n");
+        let diff = git_stdout(&dir, &["diff", "--cached", "--name-only", &cp.commit])
+            .expect("diff");
+        assert!(
+            String::from_utf8_lossy(&diff).trim().is_empty(),
+            "index must match snapshot tree exactly"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)] // premise is a case-sensitive filesystem; Windows is case-insensitive
+    fn checkpoint_restore_preserves_case_only_rename_on_case_sensitive_fs() {
+        let dir = init_temp_repo("kova-cp-case-only");
+        fs::write(dir.join("foo.txt"), "snap-foo\n").expect("write foo");
+        git_run(&dir, &["add", "foo.txt"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
+        let cp = checkpoint_save(Some("snap".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        // Untrack foo.txt, leave an untracked Foo.txt (case-only rename) on disk.
+        git_run(&dir, &["rm", "--cached", "foo.txt"]);
+        fs::remove_file(dir.join("foo.txt")).expect("rm foo");
+        fs::write(dir.join("Foo.txt"), "keep-foo\n").expect("write Foo");
+
+        let res = checkpoint_restore(cp.id, Some(dir.to_string_lossy().to_string()));
+        assert!(
+            res.is_ok(),
+            "restore must not abort on case-only rename: {res:?}"
+        );
+        // foo.txt restored from snapshot; Foo.txt (untracked, non-conflicting)
+        // preserved because the filesystem is case-sensitive.
+        assert_eq!(
+            fs::read_to_string(dir.join("foo.txt")).expect("read foo"),
+            "snap-foo\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("Foo.txt")).expect("read Foo"),
+            "keep-foo\n"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_restore_aborts_deeply_nested_untracked_under_snapshot_file() {
+        let dir = init_temp_repo("kova-cp-deep-nested");
+        fs::write(dir.join("item"), "snap-item\n").expect("write item");
+        git_run(&dir, &["add", "item"]);
+        git_run(&dir, &["commit", "-q", "-m", "initial"]);
+        let cp = checkpoint_save(Some("snap".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        // Untrack `item`, replace with a deeply nested untracked dir
+        // item/d1/.../d10/deep.txt at depth 10.
+        git_run(&dir, &["rm", "--cached", "item"]);
+        fs::remove_file(dir.join("item")).expect("rm item");
+        let mut deep = dir.join("item");
+        for i in 1..=10 {
+            deep = deep.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).expect("mkdir deep");
+        let deep_file = deep.join("deep.txt");
+        fs::write(&deep_file, "deep-untracked\n").expect("write deep");
+
+        let err = checkpoint_restore(cp.id, Some(dir.to_string_lossy().to_string()))
+            .expect_err("restore must abort on nested untracked under snapshot file");
+        assert!(err.contains("item/d1"), "unexpected err: {err}");
+        // Untracked deep file must be preserved (restore aborted before touching).
+        assert_eq!(
+            fs::read_to_string(&deep_file).expect("read deep"),
+            "deep-untracked\n"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn checkpoint_save_errors_when_git_stash_create_fails() {
         // Non-zero git exit with empty stdout MUST error instead of falling back to HEAD.
-        let fake_fail = Command::new("sh")
-            .args(["-c", "echo 'index locked' >&2; exit 128"])
+        let fake_fail = Command::new("git")
+            .args(["rev-parse", "--verify", "refs/kova/no-such-ref"])
             .output()
-            .expect("sh spawn");
+            .expect("git spawn");
+        assert!(!fake_fail.status.success(), "expected git to fail");
+        assert!(fake_fail.stdout.is_empty(), "expected empty stdout");
         let err = resolve_snapshot_commit(&fake_fail, Path::new("."))
             .expect_err("non-zero git stash create must return Err");
-        assert!(err.contains("exit 128"), "unexpected error: {err}");
-        assert!(err.contains("index locked"), "unexpected error: {err}");
+        assert!(err.contains("git stash create failed"), "unexpected error: {err}");
 
         // Real repository with an invalid/missing git dir fails checkpoint_save directly.
         let dir = std::env::temp_dir().join(format!("kova-cp-fail-{}", std::process::id()));

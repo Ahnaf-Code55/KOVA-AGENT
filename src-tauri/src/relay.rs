@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, State};
 
 const DEFAULT_RELAY_PORT: u16 = 48120;
 const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_MESSAGES_PER_ROOM: usize = 200;
 const MAX_ROOMS: usize = 64;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
@@ -101,6 +102,13 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         "PRAGMA journal_mode = WAL;
          PRAGMA busy_timeout = 5000;
 
+         CREATE TABLE IF NOT EXISTS relay_rooms (
+           workspace_id TEXT NOT NULL,
+           room_id      TEXT NOT NULL,
+           created_at   INTEGER NOT NULL,
+           PRIMARY KEY (workspace_id, room_id)
+         );
+
          CREATE TABLE IF NOT EXISTS relay_messages (
            seq          INTEGER PRIMARY KEY AUTOINCREMENT,
            id           TEXT NOT NULL UNIQUE,
@@ -112,7 +120,12 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
          );
 
          CREATE INDEX IF NOT EXISTS idx_relay_room_seq
-           ON relay_messages (workspace_id, room_id, seq DESC);",
+           ON relay_messages (workspace_id, room_id, seq DESC);
+
+         INSERT OR IGNORE INTO relay_rooms (workspace_id, room_id, created_at)
+           SELECT workspace_id, room_id, MIN(sent_at)
+           FROM relay_messages
+           GROUP BY workspace_id, room_id;",
     )
 }
 
@@ -141,6 +154,45 @@ fn valid_workspace_id(id: &str) -> bool {
 
 fn db_err(e: impl std::fmt::Display) -> String {
     format!("relay db error: {e}")
+}
+
+fn ensure_room(conn: &Connection, workspace_id: &str, room_id: &str) -> Result<(), String> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM relay_rooms WHERE workspace_id = ?1 AND room_id = ?2",
+            params![workspace_id, room_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if exists > 0 {
+        return Ok(());
+    }
+    let room_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM relay_rooms", [], |r| r.get(0))
+        .map_err(db_err)?;
+    if room_count >= MAX_ROOMS as i64 {
+        return Err("room limit".to_string());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO relay_rooms (workspace_id, room_id, created_at)
+         VALUES (?1, ?2, ?3)",
+        params![workspace_id, room_id, now_epoch_ms() as i64],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+fn create_room(db: &Mutex<Connection>, workspace_id: &str, room_id: &str) -> Result<(), String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace id".to_string());
+    }
+    if !valid_room_id(room_id) {
+        return Err("invalid room id".to_string());
+    }
+    let conn = db
+        .lock()
+        .map_err(|_| "relay db lock poisoned".to_string())?;
+    ensure_room(&conn, workspace_id, room_id)
 }
 
 fn push_room_message(
@@ -173,25 +225,7 @@ fn push_room_message(
     let conn = db
         .lock()
         .map_err(|_| "relay db lock poisoned".to_string())?;
-    let room_rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = ?1 AND room_id = ?2",
-            params![workspace_id, room_id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
-    if room_rows == 0 {
-        let room_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM (SELECT DISTINCT workspace_id, room_id FROM relay_messages)",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
-        if room_count >= MAX_ROOMS as i64 {
-            return Err("room limit".to_string());
-        }
-    }
+    ensure_room(&conn, workspace_id, room_id)?;
     conn.execute(
         "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -268,7 +302,7 @@ fn list_workspace_rooms(db: &Mutex<Connection>, workspace_id: &str) -> Result<Ve
         .map_err(|_| "relay db lock poisoned".to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT DISTINCT room_id FROM relay_messages
+            "SELECT room_id FROM relay_rooms
              WHERE workspace_id = ?1 ORDER BY room_id ASC",
         )
         .map_err(db_err)?;
@@ -279,11 +313,7 @@ fn list_workspace_rooms(db: &Mutex<Connection>, workspace_id: &str) -> Result<Ve
 }
 
 fn status_counts(conn: &Connection) -> Result<(usize, usize), rusqlite::Error> {
-    let rooms: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM (SELECT DISTINCT workspace_id, room_id FROM relay_messages)",
-        [],
-        |r| r.get(0),
-    )?;
+    let rooms: i64 = conn.query_row("SELECT COUNT(*) FROM relay_rooms", [], |r| r.get(0))?;
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))?;
     Ok((rooms.max(0) as usize, total.max(0) as usize))
 }
@@ -298,12 +328,14 @@ fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    // Fold the length difference into the accumulator and always scan the
+    // longer input, so a mismatch does not short-circuit on the first
+    // differing length check. (Timing still scales with the longer input,
+    // which the caller controls; the comparison itself never short-circuits
+    // on a matching prefix.)
+    let mut diff: u8 = if a.len() == b.len() { 0 } else { 1 };
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
     }
     diff == 0
 }
@@ -341,10 +373,14 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
                 if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
+                    let end = pos + 4;
+                    if end > MAX_HEADER_BYTES {
+                        return None;
+                    }
+                    header_end = Some(end);
                     break;
                 }
-                if buf.len() > 16 * 1024 {
+                if buf.len() >= MAX_HEADER_BYTES {
                     return None;
                 }
             }
@@ -358,12 +394,21 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
         }
     }
     let h_end = header_end?;
-    let head = String::from_utf8_lossy(&buf[..h_end]);
+    // Reject invalid UTF-8 in the request head rather than silently replacing bytes.
+    let head = std::str::from_utf8(&buf[..h_end]).ok()?;
     let mut lines = head.split("\r\n");
     let req_line = lines.next()?;
     let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
+    let method = parts.next()?;
     let raw_path = parts.next()?;
+    let version = parts.next()?;
+    if parts.next().is_some() || !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return None;
+    }
+    if method.is_empty() || raw_path.is_empty() {
+        return None;
+    }
+    let method = method.to_ascii_uppercase();
     let (path, query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
     let workspace = query.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
@@ -375,21 +420,43 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
     });
     let path = path.to_string();
 
-    let mut content_len = 0usize;
+    let mut content_len: Option<usize> = None;
     let mut auth_header: Option<String> = None;
+    let mut host_header: Option<String> = None;
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse::<usize>().ok()?;
-                if content_len > MAX_BODY_BYTES {
-                    return None;
-                }
-            } else if key.eq_ignore_ascii_case("authorization") {
-                auth_header = Some(v.trim().to_string());
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once(':')?;
+        let key = k.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if key.eq_ignore_ascii_case("content-length") {
+            if content_len.is_some() {
+                return None;
             }
+            let parsed = v.trim().parse::<usize>().ok()?;
+            if parsed > MAX_BODY_BYTES {
+                return None;
+            }
+            content_len = Some(parsed);
+        } else if key.eq_ignore_ascii_case("authorization") {
+            // Duplicate auth headers are ambiguous (last-wins would let a
+            // sender smuggle a second credential past a front check), so
+            // reject the whole request like duplicate Host/Content-Length.
+            if auth_header.is_some() {
+                return None;
+            }
+            auth_header = Some(v.trim().to_string());
+        } else if key.eq_ignore_ascii_case("host") {
+            if host_header.is_some() {
+                return None;
+            }
+            host_header = Some(v.trim().to_string());
         }
     }
+    let content_len = content_len.unwrap_or(0);
     let mut body = buf[h_end..].to_vec();
     while body.len() < content_len {
         if Instant::now() >= deadline {
@@ -398,8 +465,17 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
             Err(_) => return None,
         }
+    }
+    if body.len() < content_len {
+        return None;
     }
     body.truncate(content_len);
     Some((
@@ -452,6 +528,16 @@ pub fn relay_list_rooms(
     workspace_id: String,
 ) -> Result<Vec<String>, String> {
     list_workspace_rooms(&state.db, &workspace_id)
+}
+
+#[tauri::command]
+pub fn relay_create_room(
+    state: State<'_, RelayState>,
+    workspace_id: String,
+    room_id: String,
+) -> Result<String, String> {
+    create_room(&state.db, &workspace_id, &room_id)?;
+    Ok(room_id)
 }
 
 #[tauri::command]
@@ -695,6 +781,63 @@ mod tests {
     }
 
     #[test]
+    fn bearer_fuzz_headers_never_match_unless_exact() {
+        let expected = "secret-123";
+        // Accepted forms: exact token with the Bearer/bearer scheme.
+        assert!(bearer_matches(Some("Bearer secret-123"), expected));
+        assert!(bearer_matches(Some("bearer secret-123"), expected));
+
+        // Everything else must fail closed (Issue #145 fuzz matrix).
+        for header in [
+            "",
+            "   ",
+            "Bearer",
+            "Bearer ",
+            "secret-123",
+            "Basic secret-123",
+            "Token secret-123",
+            "BEARER secret-123",
+            "Bearer\tsecret-123",
+            "Bearer secret-12",
+            "Bearer secret-1234",
+            "Bearer secret-123x",
+            "xBearer secret-123",
+            "Bearer sécret-123",
+            "Bearer 🔑secret-123",
+            "Bearer secret-123🔑",
+        ] {
+            assert!(
+                !bearer_matches(Some(header), expected),
+                "bearer fuzz header must not match: {header:?}"
+            );
+        }
+        assert!(!bearer_matches(Some("Bearer secret-123"), ""));
+        assert!(!constant_time_eq(b"secret-123", b"secret-12"));
+        assert!(!constant_time_eq(b"secret-12", b"secret-123"));
+        assert!(constant_time_eq(b"secret-123", b"secret-123"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn relay_http_parser_rejects_duplicate_authorization_headers() {
+        // Duplicate Authorization is ambiguous; reject instead of last-wins.
+        assert!(request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nAuthorization: Bearer secret-123\r\n\r\n"
+        )
+        .is_none());
+        assert!(request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-123\r\nAuthorization: Bearer wrong\r\n\r\n"
+        )
+        .is_none());
+        // A single Authorization header still parses.
+        let parsed = request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-123\r\n\r\n",
+        )
+        .expect("single authorization header parses");
+        assert_eq!(parsed.2.as_deref(), Some("Bearer secret-123"));
+    }
+
+    #[test]
     fn valid_workspace_id_blocks_traversal() {
         assert!(valid_workspace_id("company"));
         assert!(valid_workspace_id("personal-work_1"));
@@ -885,5 +1028,360 @@ mod tests {
             assert_eq!(msgs[199].body, "m204");
         }
         cleanup_db(&path);
+    }
+
+    #[test]
+    fn empty_room_persists_across_reopen_and_is_workspace_scoped() {
+        let path = temp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            create_room(&db, "ws-1", "empty-room").unwrap();
+            create_room(&db, "ws-2", "empty-other").unwrap();
+            // Creating an existing room is idempotent.
+            create_room(&db, "ws-1", "empty-room").unwrap();
+            // Invalid ids are rejected.
+            assert!(create_room(&db, "../evil", "room").is_err());
+            assert!(create_room(&db, "ws-1", "../evil").is_err());
+            assert!(create_room(&db, "", "room").is_err());
+            assert!(create_room(&db, "ws-1", "").is_err());
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-1").unwrap(),
+                vec!["empty-room".to_string()]
+            );
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-2").unwrap(),
+                vec!["empty-other".to_string()]
+            );
+            assert!(list_workspace_rooms(&db, "ws-3").unwrap().is_empty());
+            assert!(read_room_messages(&db, "ws-1", "empty-room", 10)
+                .unwrap()
+                .is_empty());
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (2, 0));
+
+            // Sending into a persisted empty room keeps exactly one room row.
+            push_room_message(&db, "ws-1", "empty-room", "alice", "hello").unwrap();
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-1").unwrap(),
+                vec!["empty-room".to_string()]
+            );
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (2, 1));
+        }
+        cleanup_db(&path);
+    }
+
+    #[test]
+    fn create_room_enforces_global_limit() {
+        let db = test_db();
+        for i in 0..MAX_ROOMS {
+            create_room(&db, "ws-1", &format!("empty-{i}")).unwrap();
+        }
+        assert_eq!(
+            create_room(&db, "ws-1", "over-limit").unwrap_err(),
+            "room limit"
+        );
+        assert_eq!(
+            push_room_message(&db, "ws-2", "new-room", "alice", "hi").unwrap_err(),
+            "room limit"
+        );
+        // Existing room remains usable at capacity.
+        create_room(&db, "ws-1", "empty-0").unwrap();
+        push_room_message(&db, "ws-1", "empty-0", "alice", "hi").unwrap();
+    }
+
+    fn request_over_tcp(raw: &[u8]) -> Option<RequestParts> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = raw.to_vec();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(&payload);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let result = read_request(&mut server);
+        client.join().unwrap();
+        result
+    }
+
+    fn slow_request_over_tcp(prefix: &[u8], suffix: &[u8]) -> Option<RequestParts> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let prefix = prefix.to_vec();
+        let suffix = suffix.to_vec();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(&prefix);
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(650));
+            let _ = stream.write_all(&suffix);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let result = read_request(&mut server);
+        client.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn relay_http_parser_rejects_malformed_inputs() {
+        // Malformed / incomplete request lines.
+        assert!(request_over_tcp(b"").is_none());
+        assert!(request_over_tcp(b"GET\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET /only-two\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/1.1 extra\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/2.0\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nBrokenHeader\r\n\r\n").is_none());
+
+        // Invalid UTF-8 in the request line/headers.
+        assert!(request_over_tcp(b"GET /\xff\xfe HTTP/1.1\r\nHost: x\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nX-Bad: \xff\r\n\r\n").is_none());
+
+        // Duplicate Host and duplicate Content-Length are rejected.
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n").is_none());
+        assert!(request_over_tcp(
+            b"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"
+        )
+        .is_none());
+
+        // Invalid / oversized Content-Length.
+        assert!(request_over_tcp(b"POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n").is_none());
+        let oversized = format!(
+            "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        );
+        assert!(request_over_tcp(oversized.as_bytes()).is_none());
+
+        // Unsupported transfer encoding / oversized headers.
+        assert!(
+            request_over_tcp(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").is_some()
+        );
+        let huge_header = format!(
+            "GET / HTTP/1.1\r\nX-Big: {}\r\n\r\n",
+            "a".repeat(MAX_HEADER_BYTES)
+        );
+        assert!(request_over_tcp(huge_header.as_bytes()).is_none());
+
+        // Partial EOF before headers complete or with a truncated body.
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nHost: 127.0.0.1").is_none());
+        assert!(request_over_tcp(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc").is_none());
+    }
+
+    #[test]
+    fn relay_http_parser_handles_missing_content_length_and_slow_reads() {
+        // Missing Content-Length means an empty body, which is valid for GET.
+        let parsed = request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .expect("valid request without Content-Length");
+        assert_eq!(parsed.0, "GET");
+        assert_eq!(parsed.1, "/rooms/general/messages");
+        assert_eq!(parsed.3.as_deref(), Some("ws-1"));
+        assert_eq!(parsed.4, "");
+
+        // A slow client that stalls past the per-read timeout still completes before deadline.
+        let parsed = slow_request_over_tcp(
+            b"POST /rooms/general/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n",
+            b"hello",
+        )
+        .expect("slow partial read should complete");
+        assert_eq!(parsed.0, "POST");
+        assert_eq!(parsed.4, "hello");
+    }
+
+    #[test]
+    fn schema_migration_backfills_rooms_from_existing_messages() {
+        let path = temp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE relay_messages (
+                   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+                   id           TEXT NOT NULL UNIQUE,
+                   workspace_id TEXT NOT NULL,
+                   room_id      TEXT NOT NULL,
+                   sender       TEXT NOT NULL,
+                   body         TEXT NOT NULL,
+                   sent_at      INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
+                 VALUES ('legacy-1', 'ws-1', 'legacy-room', 'alice', 'old', 1234)",
+                [],
+            )
+            .unwrap();
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-1").unwrap(),
+                vec!["legacy-room".to_string()]
+            );
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (1, 1));
+        }
+        cleanup_db(&path);
+    }
+}
+
+#[cfg(test)]
+mod fuzz_and_concurrency_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicU64;
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn tmp_db_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "kova-relay-fuzz-{}-{}-{}.db",
+            std::process::id(),
+            now_epoch_ms(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn tmp_cleanup(path: &Path) {
+        let _ = fs::remove_file(path);
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+
+    #[test]
+    fn id_validators_fuzz_matrix() {
+        let valid: Vec<String> = vec![
+            "company".into(),
+            "personal-work_1".into(),
+            "a".into(),
+            "0".into(),
+            "A-Z".into(),
+            "a".repeat(64),
+            "-".into(),
+            "_".into(),
+        ];
+        let invalid: Vec<String> = vec![
+            String::new(),
+            " ".into(),
+            "..".into(),
+            "../admin".into(),
+            "a/b".into(),
+            "a\\b".into(),
+            "a:b".into(),
+            "a\0b".into(),
+            "a.".into(),
+            "a ".into(),
+            ".a".into(),
+            "a b".into(),
+            "a\tb".into(),
+            "😀_room".into(),
+            "a".repeat(65),
+            "a".repeat(10_000),
+            "CON".into(), // valid ASCII here; see note below
+        ];
+        // Note: this validator is ASCII alnum/-/_ only; Windows reserved names
+        // (CON/NUL/AUX) are accepted as ordinary IDs — they cannot traverse or
+        // escape scope, which is the actual security property.
+        for id in &valid {
+            assert!(valid_workspace_id(id), "workspace should be valid: {id:?}");
+            assert!(valid_room_id(id), "room should be valid: {id:?}");
+        }
+        for id in &invalid {
+            if id == "CON" {
+                continue;
+            }
+            assert!(
+                !valid_workspace_id(id),
+                "workspace should be invalid: {id:?}"
+            );
+            assert!(!valid_room_id(id), "room should be invalid: {id:?}");
+        }
+        // Reserved names are accepted but harmless (no path/scope meaning):
+        assert!(valid_workspace_id("CON") && valid_room_id("CON"));
+    }
+
+    #[test]
+    fn concurrent_writers_no_drops_or_duplicates() {
+        let path = tmp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+        }
+
+        const THREADS: usize = 8;
+        const PER: usize = 50;
+        let mut handles = Vec::new();
+        for t in 0..THREADS {
+            let p = path.clone();
+            let ws = if t % 2 == 0 { "company" } else { "personal" };
+            handles.push(std::thread::spawn(move || {
+                let conn = Connection::open(&p).unwrap();
+                // Schema already exists (created before spawning). Re-running
+                // init_schema here raced on `PRAGMA journal_mode` and returned
+                // SQLITE_BUSY on Windows; only the per-connection busy timeout
+                // and the inserts are needed.
+                conn.busy_timeout(std::time::Duration::from_secs(10))
+                    .expect("busy timeout");
+                for i in 0..PER {
+                    conn.execute(
+                        "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            format!("rel-{t}-{i}"),
+                            ws,
+                            "room-a",
+                            "alice",
+                            "hello",
+                            now_epoch_ms()
+                        ],
+                    )
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let conn = Connection::open(&path).unwrap();
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))
+            .unwrap();
+        let unique: i64 = conn
+            .query_row("SELECT COUNT(DISTINCT id) FROM relay_messages", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(total, (THREADS * PER) as i64, "message dropped");
+        assert_eq!(unique, total, "duplicate message ids");
+
+        let comp: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'company'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let pers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'personal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(comp, (THREADS / 2 * PER) as i64);
+        assert_eq!(pers, (THREADS / 2 * PER) as i64);
+        tmp_cleanup(&path);
     }
 }

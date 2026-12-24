@@ -35,7 +35,7 @@
   position: relative;
   display: grid;
   width: 100%;
-  height: calc(100vh - 66px);
+  height: calc(100vh - var(--topbar-height, 58px));
   min-height: 620px;
   overflow: hidden;
   background: var(--ox-bg);
@@ -2318,7 +2318,7 @@
 
 /* ── responsive and motion ─────────────────────────────────────── */
 
-@media (max-width: 1400px) {
+@media (max-width: 1700px) {
   .ox-tasks {
     grid-template-columns: 232px minmax(0, 1fr) 330px;
   }
@@ -2354,10 +2354,10 @@
   }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1560px) {
   .ox-screen {
     height: auto;
-    min-height: calc(100vh - 66px);
+    min-height: calc(100vh - var(--topbar-height, 58px));
     overflow: visible;
   }
 
@@ -2376,7 +2376,7 @@
 
   .ox-tasks-main,
   .ox-ai-main {
-    height: min(760px, calc(100vh - 66px));
+    height: min(760px, calc(100vh - var(--topbar-height, 58px)));
     min-height: 580px;
   }
 
@@ -2406,7 +2406,7 @@
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1140px) {
   .ox-tasks,
   .ox-ai {
     grid-template-columns: 1fr;
@@ -2519,7 +2519,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 780px) {
   .ox-page-head h1 {
     font-size: 27px;
     letter-spacing: -0.8px;

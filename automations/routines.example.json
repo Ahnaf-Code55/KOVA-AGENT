@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "description": "KOVA AGENT scheduled routines pack. Copy the routines you want into <hive>/routines.json (via routines_write IPC or the file) after reviewing schedules. The Rust scheduler currently emits routine:tick every 60s when at least one routine is enabled; a host/agent listening for the tick executes due steps. See automations/ROUTINES.md.",
+  "routines": [
+    {
+      "id": "daily-repo-health",
+      "name": "Daily repo health check",
+      "description": "Summarize working tree state, recent merges, and open issues so the day starts with a clean picture.",
+      "enabled": true,
+      "trigger": "routine:tick",
+      "schedule": {
+        "cadence": "daily",
+        "at": "09:00",
+        "timezone": "local"
+      },
+      "steps": [
+        { "action": "Fetch remote refs and prune stale branches", "command": "git fetch --prune" },
+        { "action": "Show working tree status", "command": "git status --short --branch" },
+        { "action": "Show recent commits", "command": "git log --oneline --decorate -10" },
+        { "action": "Refresh repo map and note byte size", "tool": "ox_repo_map", "arguments": { "maxBytes": 12288 } },
+        { "action": "List open issues/PRs for triage", "command": "gh issue list --state open --limit 20" }
+      ],
+      "successCriteria": [
+        "Working tree is clean or every dirty file is explained.",
+        "No unexpected divergence from origin/main.",
+        "Open issues/PRs needing lane attention are listed in the routine report."
+      ],
+      "reportTo": "daily standup note / issue comment"
+    },
+    {
+      "id": "ox-ctx-cache-stats",
+      "name": "ox-ctx cache stats",
+      "description": "Read-only cache and MCP host health report for ox-ctx. Never clears the cache automatically.",
+      "enabled": true,
+      "trigger": "routine:tick",
+      "schedule": {
+        "cadence": "daily",
+        "at": "09:15",
+        "timezone": "local"
+      },
+      "steps": [
+        { "action": "Run ox-ctx doctor to report configured hosts and cache size", "command": "ox-ctx --doctor" },
+        { "action": "Read cache stats when the desktop app is running", "tool": "ox_cache_stats" },
+        { "action": "Run header comparison (cold vs cached repo map)", "tool": "ox_repo_map", "arguments": { "maxBytes": 12288 } }
+      ],
+      "successCriteria": [
+        "Doctor output and cache file/byte counts are recorded.",
+        "No cache clear is performed without explicit human approval."
+      ],
+      "reportTo": "automations log / weekly review"
+    },
+    {
+      "id": "weekly-eval-run",
+      "name": "Weekly eval run",
+      "description": "Re-run KOVA's built-in context benchmarks and the reproducible task-suite self-check, then record real numbers.",
+      "enabled": true,
+      "trigger": "routine:tick",
+      "schedule": {
+        "cadence": "weekly",
+        "weekday": "monday",
+        "at": "10:00",
+        "timezone": "local"
+      },
+      "steps": [
+        { "action": "Validate the coding-task suite", "command": "python evals/run_evals.py self-check" },
+        { "action": "Run built-in eval suite in the Evals screen/IPC with a dated label", "tool": "evals_run", "arguments": { "label": "weekly-yyyy-mm-dd" } },
+        { "action": "Measure cold vs cached repo map latency and trim savings", "tool": "evals_benchmark_context" },
+        { "action": "Compare against the recorded baseline", "command": "read evals/baselines/context-baseline.md" }
+      ],
+      "successCriteria": [
+        "Task-suite self-check reports 6/6 valid (or failures are explained).",
+        "New eval run is present in evals_history with the weekly label.",
+        "Any regression versus baseline is called out with commit and OS."
+      ],
+      "reportTo": "evals/SCOREBOARD.md weekly notes"
+    },
+    {
+      "id": "weekly-model-scoreboard",
+      "name": "Weekly model scoreboard",
+      "description": "Run comparable model attempts on the coding-task suite and append real rows to the weekly scoreboard.",
+      "enabled": true,
+      "trigger": "routine:tick",
+      "schedule": {
+        "cadence": "weekly",
+        "weekday": "friday",
+        "at": "16:00",
+        "timezone": "local"
+      },
+      "steps": [
+        { "action": "Confirm task suite self-check is green", "command": "python evals/run_evals.py self-check" },
+        { "action": "Run the weekly model sweep (JSON checkpoint after every run; provider quota blocks are recorded as BLOCKED)", "command": "python evals/run_scoreboard.py --out evals/scoreboard/runs/<YYYY-MM-DD>-weekly.json --timeout 240" },
+        { "action": "Update the cost-per-task efficiency tracker and print best-value recommendations", "command": "python evals/cost_efficiency.py --run evals/scoreboard/runs/<YYYY-MM-DD>-weekly.json" },
+        { "action": "Summarize real results in SCOREBOARD.md / COST-EFFICIENCY.md and append aggregated rows to the weekly CSV", "command": "edit evals/SCOREBOARD.md evals/COST-EFFICIENCY.md evals/scoreboard/weekly-scoreboard.csv" }
+      ],
+      "successCriteria": [
+        "Every recorded row has a real verify result and token telemetry source.",
+        "Blocked provider calls (e.g. HTTP 402 quota) are labelled BLOCKED and excluded from pass-rate denominators, never estimated.",
+        "No secrets or personal paths are committed."
+      ],
+      "reportTo": "evals/SCOREBOARD.md"
+    }
+  ]
+}

@@ -1,7 +1,11 @@
 //! Harness Governor: per-agent circuit breaker, persistent Harness²-style
 //! experience reflections, budget enforcement, and local CLI readiness checks.
 
-use crate::util::{hive_root, now_epoch_ms, read_json_capped, write_json_atomic};
+use crate::util::{
+    hive_root, now_epoch_ms, read_json_capped, require_json_object, required_json_field,
+    write_json_atomic,
+};
+use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -88,6 +92,13 @@ fn apply_outcome(
 
     let eff = eval_effective_state(&b, now);
     if ok {
+        // A success before the cooldown elapsed must not clear a tripped breaker
+        // (otherwise an agent can flip fail->ok during cooldown and bypass it).
+        let pre_cooldown_open = matches!(b.state, BreakerState::Open)
+            && b.opened_at_ms.is_some_and(|t| now < t.saturating_add(b.cooldown_ms));
+        if pre_cooldown_open {
+            return (b, None);
+        }
         let recovered = matches!(eff, BreakerState::Open | BreakerState::HalfOpen);
         b.state = BreakerState::Closed;
         b.consecutive_failures = 0;
@@ -107,11 +118,18 @@ fn apply_outcome(
     }
 }
 
+fn parse_breakers_value(
+    val: &serde_json::Value,
+    path: &Path,
+) -> Result<BTreeMap<String, AgentBreaker>, String> {
+    let map = required_json_field(val, path, "breakers")?;
+    serde_json::from_value(map).map_err(|e| format!("corrupt breakers.json: {e}"))
+}
+
 fn read_breakers() -> Result<BTreeMap<String, AgentBreaker>, String> {
     let path = hive_root()?.join("breakers.json");
     let val = read_json_capped(&path, MAX_JSON_BYTES, json!({ "breakers": {} }))?;
-    let map = val.get("breakers").cloned().unwrap_or_else(|| json!({}));
-    serde_json::from_value(map).map_err(|e| format!("corrupt breakers.json: {e}"))
+    parse_breakers_value(&val, &path)
 }
 
 fn write_breakers(map: &BTreeMap<String, AgentBreaker>) -> Result<(), String> {
@@ -224,11 +242,18 @@ pub struct ReflectionEntry {
     pub created_at: u64,
 }
 
+fn parse_reflections_value(
+    val: &serde_json::Value,
+    path: &Path,
+) -> Result<Vec<ReflectionEntry>, String> {
+    let arr = required_json_field(val, path, "reflections")?;
+    serde_json::from_value(arr).map_err(|e| format!("corrupt reflections.json: {e}"))
+}
+
 fn read_reflections() -> Result<Vec<ReflectionEntry>, String> {
     let path = hive_root()?.join("reflections.json");
     let val = read_json_capped(&path, MAX_JSON_BYTES, json!({ "reflections": [] }))?;
-    let arr = val.get("reflections").cloned().unwrap_or_else(|| json!([]));
-    serde_json::from_value(arr).map_err(|e| format!("corrupt reflections.json: {e}"))
+    parse_reflections_value(&val, &path)
 }
 
 fn write_reflections(list: &[ReflectionEntry]) -> Result<(), String> {
@@ -407,6 +432,41 @@ fn evaluate_budget(
     }
 }
 
+fn parse_budget_values(
+    val: &serde_json::Value,
+    path: &Path,
+) -> Result<(i64, f64, f64), String> {
+    let object = require_json_object(val, path)?;
+    let max_turns = match object.get("maxTurns") {
+        None => 40,
+        Some(v) => v.as_i64().ok_or_else(|| {
+            format!(
+                "corrupt budgets.json: \"maxTurns\" must be a number (in {})",
+                path.display()
+            )
+        })?,
+    };
+    let max_minutes = match object.get("maxMinutes") {
+        None => 30.0,
+        Some(v) => v.as_f64().ok_or_else(|| {
+            format!(
+                "corrupt budgets.json: \"maxMinutes\" must be a number (in {})",
+                path.display()
+            )
+        })?,
+    };
+    let max_cost_usd = match object.get("maxCostUsd") {
+        None => 5.0,
+        Some(v) => v.as_f64().ok_or_else(|| {
+            format!(
+                "corrupt budgets.json: \"maxCostUsd\" must be a number (in {})",
+                path.display()
+            )
+        })?,
+    };
+    Ok((max_turns, max_minutes, max_cost_usd))
+}
+
 #[tauri::command]
 pub fn harness_budget_check(
     used_turns: i64,
@@ -419,9 +479,7 @@ pub fn harness_budget_check(
         MAX_JSON_BYTES,
         json!({ "maxTurns": 40, "maxMinutes": 30.0, "maxCostUsd": 5.0 }),
     )?;
-    let max_turns = val.get("maxTurns").and_then(|v| v.as_i64()).unwrap_or(40);
-    let max_minutes = val.get("maxMinutes").and_then(|v| v.as_f64()).unwrap_or(30.0);
-    let max_cost_usd = val.get("maxCostUsd").and_then(|v| v.as_f64()).unwrap_or(5.0);
+    let (max_turns, max_minutes, max_cost_usd) = parse_budget_values(&val, &path)?;
     Ok(evaluate_budget(
         max_turns,
         max_minutes,
@@ -514,6 +572,45 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_json_shapes_fail_loudly_instead_of_resetting() {
+        let path = Path::new("state.json");
+
+        // Valid JSON, wrong root type: must error, never become empty defaults.
+        for wrong in [json!([]), json!("oops"), json!(42), json!(null)] {
+            assert!(parse_breakers_value(&wrong, path).is_err(), "breakers accepted {wrong}");
+            assert!(parse_reflections_value(&wrong, path).is_err(), "reflections accepted {wrong}");
+            assert!(parse_budget_values(&wrong, path).is_err(), "budgets accepted {wrong}");
+        }
+
+        // Present file with the wrapper key missing must error too.
+        assert!(parse_breakers_value(&json!({}), path).is_err());
+        assert!(parse_reflections_value(&json!({}), path).is_err());
+
+        // Wrong field/container types inside a valid object must error.
+        assert!(parse_breakers_value(&json!({ "breakers": [] }), path).is_err());
+        assert!(parse_reflections_value(&json!({ "reflections": {} }), path).is_err());
+        assert!(parse_budget_values(&json!({ "maxTurns": "many" }), path).is_err());
+        assert!(parse_budget_values(&json!({ "maxMinutes": [] }), path).is_err());
+        assert!(parse_budget_values(&json!({ "maxCostUsd": {} }), path).is_err());
+
+        // Well-formed state still parses; missing budget fields keep defaults.
+        assert!(parse_breakers_value(&json!({ "breakers": {} }), path).is_ok());
+        assert!(parse_reflections_value(&json!({ "reflections": [] }), path).is_ok());
+        assert_eq!(
+            parse_budget_values(&json!({}), path).unwrap(),
+            (40, 30.0, 5.0)
+        );
+        assert_eq!(
+            parse_budget_values(
+                &json!({ "maxTurns": 9, "maxMinutes": 12, "maxCostUsd": 2.5 }),
+                path
+            )
+            .unwrap(),
+            (9, 12.0, 2.5)
+        );
+    }
+
+    #[test]
     fn budget_check_returns_ok_warn_and_exceeded() {
         let ok = evaluate_budget(40, 30.0, 5.0, 10, 5.0, 1.0);
         assert!(ok.allowed);
@@ -526,5 +623,71 @@ mod tests {
         let over = evaluate_budget(40, 30.0, 5.0, 40, 5.0, 1.0);
         assert!(!over.allowed);
         assert_eq!(over.status, "exceeded");
+    }
+}
+
+#[cfg(test)]
+mod spam_tests {
+    use super::*;
+
+    #[test]
+    fn breaker_spam_cannot_skip_cooldown_or_get_stuck() {
+        // Trip the breaker with 3 consecutive failures.
+        let (b0, _) = apply_outcome(None, "spam", false, 3, 5_000, 1_000);
+        let (b1, _) = apply_outcome(Some(b0), "spam", false, 3, 5_000, 2_000);
+        let (b2, ev2) = apply_outcome(Some(b1), "spam", false, 3, 5_000, 3_000);
+        assert_eq!(b2.state, BreakerState::Open);
+        assert_eq!(ev2, Some("breaker_tripped"));
+        let opened = b2.opened_at_ms.unwrap();
+
+        // Spam alternating successes/failures during the cooldown window:
+        // a pre-cooldown success must NOT recover the breaker.
+        let mut b = b2;
+        for i in 0..1_000u64 {
+            let now = 4_000 + i; // still < opened + cooldown (8_000)
+            let (next, ev) = apply_outcome(Some(b), "spam", i % 2 == 0, 3, 5_000, now);
+            assert!(matches!(
+                next.state,
+                BreakerState::Closed | BreakerState::Open | BreakerState::HalfOpen
+            ));
+            assert_eq!(
+                next.opened_at_ms.is_some(),
+                matches!(next.state, BreakerState::Open),
+                "opened_at_ms must be Some iff Open"
+            );
+            if i % 2 == 0 {
+                assert_eq!(next.state, BreakerState::Open, "pre-cooldown success closed breaker");
+                assert_eq!(ev, None, "pre-cooldown success emitted recovery");
+            }
+            b = next;
+        }
+
+        // Failures during cooldown re-stamp opened_at (cooldown restarts on each
+        // failure), so recover against the *latest* stamp.
+        let last_opened = b.opened_at_ms.expect("still open before recovery");
+        assert!(last_opened >= opened, "opened_at moved backwards");
+        let (b3, ev3) = apply_outcome(Some(b), "spam", true, 3, 5_000, last_opened + 5_000);
+        assert_eq!(b3.state, BreakerState::Closed);
+        assert_eq!(b3.consecutive_failures, 0);
+        assert_eq!(ev3, Some("breaker_recovered"));
+        assert_eq!(b3.opened_at_ms, None);
+
+        // Long alternating spam: invariants hold every step, never stuck Open.
+        let mut b = b3;
+        for i in 0..10_000u64 {
+            let now = 100_000 + i * 2;
+            let (next, _) = apply_outcome(Some(b), "spam", i % 2 == 0, 3, 5_000, now);
+            assert!(matches!(
+                next.state,
+                BreakerState::Closed | BreakerState::Open | BreakerState::HalfOpen
+            ));
+            assert!(next.consecutive_failures <= 3, "failures leaked: {}", next.consecutive_failures);
+            assert_eq!(
+                next.opened_at_ms.is_some(),
+                matches!(next.state, BreakerState::Open)
+            );
+            b = next;
+        }
+        assert_ne!(b.state, BreakerState::Open, "stuck open after cooldown + success");
     }
 }

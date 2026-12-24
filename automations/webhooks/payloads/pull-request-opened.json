@@ -1,0 +1,11 @@
+{
+  "event": "pull_request.opened",
+  "repo": "Ahnaf-Code55/KOVA-AGENT",
+  "number": 48,
+  "title": "Example payload — replace with the real PR title",
+  "author": "external-contributor",
+  "base": "main",
+  "head": "feat/example-branch",
+  "url": "https://github.com/Ahnaf-Code55/KOVA-AGENT/pull/48",
+  "draft": false
+}

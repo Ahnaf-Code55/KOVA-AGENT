@@ -19,7 +19,7 @@
   --people-card-shadow: 0 1px 2px rgba(9, 17, 38, 0.04);
 
   display: grid;
-  min-height: calc(100vh - 66px);
+  min-height: calc(100vh - var(--topbar-height, 58px));
   width: 100%;
   background: var(--bg);
   color: var(--text);
@@ -1308,7 +1308,7 @@
 }
 
 /* Responsive layout */
-@media (max-width: 1200px) {
+@media (max-width: 1440px) {
   .people-people,
   .people-overview,
   .people-meeting {
@@ -1335,7 +1335,7 @@
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 1060px) {
   .people-people,
   .people-overview,
   .people-meeting {

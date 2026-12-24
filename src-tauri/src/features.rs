@@ -1,4 +1,6 @@
-use crate::util::{hive_root, read_json_capped, write_json_atomic};
+use crate::util::{
+    hive_root, json_shape_name, read_json_capped, require_json_object, write_json_atomic,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -84,12 +86,37 @@ pub fn git_diff_summary(cwd: Option<String>) -> Result<GitDiffSummary, String> {
 #[tauri::command]
 pub fn routines_read() -> Result<Value, String> {
     let path = hive_root()?.join("routines.json");
-    read_json_file(&path, serde_json::json!({ "routines": [] }))
+    let val = read_json_file(&path, serde_json::json!({ "routines": [] }))?;
+    require_json_object(&val, &path)?;
+    if let Some(routines) = val.get("routines") {
+        if routines.as_array().is_none() {
+            return Err(format!(
+                "Invalid JSON shape in {}: \"routines\" must be an array, got {}; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+                path.display(),
+                json_shape_name(routines)
+            ));
+        }
+    }
+    Ok(val)
 }
 
 /// Atomically writes scheduled routines to `<hive>/routines.json`.
 #[tauri::command]
 pub fn routines_write(payload: Value) -> Result<Value, String> {
+    if payload.as_object().is_none() {
+        return Err(format!(
+            "Invalid routines.json payload: expected object, got {}; refusing to write it",
+            json_shape_name(&payload)
+        ));
+    }
+    if let Some(routines) = payload.get("routines") {
+        if routines.as_array().is_none() {
+            return Err(format!(
+                "Invalid routines.json payload: \"routines\" must be an array, got {}; refusing to write it",
+                json_shape_name(routines)
+            ));
+        }
+    }
     let path = hive_root()?.join("routines.json");
     write_json_atomic(&path, &payload, MAX_JSON_BYTES)?;
     Ok(payload)
@@ -99,7 +126,18 @@ pub fn routines_write(payload: Value) -> Result<Value, String> {
 #[tauri::command]
 pub fn replay_read() -> Result<Value, String> {
     let path = hive_root()?.join("replay.json");
-    read_json_file(&path, serde_json::json!({ "events": [] }))
+    let val = read_json_file(&path, serde_json::json!({ "events": [] }))?;
+    require_json_object(&val, &path)?;
+    if let Some(events) = val.get("events") {
+        if events.as_array().is_none() {
+            return Err(format!(
+                "Invalid JSON shape in {}: \"events\" must be an array, got {}; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+                path.display(),
+                json_shape_name(events)
+            ));
+        }
+    }
+    Ok(val)
 }
 
 /// Appends one event to `<hive>/replay.json`, capped at the last 200 events.
@@ -107,13 +145,25 @@ pub fn replay_read() -> Result<Value, String> {
 pub fn replay_append(event: Value) -> Result<Value, String> {
     let path = hive_root()?.join("replay.json");
     let mut doc = read_json_file(&path, serde_json::json!({ "events": [] }))?;
+    let doc_shape = json_shape_name(&doc);
     let arr = doc
         .as_object_mut()
-        .ok_or_else(|| "replay.json must be an object".to_string())?
+        .ok_or_else(|| {
+            format!(
+                "Invalid JSON shape in {}: expected object, got {}; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+                path.display(),
+                doc_shape
+            )
+        })?
         .entry("events")
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| "replay.json events must be an array".to_string())?;
+        .ok_or_else(|| {
+            format!(
+                "Invalid JSON shape in {}: \"events\" must be an array; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+                path.display()
+            )
+        })?;
     arr.push(event);
     if arr.len() > MAX_REPLAY_EVENTS {
         let drop_n = arr.len() - MAX_REPLAY_EVENTS;

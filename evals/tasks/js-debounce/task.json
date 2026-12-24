@@ -1,0 +1,14 @@
+{
+  "id": "js-debounce",
+  "title": "Fix debounce argument, this-binding, cancel and flush behavior",
+  "language": "javascript",
+  "difficulty": "easy",
+  "prompt": "Fix `debounce(fn, wait)` in `debounce.mjs` so it behaves like a production trailing-edge debounce.\n\nRequirements:\n- repeated calls within `wait` ms invoke `fn` once with the most recent arguments;\n- `this` inside `fn` is the same `this` used for the debounced call;\n- the returned function exposes `cancel()`, `flush()` and `pending()`:\n  - `cancel()` drops any pending call and clears the timer;\n  - `flush()` invokes a pending call immediately with the latest arguments and returns its result (returns `undefined` when nothing is pending);\n  - `pending()` returns `true` while a call is waiting and `false` otherwise;\n- after `cancel()` or `flush()`, later debounced calls work normally.\n\nThe existing tests in `tests/debounce.test.mjs` must pass with `node --test`.",
+  "tokenTarget": {
+    "maxTotalTokens": 8000,
+    "maxOutputTokens": 2500
+  },
+  "checks": [
+    "{node} --test tests/debounce.test.mjs"
+  ]
+}

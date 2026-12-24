@@ -11,14 +11,18 @@ import {
   isEvalRun,
 } from '../governorEvals';
 import type { ContextBenchmark, EvalComparison, EvalRun } from '../governorEvals';
+import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
+import './ops-v1.css';
 
 export default function Evals() {
   const available = isTauri();
   const [runs, setRuns] = useState<EvalRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [historyError, setHistoryError] = useState('');
 
   const [repoCwd, setRepoCwd] = useState('');
   const [label, setLabel] = useState('');
@@ -39,7 +43,7 @@ export default function Evals() {
     if (!available) return;
     const token = historyGate.current.next();
     setLoading(true);
-    setError('');
+    setHistoryError('');
     try {
       const res = await invoke<unknown>('evals_history');
       if (!historyGate.current.isCurrent(token)) return;
@@ -49,7 +53,7 @@ export default function Evals() {
       setBaseId(cur => (items.some(r => r.id === cur) ? cur : (items[1]?.id ?? items[0]?.id ?? '')));
     } catch (reason) {
       if (!historyGate.current.isCurrent(token)) return;
-      setError(String(reason));
+      setHistoryError(String(reason));
     } finally {
       if (historyGate.current.isCurrent(token)) setLoading(false);
     }
@@ -148,28 +152,31 @@ export default function Evals() {
     ? comparison
     : null;
 
-  return <main className="kova-diagnostics kova-ops">
+  return <main className="kova-diagnostics kova-ops ops-v1">
     <header>
       <div>
+        <span className="ops-eyebrow">Operations · Evaluations</span>
         <h1>Evals &amp; context benchmark</h1>
         <p>Run regression evals, benchmark cold vs cached repo maps, and compare runs side by side.</p>
       </div>
-      <button type="button" disabled={!available || loading} onClick={() => void loadHistory()}>
+      <button type="button" className="ops-btn" disabled={!available || loading} onClick={() => void loadHistory()}>
+        <Icon name="activity" size={15} />
         {loading ? 'Refreshing…' : 'Refresh'}
       </button>
     </header>
 
-    {!available ? <p role="status">Open the Tauri desktop app to run evals and context benchmarks.</p> : <>
+    {!available ? <p role="status" className="ops-notice">Open the Tauri desktop app to run evals and context benchmarks.</p> : <>
       <section className="kova-ops-panel" aria-labelledby="evals-run-heading">
         <div className="kova-ops-head">
           <h2 id="evals-run-heading">Run eval or context benchmark</h2>
+          <span className="kova-ops-meta">Stored in the local eval history</span>
         </div>
-        {error && <p role="alert">{error}</p>}
+        {error && <div className="ops-alert" role="alert"><span>{error}</span></div>}
         <form className="kova-ops-form" onSubmit={runEval}>
           <div className="kova-ops-fields">
             <div className="kova-ops-field">
               <label htmlFor="eval-label">Run label (optional)</label>
-              <input id="eval-label" value={label} placeholder="baseline-v0.8.11" onChange={e => setLabel(e.target.value)} />
+              <input id="eval-label" value={label} placeholder="baseline" onChange={e => setLabel(e.target.value)} />
             </div>
             <div className="kova-ops-field">
               <label htmlFor="eval-cwd">Repository path (optional)</label>
@@ -178,29 +185,36 @@ export default function Evals() {
           </div>
           <div className="kova-ops-row">
             <button type="submit" className="kova-ops-primary" disabled={runningEval}>
+              <Icon name="play" size={14} />
               {runningEval ? 'Running eval…' : 'Run eval'}
             </button>
-            <button type="button" disabled={runningBench} onClick={() => void runBenchmark()}>
+            <button type="button" className="ops-btn" disabled={runningBench} onClick={() => void runBenchmark()}>
+              <Icon name="activity" size={14} />
               {runningBench ? 'Benchmarking…' : 'Benchmark context'}
             </button>
+            <span className="ops-hint">Both operations are read-only against the selected repository.</span>
           </div>
         </form>
 
-        {bench && <div className="kova-metrics" aria-label="Context benchmark results">
-          <div><small>Files scanned</small><strong>{bench.filesScanned}</strong></div>
-          <div><small>Repo map</small><strong>{formatBytes(bench.repoMapBytes)}</strong></div>
-          <div><small>Cold call</small><strong>{bench.firstCallMs} ms</strong></div>
-          <div><small>Cached call</small><strong>{bench.cachedCallMs} ms</strong></div>
-          <div><small>Cache hit</small><strong>{bench.secondCallWasCached ? 'Yes' : 'No'}</strong></div>
-          <div><small>Trim saved</small><strong>{bench.trimSavedPct.toFixed(1)}%</strong></div>
+        {bench && <div className="ops-metrics-block">
+          <h3 className="ops-subheading">Context benchmark results</h3>
+          <div className="kova-metrics" aria-label="Context benchmark results">
+            <div><small>Files scanned</small><strong>{bench.filesScanned}</strong></div>
+            <div><small>Repo map</small><strong>{formatBytes(bench.repoMapBytes)}</strong></div>
+            <div><small>Cold call</small><strong>{bench.firstCallMs} ms</strong></div>
+            <div><small>Cached call</small><strong>{bench.cachedCallMs} ms</strong></div>
+            <div><small>Cache hit</small><strong>{bench.secondCallWasCached ? 'Yes' : 'No'}</strong></div>
+            <div><small>Trim saved</small><strong>{bench.trimSavedPct.toFixed(1)}%</strong></div>
+          </div>
         </div>}
       </section>
 
       <section className="kova-ops-panel" aria-labelledby="evals-compare-heading">
         <div className="kova-ops-head">
           <h2 id="evals-compare-heading">Side-by-side comparison</h2>
+          <span className="kova-ops-meta">Pick a base and a candidate run</span>
         </div>
-        {compareError && <p role="alert">{compareError}</p>}
+        {compareError && <div className="ops-alert" role="alert"><span>{compareError}</span></div>}
         {runs.length < 2
           ? <p className="kova-ops-meta">Run at least two evals to compare deltas.</p>
           : <form className="kova-ops-form" onSubmit={compareRuns}>
@@ -220,15 +234,19 @@ export default function Evals() {
             </div>
             <div className="kova-ops-row">
               <button type="submit" className="kova-ops-primary" disabled={comparing}>
+                <Icon name="layers" size={14} />
                 {comparing ? 'Comparing…' : 'Compare runs'}
               </button>
             </div>
           </form>}
-        {visibleComparison && <div className="kova-metrics" aria-label="Comparison deltas">
-          <div><small>Pass rate delta</small><strong>{formatDelta(visibleComparison.passRateDeltaPct, '%')}</strong></div>
-          <div><small>Duration delta</small><strong>{formatDelta(visibleComparison.durationDeltaMs, ' ms', 0)}</strong></div>
-          <div><small>Repo map delta</small><strong>{formatDelta(visibleComparison.repoMapBytesDelta, ' B', 0)}</strong></div>
-          <div><small>Trim saved delta</small><strong>{formatDelta(visibleComparison.trimSavedDeltaPct, '%')}</strong></div>
+        {visibleComparison && <div className="ops-metrics-block">
+          <h3 className="ops-subheading">Comparison deltas</h3>
+          <div className="kova-metrics" aria-label="Comparison deltas">
+            <div><small>Pass rate delta</small><strong>{formatDelta(visibleComparison.passRateDeltaPct, '%')}</strong></div>
+            <div><small>Duration delta</small><strong>{formatDelta(visibleComparison.durationDeltaMs, ' ms', 0)}</strong></div>
+            <div><small>Repo map delta</small><strong>{formatDelta(visibleComparison.repoMapBytesDelta, ' B', 0)}</strong></div>
+            <div><small>Trim saved delta</small><strong>{formatDelta(visibleComparison.trimSavedDeltaPct, '%')}</strong></div>
+          </div>
         </div>}
       </section>
 
@@ -237,8 +255,12 @@ export default function Evals() {
           <h2 id="evals-history-heading">Eval history</h2>
           <span className="kova-ops-meta">{runs.length} runs</span>
         </div>
-        {loading && !runs.length ? <p role="status">Loading eval history…</p>
-          : runs.length === 0 ? <p className="kova-ops-meta">No eval runs recorded yet.</p>
+        {historyError && <div className="ops-alert" role="alert">
+          <span>Could not load eval history. {historyError}</span>
+          <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadHistory()} disabled={loading}>Retry history</button>
+        </div>}
+        {loading && !runs.length ? <LoadingSkeleton label="Loading eval history…" count={3} variant="row" />
+          : runs.length === 0 ? <EmptyState title="No eval runs recorded yet." description="Run a benchmark above to populate the history." />
           : <div className="kova-ops-table-wrap"><table>
             <thead>
               <tr><th>Label</th><th>Pass rate</th><th>Duration</th><th>Repo map</th><th>Trim saved</th><th>Ran at</th></tr>

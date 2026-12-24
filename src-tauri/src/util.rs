@@ -43,7 +43,9 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
 }
 
 pub fn hive_root() -> Result<PathBuf, String> {
-    let cfg = crate::config::config_read().unwrap_or_else(|_| serde_json::json!({}));
+    // A corrupt config must fail loudly instead of silently falling back to
+    // the default hive, which would read/write the wrong state files.
+    let cfg = crate::config::config_read()?;
     if let Some(home) = cfg.get("harnessHome").and_then(|v| v.as_str()) {
         let p = expand_tilde(home.trim());
         if p.is_absolute() {
@@ -64,9 +66,73 @@ pub fn read_json_capped(path: &Path, limit: u64, fallback: Value) -> Result<Valu
         .read_to_end(&mut buf)
         .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
     if buf.len() as u64 > limit {
-        return Err(format!("{} exceeds {} byte limit", path.display(), limit));
+        return Err(format!(
+            "Invalid JSON in {}: exceeds {} byte limit; refusing to reset or overwrite it - back up or remove the file, then retry",
+            path.display(),
+            limit
+        ));
     }
-    serde_json::from_slice(&buf).map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))
+    if buf.iter().all(|b| b.is_ascii_whitespace()) {
+        return Err(format!(
+            "Invalid JSON in {}: file is empty ({} bytes); refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+            path.display(),
+            buf.len()
+        ));
+    }
+    serde_json::from_slice(&buf).map_err(|e| {
+        format!(
+            "Invalid JSON in {}: {e}; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+            path.display()
+        )
+    })
+}
+
+/// Human-readable JSON shape name for error messages.
+pub fn json_shape_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn shape_remedy(path: &Path) -> String {
+    format!(
+        "Invalid JSON shape in {}: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+        path.display()
+    )
+}
+
+/// Require the JSON root to be an object. Valid JSON with the wrong root type
+/// (for example `[]` where `{}` is expected) must fail loudly instead of
+/// silently falling back to defaults via `Value::get(..) -> None`.
+pub fn require_json_object<'a>(
+    value: &'a Value,
+    path: &Path,
+) -> Result<&'a serde_json::Map<String, Value>, String> {
+    value.as_object().ok_or_else(|| {
+        format!(
+            "{}: expected object, got {}",
+            shape_remedy(path),
+            json_shape_name(value)
+        )
+    })
+}
+
+/// Clone a required top-level field after verifying the root is an object.
+/// A present file missing the field is corrupt state, not an empty store.
+pub fn required_json_field(value: &Value, path: &Path, field: &str) -> Result<Value, String> {
+    let object = require_json_object(value, path)?;
+    object.get(field).cloned().ok_or_else(|| {
+        format!(
+            "{}: missing \"{}\" field",
+            shape_remedy(path),
+            field
+        )
+    })
 }
 
 pub fn write_json_atomic(path: &Path, value: &Value, max_bytes: u64) -> Result<(), String> {
@@ -137,5 +203,83 @@ mod tests {
     fn now_epoch_ms_is_nonzero() {
         assert!(now_epoch_ms() > 0);
         assert!(now_epoch_ms_i64() > 0);
+    }
+
+    fn temp_json_path(tag: &str, contents: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kova-util-corrupt-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("state.json");
+        fs::write(&path, contents).expect("write");
+        path
+    }
+
+    #[test]
+    fn read_json_capped_missing_file_uses_fallback() {
+        let missing = std::env::temp_dir().join(format!(
+            "kova-util-missing-{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&missing);
+        assert_eq!(
+            read_json_capped(&missing, 1024, serde_json::json!({ "ok": true })).unwrap(),
+            serde_json::json!({ "ok": true })
+        );
+    }
+
+    #[test]
+    fn read_json_capped_rejects_empty_truncated_and_oversized_files() {
+        for (tag, contents) in [
+            ("empty", b"".as_slice()),
+            ("blank", b"  \n\t".as_slice()),
+            ("truncated", b"{\"breakers\": {\"a\":".as_slice()),
+        ] {
+            let path = temp_json_path(tag, contents);
+            let err = read_json_capped(&path, 1024, serde_json::json!({}))
+                .expect_err("corrupt file must error, not fall back");
+            assert!(err.contains("Invalid JSON in"), "unexpected error: {err}");
+            assert!(
+                err.contains("refusing to reset or overwrite"),
+                "error must say the file is preserved: {err}"
+            );
+            // The corrupt file must be left untouched for manual recovery.
+            assert_eq!(fs::read(&path).unwrap(), contents);
+            let _ = fs::remove_dir_all(path.parent().unwrap());
+        }
+
+        let oversized = temp_json_path("oversized", b"x".repeat(64).as_slice());
+        let err = read_json_capped(&oversized, 8, serde_json::json!({}))
+            .expect_err("oversized file must error before parsing");
+        assert!(err.contains("exceeds 8 byte limit"), "unexpected error: {err}");
+        assert_eq!(fs::read(&oversized).unwrap().len(), 64);
+        let _ = fs::remove_dir_all(oversized.parent().unwrap());
+    }
+
+    #[test]
+    fn required_json_field_rejects_wrong_root_type_and_missing_field() {
+        let path = Path::new("state.json");
+        for wrong_root in [
+            serde_json::json!([]),
+            serde_json::json!("oops"),
+            serde_json::json!(42),
+            serde_json::json!(null),
+        ] {
+            let err = required_json_field(&wrong_root, path, "items")
+                .expect_err("wrong root type must error loudly");
+            assert!(err.contains("expected object"), "unexpected error: {err}");
+            assert!(err.contains("refusing to reset"), "unexpected error: {err}");
+        }
+
+        let missing_field = serde_json::json!({});
+        let err = required_json_field(&missing_field, path, "items")
+            .expect_err("missing required field must error");
+        assert!(err.contains("missing \"items\" field"), "unexpected error: {err}");
+
+        let ok = serde_json::json!({ "items": [1, 2] });
+        assert_eq!(
+            required_json_field(&ok, path, "items").unwrap(),
+            serde_json::json!([1, 2])
+        );
+        assert_eq!(json_shape_name(&serde_json::json!([])), "array");
+        assert_eq!(json_shape_name(&serde_json::json!({})), "object");
     }
 }

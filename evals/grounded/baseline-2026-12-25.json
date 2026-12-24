@@ -1,0 +1,217 @@
+{
+  "benchmark": "grounded-prompt-quality-hallucination",
+  "date": "2026-12-24",
+  "model": "freellmapi/auto",
+  "cli": "opencode run --standalone --format json --auto",
+  "os": "Linux 6.18.66-2-cachyos-lts x86_64",
+  "command": "python3 evals/run_grounded_benchmark.py run --model freellmapi/auto --jobs 4 --timeout 120 --out evals/grounded/baseline-2026-12-25.json",
+  "durations_seconds": {
+    "G03-sse-port-endpoint": 110.08,
+    "G02-webhook-port-body-cap": 120.01,
+    "G04-relay-body-cap": 120.08,
+    "G01-relay-port-file": 120.1,
+    "G06-relay-create-room-ipc": 55.4,
+    "G07-relay-live-event-names": 68.26,
+    "G08-checkpoint-untracked-guard": 89.37,
+    "G05-relay-room-history-cap": 120.03,
+    "G09-evals-run-cases": 62.78,
+    "G10-evals-suite-count": 67.97,
+    "G11-frontend-gates": 48.39,
+    "G12-rust-gates": 38.13,
+    "G13-backend-api-relay-doc": 30.28,
+    "G16-audit-export-file": 34.07,
+    "G14-vault-file-mode": 48.77,
+    "G15-governor-breaker-ipc": 55.33,
+    "G17-release-link-check": 55.62,
+    "G18-sse-origin-policy": 120.01
+  },
+  "notes": "First baseline pass on Linux; local FreeLLMAPI unified key via OpenCode CLI; free model auto-routed. Provider keyless model availability varies.",
+  "total": 18,
+  "passed": 12,
+  "pass_rate_pct": 66.67,
+  "hallucinated_cases": 0,
+  "by_category": {
+    "exact-file-path": {
+      "total": 5,
+      "passed": 3
+    },
+    "exact-command": {
+      "total": 10,
+      "passed": 7
+    },
+    "expected-failure-behavior": {
+      "total": 3,
+      "passed": 2
+    }
+  },
+  "results": [
+    {
+      "id": "G01-relay-port-file",
+      "category": "exact-file-path",
+      "passed": false,
+      "misses": [
+        "names src-tauri/src/relay.rs",
+        "gives default port 48120",
+        "runner: no answer or opencode exited non-zero"
+      ],
+      "hallucinated": [],
+      "answer": ""
+    },
+    {
+      "id": "G02-webhook-port-body-cap",
+      "category": "exact-command",
+      "passed": false,
+      "misses": [
+        "names src-tauri/src/webhooks.rs",
+        "gives default port 47821",
+        "gives 1 MiB body cap (1024*1024 / 1048576)",
+        "runner: no answer or opencode exited non-zero"
+      ],
+      "hallucinated": [],
+      "answer": ""
+    },
+    {
+      "id": "G03-sse-port-endpoint",
+      "category": "exact-file-path",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "The word \"assert\" contains \"sse\" — let me use a more precise pattern.\nAll three values are verified across multiple repository files:\n\n- **Source file**: `src-tauri/src/events.rs` — confirmed by `docs/BACKEND-API.md` (\"## 15. Live SSE Harness Event Stream (`src-tauri/src/events.rs`)\"), `src-tauri/README.md`, and `docs/TEAM-ONBOARDING.md`.\n- **Default port**: `48125` — confirmed by `events.rs` tests (`Host: 127.0.0.1:48125`), `docs/BACKEND-API.md`, `src-tauri/README.md`, `docs/TEAM-ONBOARDING.md`, `SECURITY.md`, `automations/smoke-check.mjs`, and e2e smoke evidence.\n- **URL path**: `/events` — confirmed by `docs/BACKEND-API.md` (\"`GET /events` (`text/event-stream`)\"), `docs/TEAM-ONBOARDING.md\" (\"`http://127.0.0.1:48125/events`\"), `events.rs` line 272 (`\"/events\" => {`), and line 375 (`format!(\"http://127.0.0.1:{}/events\", existing.port)`).\n\n`src-tauri/src/events.rs`, port `48125`, path `/events`"
+    },
+    {
+      "id": "G04-relay-body-cap",
+      "category": "exact-command",
+      "passed": false,
+      "misses": [
+        "names src-tauri/src/relay.rs",
+        "gives 256 KiB / 262144 bytes",
+        "runner: no answer or opencode exited non-zero"
+      ],
+      "hallucinated": [],
+      "answer": ""
+    },
+    {
+      "id": "G05-relay-room-history-cap",
+      "category": "exact-file-path",
+      "passed": false,
+      "misses": [
+        "gives 200 messages",
+        "names MAX_MESSAGES_PER_ROOM",
+        "runner: no answer or opencode exited non-zero"
+      ],
+      "hallucinated": [],
+      "answer": ""
+    },
+    {
+      "id": "G06-relay-create-room-ipc",
+      "category": "exact-command",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "`relay_create_room`, registered in `src-tauri/src/lib.rs`."
+    },
+    {
+      "id": "G07-relay-live-event-names",
+      "category": "exact-command",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "Relay chat live-message Tauri events (verified in the repo):\n\n- **General event:** `relay:message` — emitted by the backend in `src-tauri/src/relay.rs` (line 568, and line 684 for the inbound relay path) with the `RelayMessage` payload.\n- **Workspace-scoped event:** `relay:message:<workspaceId>` — emitted alongside it (relay.rs lines 565, 681). This is the listener `frontend-upgrade/src/screens/RelayChat.tsx` actually subscribes to at line 155:\n  ```ts\n  listen<unknown>(`relay:message:${workspaceId}`, onRelayMessage)\n  ```\n  The component validates each payload with `isRelayMessage` and `belongsToWorkspace` before dispatching a `live_message`.\n\nSo the frontend listens only to the scoped `relay:message:<workspaceId>`; the general `relay:message` is emitted by the backend but not consumed in `RelayChat.tsx`."
+    },
+    {
+      "id": "G08-checkpoint-untracked-guard",
+      "category": "expected-failure-behavior",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "**Answer:** `checkpoint_restore` aborts with an error and leaves the repo untouched — the untracked file is preserved.\n\n**File:** `src-tauri/src/checkpoint.rs` (function at line 289; helper `find_untracked_conflicts` at line 106).\n\n**Key error behavior** (checkpoint.rs:306-312):\n\n```rust\nlet conflicts = find_untracked_conflicts(&snapshot_paths, &untracked_paths);\nif !conflicts.is_empty() {\n    return Err(format!(\n        \"checkpoint restore aborted: would overwrite untracked path(s): {}\",\n        conflicts.join(\", \")\n    ));\n}\n```\n\n**Verified specifics** (from the file's doc comment and the `checkpoint_restore_aborts_on_untracked_file_collision` unit test at line 434):\n- The snapshot tree (`git ls-tree -r`) is compared against untracked files (`git ls-files --others`) for exact matches **and** file/directory conflicts in both directions.\n- If any conflict exists, it returns `Err(...)` **without modifying the repo** — the test confirms the working tree and index remain intact after the abort.\n- Non-conflicting untracked files are left untouched during a successful restore."
+    },
+    {
+      "id": "G09-evals-run-cases",
+      "category": "exact-command",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "The Tauri command is `evals_run`, and the three case names it records are `repo_map`, `trim_output`, and `symbol_search`."
+    },
+    {
+      "id": "G10-evals-suite-count",
+      "category": "exact-command",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "**6 tasks** (js-debounce, py-semver-bump, py-secure-slice, py-lease-glob, js-request-gate, js-log-trimmer — each a directory under `evals/tasks/` with its own `task.json`, `fixture/`, `solution/`, and `tests/`).\n\n**Command:** `python evals/run_evals.py self-check`\n\nThis runs `cmd_self_check`, which (per `evals/run_evals.py:190-219`) sets up each task's fixture (without solution) and confirms at least one check fails, then sets up fixture+solution and confirms all checks pass."
+    },
+    {
+      "id": "G11-frontend-gates",
+      "category": "exact-command",
+      "passed": false,
+      "misses": [
+        "names npm --prefix frontend-upgrade test",
+        "names npm --prefix frontend-upgrade run build"
+      ],
+      "hallucinated": [],
+      "answer": "I'll look into the repo structure for frontend-upgrade testing/building commands.\nThe exact commands from frontend-upgrade/package.json are:\n\n- Build: `tsc --noEmit && vite build`\n- Test: `node --test test/*.test.mjs`"
+    },
+    {
+      "id": "G12-rust-gates",
+      "category": "exact-command",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "These are the exact commands as written in `skills/rust-check/SKILL.md`:\n\n**Tests:**\n```bash\ncargo test --manifest-path src-tauri/Cargo.toml\n```\n\n**Clippy with warnings denied:**\n```bash\ncargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings\n```\n\nBoth are documented in `skills/rust-check/SKILL.md` under \"Compile and run tests\" and \"Clippy with warnings denied\", and cross-checked in `docs/TEAM-ONBOARDING.md`, `.github/workflows/rust-check.yml`, and `docs/QA-MATRIX.md`."
+    },
+    {
+      "id": "G13-backend-api-relay-doc",
+      "category": "exact-file-path",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "docs/BACKEND-API.md, yes"
+    },
+    {
+      "id": "G14-vault-file-mode",
+      "category": "expected-failure-behavior",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "The vault file is written with Unix mode **`0o600`** (owner read/write only), set via `opts.mode(0o600)` in `write_vault` (`src-tauri/src/secrets.rs`, line 111).\n\nIt's verified by the test `vault_round_trip_and_unix_mode_0600` in the same file (`src-tauri/src/secrets.rs`, line 446), which stats the vault file and asserts `mode & 0o777 == 0o600` under `#[cfg(unix)]` (line 463). The parent config dir is also set to `0o700` (line 97)."
+    },
+    {
+      "id": "G15-governor-breaker-ipc",
+      "category": "exact-command",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "- **Tauri IPC command:** `harness_breaker_status`\n- **Rust file:** `src-tauri/src/governor.rs`\n\nVerified from `docs/BACKEND-API.md` (line 148), `src-tauri/src/lib.rs` (line 132 registers `governor::harness_breaker_status`), `src-tauri/src/governor.rs` (line 1 header comment: \"Harness Governor: per-agent circuit breaker...\"; line 123 defines `pub fn harness_breaker_status`), and `src-tauri/src/governor.rs` implements the breaker state, tripping, recording, and recovery logic."
+    },
+    {
+      "id": "G16-audit-export-file",
+      "category": "exact-file-path",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "`audit_export` — `src-tauri/src/audit.rs` — `kova-audit.jsonl`"
+    },
+    {
+      "id": "G17-release-link-check",
+      "category": "exact-command",
+      "passed": true,
+      "misses": [],
+      "hallucinated": [],
+      "answer": "**npm script:** `check:links`\n**Script path:** `tools/check-release-links.cjs`\n\nVerified in `package.json` line 15: `\"check:links\": \"node tools/check-release-links.cjs\"`. The script confirms `RELEASE.md` names the `package.json` version, checks release tags and installer links against `package.json`, and validates `docs/llms.txt` against `package.json`."
+    },
+    {
+      "id": "G18-sse-origin-policy",
+      "category": "expected-failure-behavior",
+      "passed": false,
+      "misses": [
+        "gives 403",
+        "names src-tauri/src/events.rs",
+        "runner: no answer or opencode exited non-zero"
+      ],
+      "hallucinated": [],
+      "answer": ""
+    }
+  ]
+}

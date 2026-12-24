@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import {
   belongsToWorkspace,
   createRelayChatState,
+  filterRooms,
   formatRelayTime,
   isRelayMessage,
   isRelayStatus,
@@ -16,25 +17,28 @@ import {
   RELAY_MAX_BODY,
   RELAY_MAX_MESSAGES,
   RELAY_MAX_SENDER,
+  searchRelayMessages,
+  unreadCountFor,
 } from '../relayChat';
 import type { RelayStatus } from '../relayChat';
+import { personInitials } from '../comms';
+import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { Icon } from './work-icons';
+import { safeGetItem, safeSetItem } from '../storage';
 import './diagnostics.css';
 import './relay.css';
+import './relay-v1.css';
 
 const SENDER_KEY = 'kova-relay-sender';
 const ROOM_ID_HELP = 'Room IDs must be 1–64 characters using letters, numbers, hyphens or underscores.';
 
 function readSavedSender(): string {
-  try {
-    return localStorage.getItem(SENDER_KEY)?.slice(0, RELAY_MAX_SENDER) ?? '';
-  } catch {
-    return '';
-  }
+  return (safeGetItem(SENDER_KEY) ?? '').slice(0, RELAY_MAX_SENDER);
 }
 
 type StatusAction = 'start' | 'stop';
 
-export default function RelayChat({ workspaceId }: { workspaceId: string | null }) {
+export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImported }: { workspaceId: string | null; incomingDraft?: string; onDraftImported?: () => void }) {
   const available = isTauri();
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [statusLoadError, setStatusLoadError] = useState('');
@@ -45,6 +49,8 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
 
   const [chat, dispatch] = useReducer(relayChatReducer, undefined, () => createRelayChatState(workspaceId));
   const [roomInput, setRoomInput] = useState('');
+  const [roomFilter, setRoomFilter] = useState('');
+  const [messageQuery, setMessageQuery] = useState('');
   const [roomError, setRoomError] = useState('');
   const [listenerError, setListenerError] = useState('');
   const [sender, setSender] = useState(readSavedSender);
@@ -57,10 +63,11 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   const selectedRoom = chat.workspaceId === workspaceId ? chat.selectedRoom : '';
   const workspaceRooms = workspaceId ? chat.roomsByWorkspace[workspaceId] : undefined;
   const rooms = workspaceRooms?.rooms ?? [];
+  const filteredRooms = filterRooms(rooms, roomFilter);
   const roomsStatus = workspaceRooms?.status ?? 'idle';
   const roomKey = workspaceId && selectedRoom ? relayRoomKey(workspaceId, selectedRoom) : '';
   const roomMessages = roomKey ? chat.messagesByRoom[roomKey] : undefined;
-  const visibleMessages = roomMessages?.items ?? [];
+  const visibleMessages = searchRelayMessages(roomMessages?.items ?? [], messageQuery);
   const messagesPhase = roomMessages?.phase ?? 'idle';
   const messagesLoaded = messagesPhase === 'loaded';
   const sending = roomKey ? !!chat.sending[roomKey] : false;
@@ -72,6 +79,8 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   useEffect(() => {
     dispatch({ type: 'workspace_changed', workspaceId });
     setRoomInput('');
+    setRoomFilter('');
+    setMessageQuery('');
     setRoomError('');
     setListenerError('');
     setActionMessage('');
@@ -199,6 +208,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
 
   function selectRoom(room: string) {
     dispatch({ type: 'room_selected', room });
+    setMessageQuery('');
     setRoomError('');
   }
 
@@ -213,6 +223,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
     setRoomError('');
     dispatch({ type: 'room_opened', workspaceId, room: id });
     setRoomInput('');
+    setMessageQuery('');
   }
 
   function updateDraft(value: string) {
@@ -268,7 +279,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
         throw new Error('The relay returned a malformed message.');
       }
       dispatch({ type: 'send_succeeded', workspaceId: workspace, roomId, message: result, sentRawBody: rawBody });
-      try { localStorage.setItem(SENDER_KEY, cleanSender); } catch { /* storage unavailable */ }
+      safeSetItem(SENDER_KEY, cleanSender);
     } catch (reason) {
       dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: String(reason) });
     } finally {
@@ -276,54 +287,108 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
     }
   }
 
-  return <main className="kova-diagnostics relay-chat">
+  return <main className="kova-diagnostics relay-chat relay-v1">
     <header>
       <div>
+        <span className="relay-eyebrow">Operations · Shared office</span>
         <h1>Shared office relay</h1>
         <p>Workspace-scoped chat for people and agents on the local relay.</p>
       </div>
-      <button type="button" disabled={!available} onClick={refresh}>Refresh</button>
+      <div className="relay-head-actions">
+        <button type="button" className="relay-btn" disabled={!available} onClick={refresh}>
+          <Icon name="activity" size={15} />
+          Refresh
+        </button>
+      </div>
     </header>
-    {!available ? <p role="status">Open the Tauri desktop app to connect to the shared office relay.</p> : <>
+    {!available ? <p role="status" className="relay-notice">Open the Tauri desktop app to connect to the shared office relay.</p> : <>
       <section className="relay-panel relay-status" aria-labelledby="relay-status-heading">
-        <div className="relay-status-head">
-          <h2 id="relay-status-heading">Relay status</h2>
+        <div className="relay-status-top">
+          <div className="relay-status-title">
+            <span className="relay-icon-tile" aria-hidden="true"><Icon name="activity" size={18} /></span>
+            <div>
+              <h2 id="relay-status-heading">Relay status</h2>
+              <p className="relay-meta">
+                <span>{status ? status.url : 'Checking local relay endpoint'}</span>
+                {status && <span>{status.authEnabled ? 'Vault relay_token active' : 'No relay token · loopback only'}</span>}
+              </p>
+            </div>
+          </div>
           <span className="relay-badge" data-state={status ? (status.running ? 'running' : 'stopped') : 'unknown'}>
             {status ? (status.running ? 'Running' : 'Stopped') : 'Checking'}
           </span>
         </div>
-        {statusLoadError && <p role="alert">Could not load relay status. {statusLoadError}</p>}
-        {!status && !statusLoadError && <p role="status">Checking relay status…</p>}
-        {status && <p className="relay-meta">
-          <span>{status.url}</span>
-          <span>Relay totals: {status.rooms} {status.rooms === 1 ? 'room' : 'rooms'} · {status.totalMessages} {status.totalMessages === 1 ? 'message' : 'messages'}</span>
-          <span>{status.authEnabled ? 'Vault relay_token active' : 'No relay token · loopback only'}</span>
-        </p>}
+        {statusLoadError && <div className="relay-alert" role="alert">
+          <span>Could not load relay status. {statusLoadError}</span>
+          <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry status</button>
+        </div>}
+        {!status && !statusLoadError && <LoadingSkeleton
+          className="relay-status-skeleton" label="Checking relay status…" count={2} variant="line"
+        />}
+        {status && <div className="relay-stats">
+          <div className="relay-stat"><span>Endpoint</span><strong>{status.url}</strong></div>
+          <div className="relay-stat"><span>Rooms</span><strong>{status.rooms} {status.rooms === 1 ? 'room' : 'rooms'}</strong></div>
+          <div className="relay-stat"><span>Messages</span><strong>{status.totalMessages} {status.totalMessages === 1 ? 'message' : 'messages'}</strong></div>
+          <div className="relay-stat"><span>Access</span><strong>{status.authEnabled ? 'Vault relay_token' : 'Loopback only'}</strong></div>
+        </div>}
         <div className="relay-toolbar">
-          <button type="button" className={status?.running ? '' : 'relay-primary'}
+          <button type="button" className={status?.running ? 'relay-btn' : 'relay-btn relay-primary'}
             disabled={!status || statusAction !== null} onClick={() => void toggleRelay()}>
+            <Icon name={status?.running ? 'close' : 'play'} size={15} />
             {statusAction === 'start' ? 'Starting…' : statusAction === 'stop' ? 'Stopping…' : status?.running ? 'Stop relay' : 'Start relay'}
           </button>
           <span className="relay-hint">Starts on loopback using the backend default (127.0.0.1:48120). Non-loopback binds require the relay_token vault secret.</span>
         </div>
-        {actionError && <p role="alert">{actionError}</p>}
-        {actionMessage && <p role="status">{actionMessage}</p>}
+        {actionError && <p className="relay-alert" role="alert">{actionError}</p>}
+        {actionMessage && <p className="relay-success" role="status">{actionMessage}</p>}
       </section>
 
       {!workspaceId
-        ? <p role="status">Connect a workspace in Workspace settings to load relay rooms and messages.</p>
+        ? <div className="relay-panel">
+          <EmptyState
+            className="relay-empty-state"
+            title="Connect a workspace"
+            description="Connect a workspace in Workspace settings to load relay rooms and messages."
+            icon={<Icon name="laptop" size={20} />}
+          />
+        </div>
         : <div className="relay-grid">
-          <section className="relay-panel" aria-labelledby="relay-rooms-heading">
-            <h2 id="relay-rooms-heading">Rooms</h2>
-            <p className="relay-meta"><span>Workspace: {workspaceId}</span></p>
-            {roomsStatus === 'error' ? <p role="alert">Could not load rooms. {workspaceRooms?.error}</p>
-              : roomsStatus === 'loaded' && rooms.length ? <ul className="relay-rooms">{rooms.map(room => <li key={room}>
-                <button type="button" aria-current={selectedRoom === room ? 'true' : undefined} onClick={() => selectRoom(room)}>
-                  <span aria-hidden="true">#</span> {room}
-                </button>
-              </li>)}</ul>
-              : roomsStatus === 'loaded' ? <p>No rooms in this workspace yet. Send the first message or open a room by ID.</p>
-              : <p role="status">Loading rooms…</p>}
+          <section className="relay-panel relay-rooms-panel" aria-labelledby="relay-rooms-heading">
+            <div className="relay-panel-head">
+              <div>
+                <h2 id="relay-rooms-heading">Rooms</h2>
+                <p className="relay-meta"><span>Workspace: {workspaceId}</span></p>
+              </div>
+              {roomsStatus === 'loaded' && <span className="relay-count">{rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}</span>}
+            </div>
+            {roomsStatus === 'loaded' && rooms.length > 3 && <div className="relay-room-filter">
+              <label htmlFor="relay-room-filter-input" className="relay-sr-only">Filter rooms</label>
+              <input id="relay-room-filter-input" type="search" value={roomFilter} maxLength={64}
+                placeholder="Filter rooms…" onChange={event => setRoomFilter(event.target.value)} />
+            </div>}
+            {roomsStatus === 'error' ? <div className="relay-alert" role="alert">
+              <span>Could not load rooms. {workspaceRooms?.error}</span>
+              <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry rooms</button>
+            </div>
+              : roomsStatus === 'loaded' && rooms.length ? filteredRooms.length ? <ul className="relay-rooms">
+                {filteredRooms.map(room => {
+                  const unread = unreadCountFor(chat, workspaceId, room);
+                  return <li key={room}>
+                    <button type="button" aria-current={selectedRoom === room ? 'true' : undefined} onClick={() => selectRoom(room)}>
+                      <span aria-hidden="true">#</span> {room}
+                      {unread > 0 && <span className="relay-unread" aria-label={`${unread} unread`}>
+                        {unread > 99 ? '99+' : unread}
+                      </span>}
+                    </button>
+                  </li>;
+                })}
+              </ul> : <p className="relay-meta" role="status">No rooms match “{roomFilter.trim()}”.</p>
+              : roomsStatus === 'loaded' ? <EmptyState
+                className="relay-empty-state"
+                title="No rooms yet"
+                description="Send the first message or open a room by ID."
+              />
+              : <LoadingSkeleton label="Loading rooms…" count={3} variant="row" />}
             <form className="relay-open-room" onSubmit={openRoom} noValidate>
               <label htmlFor="relay-room-input">Open room</label>
               <div className="relay-inline">
@@ -332,32 +397,82 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                 <button type="submit" disabled={!roomInput.trim()}>Open</button>
               </div>
             </form>
-            {roomError && <p role="alert">{roomError}</p>}
+            {roomError && <p className="relay-alert" role="alert">{roomError}</p>}
           </section>
 
           <section className="relay-panel relay-conversation" aria-labelledby="relay-room-heading">
             <div className="relay-room-head">
-              <h2 id="relay-room-heading">{selectedRoom ? `# ${selectedRoom}` : 'No room selected'}</h2>
-              <p className="relay-meta">{selectedRoom
-                ? `${visibleMessages.length} shown · workspace ${workspaceId}`
-                : 'Pick an existing room or open one by ID.'}</p>
+              <div>
+                <span className="relay-eyebrow">Conversation</span>
+                <h2 id="relay-room-heading">{selectedRoom ? `# ${selectedRoom}` : 'No room selected'}</h2>
+                <p className="relay-meta">{selectedRoom
+                  ? `${visibleMessages.length} shown · workspace ${workspaceId}`
+                  : 'Pick an existing room or open one by ID.'}</p>
+              </div>
+              {selectedRoom && messagesLoaded && <span className="relay-count">
+                {visibleMessages.length} {visibleMessages.length === 1 ? 'message' : 'messages'}
+              </span>}
             </div>
-            {listenerError && <p role="alert">Live updates unavailable. {listenerError}</p>}
-            {!selectedRoom ? <p role="status">Choose a room to load its message history.</p> : <>
-              {messagesPhase === 'error' ? <p role="alert">Could not load messages. {roomMessages?.error}</p>
-                : !messagesLoaded ? <p role="status">Loading messages…</p>
+            {selectedRoom && messagesLoaded && <div className="relay-message-search">
+              <label htmlFor="relay-message-search-input" className="relay-sr-only">Search messages in #{selectedRoom}</label>
+              <input id="relay-message-search-input" type="search" value={messageQuery} maxLength={200}
+                placeholder={`Search #${selectedRoom} messages…`}
+                onChange={event => setMessageQuery(event.target.value)} />
+              {messageQuery && <button type="button" className="relay-btn relay-btn--sm"
+                onClick={() => setMessageQuery('')}>Clear search</button>}
+            </div>}
+            {listenerError && <div className="relay-alert" role="alert">
+              <span>Live updates unavailable. {listenerError}</span>
+            </div>}
+            {!selectedRoom ? <EmptyState
+              className="relay-empty-state"
+              title="Choose a room"
+              description="Select a room from the list or open one by ID to load its message history."
+              icon={<Icon name="message" size={20} />}
+            /> : <>
+              {messagesPhase === 'error' ? <div className="relay-alert" role="alert">
+                <span>Could not load messages. {roomMessages?.error}</span>
+                <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry messages</button>
+              </div>
+                : !messagesLoaded ? <LoadingSkeleton
+                  className="relay-log relay-log--loading" label="Loading messages…" count={3} variant="bubble"
+                />
                 : visibleMessages.length ? <div className="relay-log" ref={logRef} role="log" aria-live="polite"
                   aria-label={`Messages in ${selectedRoom}`} onScroll={handleLogScroll}>
                   {visibleMessages.map(message => <article key={message.id} className="relay-message">
-                    <header>
-                      <strong>{message.sender}</strong>
-                      <time dateTime={relayDateTime(message.sentAt)}>{formatRelayTime(message.sentAt)}</time>
-                    </header>
-                    <p>{message.body}</p>
+                    <span className="relay-avatar" aria-hidden="true">{personInitials(message.sender)}</span>
+                    <div className="relay-message-body">
+                      <header>
+                        <strong>{message.sender}</strong>
+                        <time dateTime={relayDateTime(message.sentAt)}>{formatRelayTime(message.sentAt)}</time>
+                      </header>
+                      <p>{message.body}</p>
+                    </div>
                   </article>)}
                 </div>
-                : <p role="status" className="relay-empty">No messages in #{selectedRoom} yet. Start the conversation below.</p>}
+                : messageQuery.trim() && (roomMessages?.items.length ?? 0) > 0
+                  ? <EmptyState
+                    className="relay-empty-state"
+                    title="No matching messages"
+                    description={`Nothing in #${selectedRoom} matches “${messageQuery.trim()}”.`}
+                    icon={<Icon name="search" size={20} />}
+                  />
+                  : <EmptyState
+                    className="relay-empty-state"
+                    title={`No messages in #${selectedRoom} yet`}
+                    description={`Start the conversation below. Messages stay scoped to workspace ${workspaceId}.`}
+                    icon={<Icon name="message" size={20} />}
+                  />}
               <form className="relay-composer" onSubmit={sendMessage} noValidate>
+                {incomingDraft && <div className="relay-toolbar">
+                  <button type="button" className="relay-btn" disabled={!!body}
+                    onClick={() => {
+                      if (!workspaceId || !selectedRoom || chat.workspaceId !== workspaceId || body) return;
+                      updateDraft(incomingDraft);
+                      onDraftImported?.();
+                    }}>Copy KOVA draft to #{selectedRoom}</button>
+                  {!!body && <span className="relay-hint">Clear the room draft first to copy the KOVA draft.</span>}
+                </div>}
                 <label htmlFor="relay-sender-input">Sender</label>
                 <div className="relay-inline">
                   <input id="relay-sender-input" value={sender} maxLength={RELAY_MAX_SENDER} placeholder="Your name"
@@ -368,12 +483,13 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                   placeholder={`Message #${selectedRoom}…`}
                   onChange={event => updateDraft(event.target.value)} onKeyDown={onBodyKeyDown} />
                 <div className="relay-toolbar">
-                  <button type="submit" className="relay-primary" disabled={sending || !sender.trim() || !body.trim()}>
+                  <button type="submit" className="relay-btn relay-primary" disabled={sending || !sender.trim() || !body.trim()}>
+                    <Icon name="send" size={14} />
                     {sending ? 'Sending…' : 'Send message'}
                   </button>
                   <span className="relay-hint">Enter sends · Shift+Enter adds a new line · {body.length}/{RELAY_MAX_BODY}</span>
                 </div>
-                {sendError && <p role="alert">{sendError}</p>}
+                {sendError && <p className="relay-alert" role="alert">{sendError}</p>}
               </form>
             </>}
           </section>

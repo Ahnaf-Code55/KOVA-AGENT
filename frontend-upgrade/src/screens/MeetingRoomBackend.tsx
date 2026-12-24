@@ -18,6 +18,7 @@ import {
 import type { MeetingRecord } from '../meetings';
 import { createRequestGate } from '../governorEvals';
 import './people.css';
+import './people-v1.css';
 
 type Workspace = 'company' | 'personal';
 
@@ -228,7 +229,7 @@ export default function MeetingRoomBackend({
 
   const participantInputLimit = MEETING_MAX_PARTICIPANTS * (MEETING_MAX_PARTICIPANT_CHARS + 2);
 
-  return <div className="people-screen people-meeting" data-screen="meeting-room">
+  return <div className="people-screen people-v1 people-meeting" data-screen="meeting-room">
     <aside className="people-side" aria-label="Meeting list">
       <div>
         <h2 className="people-side-title">Meetings</h2>
@@ -248,10 +249,28 @@ export default function MeetingRoomBackend({
       </label>
 
       <div className="people-conv-list" role="list">
-        {loading && scopedMeetings === null && <p className="people-empty" role="status">Loading meetings…</p>}
-        {error && <p className="people-empty" role="alert">Could not load meetings. {error}</p>}
-        {scopedMeetings !== null && filtered.length === 0 && !loading && (
-          <p className="people-empty">{query.trim() ? 'No matching meetings.' : 'No meetings yet. Schedule one below.'}</p>
+        {loading && scopedMeetings === null && (
+          <div className="pv-loading" role="status">
+            <span className="pv-loading-label">Loading meetings…</span>
+            <div className="pv-skeleton-stack" aria-hidden="true">
+              <span className="pv-skeleton pv-skeleton--row" />
+              <span className="pv-skeleton pv-skeleton--row" />
+              <span className="pv-skeleton pv-skeleton--row" />
+            </div>
+          </div>
+        )}
+        {error && (
+          <div className="pv-error" role="alert">
+            <span>Could not load meetings. {error}</span>
+            <button type="button" className="people-btn primary" onClick={refresh} disabled={loading}>
+              Retry meetings
+            </button>
+          </div>
+        )}
+        {scopedMeetings !== null && filtered.length === 0 && !loading && !error && (
+          <div className="pv-side-empty">
+            {query.trim() ? 'No matching meetings.' : 'No meetings yet. Schedule one below.'}
+          </div>
         )}
         {filtered.map((meeting) => <button
           type="button"
@@ -361,9 +380,23 @@ export default function MeetingRoomBackend({
             ? <pre className="people-meeting-notes">{selected.notes}</pre>
             : <p className="people-empty">No notes saved yet. Add the first note from the Meeting notes panel.</p>}
         </div>
-      </> : <div className="people-empty" style={{ padding: 24 }}>
-        {loading ? 'Loading meetings…' : error ? 'Meetings could not be loaded.' : 'Select or schedule a meeting.'}
-      </div>}
+      </> : loading ? (
+        <div className="pv-detail-loading" role="status">
+          <span className="pv-loading-label">Loading meeting details…</span>
+          <span className="pv-skeleton pv-skeleton--hero" aria-hidden="true" />
+          <span className="pv-skeleton pv-skeleton--panel" aria-hidden="true" />
+        </div>
+      ) : error ? (
+        <div className="pv-empty-state">
+          <strong>Meetings could not be loaded</strong>
+          <p>Check the workspace connection and retry from the meeting list.</p>
+        </div>
+      ) : (
+        <div className="pv-empty-state">
+          <strong>Select or schedule a meeting</strong>
+          <p>Pick a meeting from the list or schedule a new one to view participants and notes.</p>
+        </div>
+      )}
     </section>
 
     <aside className="people-inspector" aria-label="Meeting notes and details">

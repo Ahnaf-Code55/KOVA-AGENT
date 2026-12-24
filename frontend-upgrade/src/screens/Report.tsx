@@ -1,0 +1,79 @@
+import { useEffect, useState } from 'react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { extractWorkspaceTasks, TASK_STATUSES, type TaskRecord } from '../tasks';
+import { isPersonRecord } from '../comms';
+import { isMeetingRecord } from '../meetings';
+import { isUsageSummary } from '../overview';
+import { formatUsdCost } from '../formatUsdCost';
+
+type ReportData = {
+  tasks?: TaskRecord[];
+  people?: number;
+  meetings?: number;
+  usage?: { turns: number; cost: number };
+  errors: string[];
+};
+const labels = { todo: 'To do', progress: 'In progress', review: 'In review', done: 'Completed' };
+
+export default function Report({ workspaceId, onNavigate }: {
+  workspaceId: string | null; onNavigate: (page: string) => void;
+}) {
+  const [snapshot, setSnapshot] = useState<{ id: string; data: ReportData } | null>(null);
+  const [revision, setRevision] = useState(0);
+  const available = isTauri();
+  useEffect(() => {
+    if (!available || !workspaceId) return;
+    let active = true;
+    const id = workspaceId;
+    const data: ReportData = { errors: [] };
+    const load = async (name: string, read: () => Promise<void>) => {
+      try { await read(); } catch (error) { data.errors.push(name + ': ' + String(error)); }
+    };
+    void Promise.all([
+      load('Tasks', async () => { data.tasks = extractWorkspaceTasks(await invoke('hive_read_tasks'), id); }),
+      load('People', async () => {
+        const raw = await invoke<unknown>('people_list', { workspaceId: id });
+        if (!Array.isArray(raw)) throw new Error('Invalid response');
+        data.people = raw.filter(isPersonRecord).filter(person => person.workspaceId === id).length;
+      }),
+      load('Meetings', async () => {
+        const raw = await invoke<unknown>('meetings_list', { workspaceId: id });
+        if (!Array.isArray(raw)) throw new Error('Invalid response');
+        data.meetings = raw.filter(isMeetingRecord).filter(meeting => meeting.workspaceId === id).length;
+      }),
+      load('Agent usage', async () => {
+        const raw = await invoke<unknown>('usage_summary', { workspaceId: id });
+        if (!isUsageSummary(raw) || raw.workspaceId !== id) throw new Error('Invalid response');
+        data.usage = { turns: raw.turns, cost: raw.totalCostUsd };
+      }),
+    ]).then(() => { if (active) setSnapshot({ id, data }); });
+    return () => { active = false; };
+  }, [available, workspaceId, revision]);
+
+  const data = snapshot?.id === workspaceId ? snapshot.data : null;
+  const tasks = data?.tasks;
+  return <main className="report-screen">
+    <header className="report-header"><div><h1>Report</h1><p>Workspace activity and work status</p></div>
+      {available && workspaceId && <button onClick={() => { setSnapshot(null); setRevision(value => value + 1); }}>Refresh</button>}
+    </header>
+    {!available || !workspaceId ? <p className="report-note" role="status">Connect a workspace in the desktop app to load the report. <button onClick={() => onNavigate('Workspace settings')}>Workspace settings</button></p>
+      : !data && <p role="status">Loading report…</p>}
+    {data?.errors.map(error => <p className="report-note" role="alert" key={error}>{error}</p>)}
+    <section className="report-section"><div className="report-section-head"><h2>Tasks</h2><button onClick={() => onNavigate('Tasks')}>Open Tasks ›</button></div>
+      <div className="report-stats">{TASK_STATUSES.map(status => <div key={status}><span>{labels[status]}</span><strong>{tasks ? tasks.filter(task => task.status === status).length : '—'}</strong></div>)}</div>
+      {tasks && <div className="report-task-groups">{(['todo','progress','review','done'] as const).map(status => {
+        const items = tasks.filter(task => task.status === status);
+        return <div key={status}><h3>{labels[status]}</h3>{items.length ? <ul>{items.map(task => <li key={task.id}><span>{task.title}</span><small>{task.assignee.name}</small></li>)}</ul> : <p>No tasks</p>}</div>;
+      })}</div>}
+    </section>
+    <div className="report-functions">
+      <section className="report-section"><div className="report-section-head"><h2>Agents</h2><button onClick={() => onNavigate('AI Team')}>Open AI Team ›</button></div>
+        <p>{data?.usage ? `${data.usage.turns} recorded turns · ${formatUsdCost(data.usage.cost)}` : 'Usage unavailable'}</p>
+        <button onClick={() => onNavigate('Evals')}>Evaluations ›</button>
+      </section>
+      <section className="report-section"><div className="report-section-head"><h2>Meetings</h2><button onClick={() => onNavigate('Meetings')}>Open Meetings ›</button></div><p>{data?.meetings ?? '—'} saved meetings</p></section>
+      <section className="report-section"><div className="report-section-head"><h2>People</h2><button onClick={() => onNavigate('People')}>Open People ›</button></div><p>{data?.people ?? '—'} contacts</p></section>
+      <section className="report-section"><div className="report-section-head"><h2>System</h2><button onClick={() => onNavigate('Live dashboard')}>Live dashboard ›</button></div><p>Events, leases and handoffs</p><button onClick={() => onNavigate('Diagnostics')}>Diagnostics ›</button></section>
+    </div>
+  </main>;
+}

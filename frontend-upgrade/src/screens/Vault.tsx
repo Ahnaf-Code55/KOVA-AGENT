@@ -52,23 +52,23 @@ export default function Vault() {
     finally { setBusy(false); }
   }
 
-  return <main className="kova-diagnostics">
-    <h1>Vault and context cache</h1>
+  return <main className="kova-diagnostics kova-settings">
+    <header className="settings-heading"><div><h1>Vault</h1><p>Manage saved credentials and the local context cache</p></div></header>
     {!available ? <p role="status">Available in the Tauri desktop application.</p> : <>
       {error && <p role="alert">{error} <button type="button" disabled={busy} onClick={() => void run(async () => {})}>Refresh settings</button></p>}
       <section><h2>Secret vault</h2>
         {backend && <p>Storage: {backend.backend}. {backend.osKeychainAvailable ? `OS keychain: ${backend.osKeychainBackend}` : 'OS keychain unavailable. The file vault uses local file permissions.'}</p>}
         <p>Saved values cannot be viewed here. Setting an existing name replaces its value.</p>
-        <form onSubmit={event => {
+        <form className="settings-form" onSubmit={event => {
           event.preventDefault();
           if (!window.confirm(`Save secret ${name}? An existing value with this name will be replaced.`)) return;
           void run(async () => { await invoke('secrets_set', { name, value }); setValue(''); });
         }}>
           <label>Secret name <input required disabled={busy} value={name} onChange={event => setName(event.target.value)} autoComplete="off" /></label>
           <label>Secret value <input required disabled={busy} type="password" value={value} onChange={event => setValue(event.target.value)} autoComplete="new-password" /></label>
-          <button disabled={busy} type="submit">Save secret</button>
+          <button className="settings-primary" disabled={busy} type="submit">Save secret</button>
         </form>
-        {secrets === null ? <p>{error ? "Secret list unavailable." : "Loading secrets…"}</p> : secrets.length ? <ul>{secrets.map(secret => <li key={secret.name}>{secret.name} <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete secret ${secret.name}?`)) void run(() => invoke('secrets_delete', { name: secret.name })); }}>Delete</button></li>)}</ul> : <p>No saved secrets.</p>}
+        {secrets === null ? <p className="settings-state" role="status">{error ? "Secret list unavailable." : "Loading secrets…"}</p> : secrets.length ? <ul>{secrets.map(secret => <li key={secret.name} className="settings-row"><strong>{secret.name}</strong> <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete secret ${secret.name}?`)) void run(() => invoke('secrets_delete', { name: secret.name })); }}>Delete</button></li>)}</ul> : <p className="settings-state">No saved secrets</p>}
       </section>
       <section><h2>Context cache</h2>{cache && <p>{cache.files} files, {cache.bytes} bytes</p>}
         <button disabled={busy} type="button" onClick={() => { if (window.confirm('Clear the context cache?')) void run(() => invoke('ox_cache_clear')); }}>Clear cache</button>

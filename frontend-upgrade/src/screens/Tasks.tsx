@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import TasksBackend from './TasksBackend';
 import './work.css';
+import './work-v1.css';
 import { Icon, type WorkIconName } from './work-icons';
 import {
   Avatar,
@@ -782,11 +783,11 @@ function TasksDemo({ workspace }: TasksScreenProps) {
     : [];
 
   return (
-    <div className="ox-screen ox-tasks" data-workspace={workspace}>
+    <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace}>
       <aside className="ox-tasks-side" aria-label={isCompany ? 'Company departments' : 'Personal lists'}>
         <div className="ox-side-head">
-          <h1>{isCompany ? 'Company operations' : 'Personal workspace'}</h1>
-          <p>{isCompany ? 'OQVIAN operations' : 'Private tasks and reminders'}</p>
+          <h1>Tasks</h1>
+          <p>Task filters</p>
         </div>
         <hr className="ox-rule" />
         <h2 className="ox-side-label">{areaHeading}</h2>

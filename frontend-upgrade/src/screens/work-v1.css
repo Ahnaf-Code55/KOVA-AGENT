@@ -1,0 +1,1046 @@
+/* KOVA v1 polish layer for Tasks and AI Team (.ox-v1).
+ * Loaded after work.css; screen-scoped overrides only, with v1 token
+ * fallbacks so the screens match the new Overview/Relay language now and
+ * adopt tokens.css automatically when it lands. */
+
+.ox-screen.ox-v1 {
+  --ox-radius-sm: var(--radius-sm, 7px);
+  --ox-radius-md: var(--radius-md, 10px);
+  --ox-radius-lg: var(--radius-lg, 14px);
+  --ox-shadow: var(--shadow-xs, 0 1px 2px rgba(11, 12, 14, 0.05));
+  --ox-shadow-card: var(--shadow-sm, 0 1px 3px rgba(11, 12, 14, 0.07), 0 1px 2px rgba(11, 12, 14, 0.04));
+  --ox-shadow-pop: var(--shadow-lg, 0 20px 50px rgba(11, 12, 14, 0.14), 0 2px 8px rgba(11, 12, 14, 0.06));
+  --ox-primary-ink: var(--accent-ink, var(--surface));
+  --ox-line-soft: var(--line-soft, color-mix(in srgb, var(--line) 62%, transparent));
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+[data-theme="dark"] .ox-screen.ox-v1 {
+  --ox-primary-ink: var(--accent-ink, var(--bg));
+}
+
+/* ── Sidebar ─────────────────────────────────────────────── */
+
+.ox-screen.ox-v1 .ox-tasks-side,
+.ox-screen.ox-v1 .ox-ai-side {
+  border-right: 1px solid var(--ox-line);
+  background: var(--ox-surface);
+}
+
+.ox-screen.ox-v1 .ox-tasks-side {
+  padding: 20px 14px 18px;
+}
+
+.ox-screen.ox-v1 .ox-ai-side {
+  padding: 20px 14px 18px 18px;
+}
+
+.ox-screen.ox-v1 .ox-side-head h1 {
+  margin: 0 0 3px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.ox-screen.ox-v1 .ox-side-head p {
+  color: var(--ox-muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.ox-screen.ox-v1 .ox-side-label {
+  margin: 0 0 8px;
+  padding: 0 10px;
+  color: var(--ox-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: 1.3;
+}
+
+.ox-screen.ox-v1 .ox-ai-side .ox-side-label {
+  padding: 0 4px;
+}
+
+.ox-screen.ox-v1 .ox-rule {
+  margin: 14px 0;
+  border: 0;
+  border-top: 1px solid var(--ox-line-soft);
+}
+
+.ox-screen.ox-v1 .ox-tasks-side .ox-rule {
+  margin: 12px 4px;
+}
+
+.ox-screen.ox-v1 .ox-side-nav {
+  gap: 2px;
+}
+
+.ox-screen.ox-v1 .ox-side-item,
+.ox-screen.ox-v1 .ox-mine {
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ox-radius-sm);
+  color: var(--ox-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.ox-screen.ox-v1 .ox-mine {
+  width: fit-content;
+  color: var(--ox-accent);
+}
+
+.ox-screen.ox-v1 .ox-side-item svg,
+.ox-screen.ox-v1 .ox-mine svg {
+  width: 17px;
+  height: 17px;
+  opacity: 0.85;
+}
+
+.ox-screen.ox-v1 .ox-side-item:hover,
+.ox-screen.ox-v1 .ox-mine:hover {
+  background: var(--ox-hover);
+  color: var(--ox-ink);
+}
+
+.ox-screen.ox-v1 .ox-side-item.is-active,
+.ox-screen.ox-v1 .ox-mine.is-active {
+  border-color: var(--ox-line);
+  background: var(--ox-soft);
+  color: var(--ox-ink);
+  font-weight: 700;
+}
+
+.ox-screen.ox-v1 .ox-side-item.is-active svg,
+.ox-screen.ox-v1 .ox-mine.is-active svg {
+  color: var(--ox-accent);
+  opacity: 1;
+}
+
+.ox-screen.ox-v1 .ox-side-note {
+  padding: 14px 4px 0;
+  border-top: 1px solid var(--ox-line-soft);
+  color: var(--ox-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.ox-screen.ox-v1 .ox-dept-select {
+  border-radius: var(--ox-radius-sm);
+  background: var(--ox-bg);
+}
+
+.ox-screen.ox-v1 .ox-dept-select select {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ox-screen.ox-v1 .ox-team-group {
+  margin-top: 4px;
+}
+
+.ox-screen.ox-v1 .ox-agent-item {
+  gap: 9px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--ox-radius-sm);
+}
+
+.ox-screen.ox-v1 .ox-agent-item:hover {
+  background: var(--ox-hover);
+}
+
+.ox-screen.ox-v1 .ox-agent-item.is-active {
+  border-color: var(--ox-line);
+  background: var(--ox-soft);
+}
+
+.ox-screen.ox-v1 .ox-agent-item-name strong {
+  font-size: 13px;
+}
+
+.ox-screen.ox-v1 .ox-agent-item-role {
+  font-size: 11.5px;
+}
+
+.ox-screen.ox-v1 .ox-badge {
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+}
+
+.ox-screen.ox-v1 .ox-create-agent {
+  min-height: 34px;
+  border-radius: var(--ox-radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ── Buttons & chips ─────────────────────────────────────── */
+
+.ox-screen.ox-v1 .ox-btn {
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: var(--ox-radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ox-screen.ox-v1 .ox-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ox-screen.ox-v1 .ox-btn--primary,
+.ox-screen.ox-v1.ox-screen .ox-btn--primary {
+  background: var(--ox-accent);
+  color: var(--ox-primary-ink);
+  box-shadow: var(--ox-shadow);
+}
+
+.ox-screen.ox-v1 .ox-chip {
+  border: 1px solid var(--ox-line-soft);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ox-screen.ox-v1 .ox-demo-tag {
+  padding: 2px 8px;
+  font-size: 10px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* ── Task board ──────────────────────────────────────────── */
+
+.ox-screen.ox-v1 .ox-page-head {
+  padding: 22px 24px 0;
+}
+
+.ox-screen.ox-v1 .ox-page-head h1 {
+  margin: 0 0 4px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.ox-screen.ox-v1 .ox-page-head p {
+  color: var(--ox-muted);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.ox-screen.ox-v1 .ox-toolbar {
+  gap: 8px;
+  margin-top: 16px;
+  padding: 0 24px;
+  min-height: 36px;
+}
+
+.ox-screen.ox-v1 .ox-segment {
+  height: 36px;
+  border-radius: var(--ox-radius-sm);
+  background: var(--ox-surface);
+}
+
+.ox-screen.ox-v1 .ox-segment button {
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ox-screen.ox-v1 .ox-segment button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ox-screen.ox-v1 .ox-segment button.is-active {
+  background: var(--ox-soft);
+  box-shadow: inset 0 0 0 1px var(--ox-line);
+}
+
+.ox-screen.ox-v1 .ox-filters {
+  gap: 8px;
+  margin-left: 8px;
+}
+
+.ox-screen.ox-v1 .ox-select {
+  gap: 6px;
+  height: 36px;
+  padding: 0 9px 0 10px;
+  border-radius: var(--ox-radius-sm);
+  background: var(--ox-surface);
+  font-size: 12.5px;
+}
+
+.ox-screen.ox-v1 .ox-select svg {
+  width: 15px;
+  height: 15px;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-select select {
+  max-width: 170px;
+  height: 30px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.ox-screen.ox-v1 .ox-new-task {
+  margin-left: auto;
+  height: 36px;
+  padding: 0 13px;
+}
+
+.ox-screen.ox-v1 .ox-board {
+  gap: 12px;
+  margin-top: 16px;
+  padding: 0 24px 18px;
+}
+
+.ox-screen.ox-v1 .ox-col {
+  padding: 12px 10px 10px;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: color-mix(in srgb, var(--ox-surface) 62%, var(--ox-bg));
+  box-shadow: var(--ox-shadow);
+}
+
+.ox-screen.ox-v1 .ox-col.is-tinted {
+  background: color-mix(in srgb, var(--ox-soft) 42%, var(--ox-bg));
+  border-color: var(--ox-line);
+}
+
+.ox-screen.ox-v1 .ox-col-head {
+  padding: 0 4px 10px 6px;
+  min-height: 32px;
+}
+
+.ox-screen.ox-v1 .ox-col-title h2 {
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ox-ink);
+  white-space: nowrap;
+}
+
+.ox-screen.ox-v1 .ox-col-head {
+  gap: 4px;
+}
+
+.ox-screen.ox-v1 .ox-count {
+  min-width: 20px;
+  height: 20px;
+  border: 1px solid var(--ox-line-soft);
+  background: var(--ox-surface);
+  color: var(--ox-muted);
+  font-size: 11px;
+}
+
+.ox-screen.ox-v1 .ox-card-button {
+  gap: 6px;
+  padding: 12px 13px;
+  border: 1px solid var(--ox-line-soft);
+  border-radius: 12px;
+  background: var(--ox-surface);
+  box-shadow: var(--ox-shadow);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
+}
+
+.ox-screen.ox-v1 .ox-card-button:hover {
+  border-color: var(--ox-line);
+  box-shadow: var(--ox-shadow-card);
+  transform: translateY(-1px);
+}
+
+.ox-screen.ox-v1 .ox-card.is-selected .ox-card-button {
+  border-color: var(--ox-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ox-accent) 20%, transparent), var(--ox-shadow-card);
+}
+
+.ox-screen.ox-v1 .ox-card-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.ox-screen.ox-v1 .ox-card-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-card-person {
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.ox-screen.ox-v1 .ox-card-due {
+  font-size: 11.5px;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-card-due svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ox-screen.ox-v1 .ox-col-empty {
+  padding: 10px 4px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ox-screen.ox-v1 .ox-list-wrap {
+  margin: 16px 24px 0;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: var(--ox-surface);
+  box-shadow: var(--ox-shadow-xs, var(--ox-shadow));
+}
+
+.ox-screen.ox-v1 .ox-table th {
+  padding: 9px 12px;
+  background: var(--ox-bg);
+  color: var(--ox-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.ox-screen.ox-v1 .ox-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ox-line-soft);
+  font-size: 12.5px;
+}
+
+.ox-screen.ox-v1 .ox-row-title {
+  font-size: 13px;
+}
+
+.ox-screen.ox-v1 .ox-row-title small {
+  font-size: 11.5px;
+  color: var(--ox-muted);
+}
+
+/* ── Task detail panel ───────────────────────────────────── */
+
+.ox-screen.ox-v1 .ox-tasks-detail {
+  padding: 20px 18px 22px;
+  border-left: 1px solid var(--ox-line);
+  background: var(--ox-surface);
+}
+
+.ox-screen.ox-v1 .ox-detail-kicker {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-detail-head h2 {
+  margin: 3px 0 4px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.ox-screen.ox-v1 .ox-detail-head p {
+  color: var(--ox-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ox-screen.ox-v1 .ox-tasks-detail .ox-rule {
+  margin: 14px 0;
+}
+
+.ox-screen.ox-v1 .ox-meta-row {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--ox-line-soft);
+  font-size: 12.5px;
+}
+
+.ox-screen.ox-v1 .ox-meta-row dt {
+  gap: 8px;
+  color: var(--ox-muted);
+  font-size: 12px;
+}
+
+.ox-screen.ox-v1 .ox-meta-row dt svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ox-screen.ox-v1 .ox-meta-row dd {
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ox-screen.ox-v1 .ox-section-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-section-head span {
+  color: var(--ox-muted);
+  font-size: 11.5px;
+}
+
+.ox-screen.ox-v1 .ox-checklist {
+  gap: 7px;
+}
+
+.ox-screen.ox-v1 .ox-check {
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.ox-screen.ox-v1 .ox-activity-title {
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ox-screen.ox-v1 .ox-activity-meta {
+  color: var(--ox-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.ox-screen.ox-v1 .ox-form-note {
+  color: var(--ox-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ox-screen.ox-v1 .ox-detail-empty h2 {
+  font-size: 16px;
+}
+
+.ox-screen.ox-v1 .ox-detail-empty p {
+  color: var(--ox-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ── AI Team main ────────────────────────────────────────── */
+
+.ox-screen.ox-v1 .ox-ai-main {
+  padding-top: 18px;
+}
+
+.ox-screen.ox-v1 .ox-agent-head {
+  gap: 12px;
+  margin: 0 22px;
+  padding: 15px 16px;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: var(--ox-surface);
+  box-shadow: var(--ox-shadow);
+}
+
+.ox-screen.ox-v1 .ox-agent-head > .ox-mark,
+.ox-screen.ox-v1 .ox-agent-head > svg {
+  width: 44px;
+  height: 44px;
+}
+
+.ox-screen.ox-v1 .ox-agent-name-row h1 {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.ox-screen.ox-v1 .ox-agent-title p {
+  margin-top: 3px;
+  color: var(--ox-muted);
+  font-size: 12.5px;
+}
+
+.ox-screen.ox-v1 .ox-status {
+  height: 26px;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.ox-screen.ox-v1 .ox-status--ready {
+  border-color: var(--ox-success-bg);
+}
+
+.ox-screen.ox-v1 .ox-status--working {
+  border-color: var(--ox-line);
+}
+
+.ox-screen.ox-v1 .ox-tabs {
+  gap: 2px;
+  margin-top: 14px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--ox-line);
+}
+
+.ox-screen.ox-v1 .ox-tab {
+  gap: 7px;
+  height: 38px;
+  padding: 0 12px;
+  border-bottom-width: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-tab svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ox-screen.ox-v1 .ox-tab:hover {
+  color: var(--ox-ink);
+}
+
+.ox-screen.ox-v1 .ox-tab.is-active {
+  color: var(--ox-ink);
+  border-bottom-color: var(--ox-accent);
+  font-weight: 700;
+}
+
+.ox-screen.ox-v1 .ox-tab-panel {
+  padding: 0 22px;
+}
+
+.ox-screen.ox-v1 .ox-tab-panel--conversation {
+  padding: 0 22px;
+}
+
+.ox-screen.ox-v1 .ox-thread {
+  padding: 18px 4px 10px 1px;
+}
+
+.ox-screen.ox-v1 .ox-msg {
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.ox-screen.ox-v1 .ox-msg-by strong {
+  font-size: 13.5px;
+}
+
+.ox-screen.ox-v1 .ox-msg-by time {
+  font-size: 11px;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-msg-text {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.ox-screen.ox-v1 .ox-reply-block {
+  margin-left: 58px;
+  padding: 12px 14px;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: var(--ox-surface);
+  box-shadow: var(--ox-shadow);
+}
+
+.ox-screen.ox-v1 .ox-reply-block .ox-table-wrap {
+  border-color: var(--ox-line-soft);
+}
+
+.ox-screen.ox-v1 .ox-composer {
+  margin-bottom: 16px;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: var(--ox-surface);
+  box-shadow: var(--ox-shadow);
+}
+
+.ox-screen.ox-v1 .ox-tab-head h2 {
+  font-size: 16px;
+  letter-spacing: -0.015em;
+}
+
+.ox-screen.ox-v1 .ox-tab-head p {
+  color: var(--ox-muted);
+  font-size: 12.5px;
+}
+
+.ox-screen.ox-v1 .ox-agent-tasks {
+  gap: 8px;
+}
+
+.ox-screen.ox-v1 .ox-agent-task {
+  border: 1px solid var(--ox-line-soft);
+  border-radius: var(--ox-radius-md);
+  background: var(--ox-surface);
+  box-shadow: var(--ox-shadow);
+}
+
+.ox-screen.ox-v1 .ox-tab-empty {
+  border: 1px dashed var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: var(--ox-surface);
+}
+
+.ox-screen.ox-v1 .ox-tab-empty h3 {
+  font-size: 14px;
+}
+
+.ox-screen.ox-v1 .ox-tab-empty p {
+  color: var(--ox-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ── AI settings panel ───────────────────────────────────── */
+
+.ox-screen.ox-v1 .ox-ai-settings {
+  padding: 20px 18px 22px;
+  border-left: 1px solid var(--ox-line);
+  background: var(--ox-surface);
+}
+
+.ox-screen.ox-v1 .ox-settings-head h2 {
+  margin: 0 0 3px;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.ox-screen.ox-v1 .ox-settings-head p {
+  color: var(--ox-muted);
+  font-size: 12px;
+}
+
+.ox-screen.ox-v1 .ox-ai-settings .ox-rule {
+  margin: 14px 0 8px;
+  border-color: var(--ox-line-soft);
+}
+
+.ox-screen.ox-v1 .ox-setting-row {
+  min-height: 44px;
+  padding: 7px 0;
+  border-bottom-color: var(--ox-line-soft);
+}
+
+.ox-screen.ox-v1 .ox-setting-row dt {
+  gap: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ox-screen.ox-v1 .ox-setting-row dt svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-setting-row dd,
+.ox-screen.ox-v1 .ox-setting-select select {
+  font-size: 12.5px;
+}
+
+.ox-screen.ox-v1 .ox-edit-agent {
+  min-height: 36px;
+  margin-top: 14px;
+  border-radius: var(--ox-radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ox-screen.ox-v1 .ox-settings-note {
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* ── Loading, error and empty states ─────────────────────── */
+
+.ox-screen.ox-v1 .ox-loading {
+  margin: 12px 24px 0;
+  padding: 8px 11px;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-md);
+  background: var(--ox-soft);
+  color: var(--ox-ink);
+  font-size: 12.5px;
+}
+
+.ox-screen.ox-v1 .ox-loading[role="alert"] {
+  border-color: var(--ox-danger);
+  background: var(--ox-danger-bg, color-mix(in srgb, var(--ox-danger) 12%, var(--ox-surface)));
+  color: var(--ox-danger);
+}
+
+.ox-screen.ox-v1 .ox-empty {
+  margin: 16px 24px 0;
+  padding: 28px 20px;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: var(--ox-surface);
+  box-shadow: var(--ox-shadow);
+  color: var(--ox-muted);
+}
+
+.ox-screen.ox-v1 .ox-empty h2 {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ox-ink);
+}
+
+.ox-screen.ox-v1 .ox-empty p {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ox-screen.ox-v1 .ox-empty > svg {
+  color: var(--ox-muted);
+}
+
+.ox-v1-loading {
+  display: grid;
+  gap: 12px;
+  margin: 16px 24px 0;
+}
+
+.ox-v1-loading-label {
+  margin: 0;
+  color: var(--ox-muted);
+  font-size: 12.5px;
+}
+
+.ox-v1-skeleton {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--ox-hover) 25%, var(--ox-soft) 37%, var(--ox-hover) 63%);
+  background-size: 400% 100%;
+  animation: ox-v1-shimmer 1.4s ease infinite;
+}
+
+.ox-v1-skeleton-board {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ox-v1-skeleton-col {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 12px 10px;
+  border: 1px solid var(--ox-line);
+  border-radius: var(--ox-radius-lg);
+  background: color-mix(in srgb, var(--ox-surface) 62%, var(--ox-bg));
+}
+
+.ox-v1-skeleton--line {
+  width: 100%;
+  height: 12px;
+}
+
+.ox-v1-skeleton--short { width: 46%; }
+.ox-v1-skeleton--medium { width: 68%; }
+
+.ox-v1-skeleton--card {
+  width: 100%;
+  height: 112px;
+  border-radius: 12px;
+}
+
+.ox-v1-skeleton--hero {
+  width: 100%;
+  height: 76px;
+  border-radius: var(--ox-radius-lg);
+}
+
+.ox-v1-skeleton--bubble {
+  width: 100%;
+  height: 62px;
+  border-radius: var(--ox-radius-md);
+}
+
+.ox-v1-skeleton--bubble.ox-v1-skeleton--medium { width: 72%; }
+
+.ox-v1-skeleton-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 420px;
+}
+
+.ox-v1-skeleton--tab {
+  width: 100%;
+  height: 30px;
+}
+
+.ox-v1-skeleton-stack {
+  display: grid;
+  gap: 10px;
+}
+
+.ox-v1-skeleton-panel {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--ox-line-soft);
+  border-radius: var(--ox-radius-md);
+  background: var(--ox-bg);
+}
+
+@keyframes ox-v1-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+
+/* ── Dialogs, forms, toast ───────────────────────────────── */
+
+.ox-screen.ox-v1 ~ .ox-modal-backdrop .ox-modal,
+.ox-v1 .ox-modal {
+  border-radius: var(--ox-radius-lg);
+  box-shadow: var(--ox-shadow-pop);
+}
+
+.ox-modal-backdrop .ox-modal-head h2 {
+  font-size: 17px;
+  letter-spacing: -0.015em;
+}
+
+.ox-modal-backdrop .ox-modal-head p {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.ox-modal-backdrop .ox-field label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ox-modal-backdrop .ox-field input,
+.ox-modal-backdrop .ox-field textarea,
+.ox-modal-backdrop .ox-field select {
+  border-radius: var(--ox-radius-sm);
+  font-size: 13px;
+}
+
+.ox-toast {
+  border-radius: var(--ox-radius-md);
+  box-shadow: var(--ox-shadow-pop);
+  font-size: 12.5px;
+}
+
+/* ── Responsive ──────────────────────────────────────────── */
+
+@media (max-width: 1700px) {
+  .ox-screen.ox-v1 .ox-page-head,
+  .ox-screen.ox-v1 .ox-toolbar {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+
+  .ox-screen.ox-v1 .ox-board {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .ox-screen.ox-v1 .ox-ai-side {
+    padding-left: 14px;
+  }
+}
+
+@media (max-width: 1560px) {
+  .ox-screen.ox-v1 .ox-page-head h1 {
+    font-size: 24px;
+  }
+
+  .ox-screen.ox-v1 .ox-tasks-detail,
+  .ox-screen.ox-v1 .ox-ai-settings {
+    border-top: 1px solid var(--ox-line);
+    border-left: 0;
+  }
+}
+
+@media (max-width: 1140px) {
+  .ox-screen.ox-v1 .ox-agent-head {
+    margin: 0 16px;
+  }
+
+  .ox-screen.ox-v1 .ox-ai-main {
+    padding-top: 16px;
+  }
+
+  .ox-screen.ox-v1 .ox-tabs,
+  .ox-screen.ox-v1 .ox-tab-panel,
+  .ox-screen.ox-v1 .ox-tab-panel--conversation {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .ox-screen.ox-v1 .ox-reply-block {
+    margin-left: 0;
+  }
+
+  .ox-screen.ox-v1 .ox-tasks-detail,
+  .ox-screen.ox-v1 .ox-ai-settings {
+    grid-column: 1;
+  }
+
+  .ox-v1-skeleton-board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 780px) {
+  .ox-screen.ox-v1 .ox-page-head h1 {
+    font-size: 22px;
+  }
+
+  .ox-screen.ox-v1 .ox-page-head p {
+    font-size: 12.5px;
+  }
+
+  .ox-screen.ox-v1 .ox-toolbar {
+    padding: 0 14px;
+  }
+
+  .ox-v1-skeleton-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ox-v1-skeleton {
+    animation: none;
+  }
+
+  .ox-screen.ox-v1 .ox-card-button {
+    transition: none;
+  }
+}

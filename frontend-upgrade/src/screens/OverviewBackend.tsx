@@ -15,15 +15,18 @@ import {
 } from '../meetings';
 import type { MeetingRecord } from '../meetings';
 import {
+  formatOverviewDate,
   formatOverviewTime,
   isUsageRecord,
   isUsageSummary,
   sortUsageRecords,
+  usageBreakdown,
   usageRecordTokens,
 } from '../overview';
 import type { UsageRecord, UsageSummary } from '../overview';
 import { createRequestGate } from '../governorEvals';
-import './people.css';
+import { Icon } from './work-icons';
+import './overview.css';
 
 type Workspace = 'company' | 'personal';
 
@@ -36,6 +39,12 @@ type OverviewData = {
 
 const number = new Intl.NumberFormat();
 const RECENT_USAGE_LIMIT = 50;
+
+function meetingTone(status: string): string {
+  if (status === 'live') return 'ov-pill ov-pill--success';
+  if (status === 'scheduled') return 'ov-pill ov-pill--info';
+  return 'ov-pill ov-pill--neutral';
+}
 
 /** Tauri-backed Overview screen. Browser preview uses the demo screen. */
 export default function OverviewBackend({
@@ -111,48 +120,52 @@ export default function OverviewBackend({
     </main>;
   }
 
-  return <div className="people-screen people-overview" data-screen="employee-overview">
-    <aside className="people-side" aria-label="Overview summary">
-      <div>
-        <h2 className="people-side-title">Overview</h2>
-        <p className="people-side-sub">
+  const summary = data?.summary;
+  const breakdown = summary ? usageBreakdown(summary.byAgent) : [];
+  const cacheHitWidth = summary ? Math.max(0, Math.min(100, summary.cacheHitPct)) : 0;
+
+  return <div className="ov-screen" data-screen="employee-overview">
+    <aside className="ov-side" aria-label="Overview summary">
+      <div className="ov-side-head">
+        <span className="ov-eyebrow">Live overview</span>
+        <h2>Overview</h2>
+        <p>
           {workspace === 'company' ? 'Company workspace' : 'Personal workspace'} · {workspaceId}
         </p>
       </div>
 
-      <div className="people-status-list">
-        <div className="people-status-row">
-          <div className="people-status-person">
-            <div><strong>Contacts</strong><small>People directory</small></div>
-          </div>
-          <span className="people-badge neutral">{data?.people.length ?? 0}</span>
+      <div className="ov-side-stats">
+        <div className="ov-stat-row">
+          <div><span>Contacts</span><small>People directory</small></div>
+          <strong>{data ? number.format(data.people.length) : '—'}</strong>
         </div>
-        <div className="people-status-row">
-          <div className="people-status-person">
-            <div><strong>Meetings</strong><small>Saved sessions</small></div>
-          </div>
-          <span className="people-badge neutral">{data?.meetings.length ?? 0}</span>
+        <div className="ov-stat-row">
+          <div><span>Meetings</span><small>Saved sessions</small></div>
+          <strong>{data ? number.format(data.meetings.length) : '—'}</strong>
         </div>
-        <div className="people-status-row">
-          <div className="people-status-person">
-            <div><strong>Usage turns</strong><small>Recorded turns</small></div>
-          </div>
-          <span className="people-badge neutral">{number.format(data?.summary.turns ?? 0)}</span>
+        <div className="ov-stat-row">
+          <div><span>Usage turns</span><small>Recorded turns</small></div>
+          <strong>{data ? number.format(data.summary.turns) : '—'}</strong>
         </div>
       </div>
 
-      <button type="button" className="people-btn" onClick={refresh} disabled={loading}>
+      <button type="button" className="ov-btn ov-btn--block" onClick={refresh} disabled={loading}>
+        <Icon name="activity" size={15} />
         {loading ? 'Refreshing…' : 'Refresh overview'}
       </button>
 
-      <p className="people-demo-note" style={{ marginTop: 'auto' }}>
+      <p className="ov-side-foot">
+        <span className="ov-dot ov-dot--ok" aria-hidden="true" />
         Workspace-scoped Rust backend · live records
       </p>
     </aside>
 
-    <section className="people-main" aria-label="Workspace overview">
-      <header className="people-overview-head">
+    <section className="ov-main" aria-label="Workspace overview">
+      <header className="ov-head">
         <div>
+          <span className="ov-eyebrow">
+            {workspace === 'company' ? 'Company workspace' : 'Personal workspace'}
+          </span>
           <h1>Workspace overview</h1>
           <p>
             {workspace === 'company'
@@ -160,85 +173,164 @@ export default function OverviewBackend({
               : 'Private personal workspace records'}
           </p>
         </div>
-        <div className="people-overview-head-right">
-          <span>{workspaceId}</span>
-          <button type="button" className="people-btn primary" onClick={refresh} disabled={loading}>
-            Refresh
+        <div className="ov-head-actions">
+          <span className="ov-date">
+            <Icon name="calendar" size={15} />
+            {formatOverviewDate()}
+          </span>
+          <span className="ov-chip">{workspaceId}</span>
+          <button type="button" className="ov-btn ov-btn--primary" onClick={refresh} disabled={loading}>
+            <Icon name="activity" size={15} />
+            {loading ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
       </header>
 
-      {error ? <p className="people-empty" role="alert">Could not load the overview. {error}</p>
-        : data === null ? <p className="people-empty" role="status">Loading overview…</p>
-        : <>
-          <div className="people-kpi-bar" role="region" aria-label="Summary metrics">
-            <div className="people-kpi-cell">
-              <div>
-                <div className="people-kpi-label">Contacts</div>
-                <div className="people-kpi-value">{number.format(data.people.length)}</div>
-              </div>
-            </div>
-            <div className="people-kpi-cell">
-              <div>
-                <div className="people-kpi-label">Meetings</div>
-                <div className="people-kpi-value">{number.format(data.meetings.length)}</div>
-              </div>
-            </div>
-            <div className="people-kpi-cell">
-              <div>
-                <div className="people-kpi-label">Usage turns</div>
-                <div className="people-kpi-value">{number.format(data.summary.turns)}</div>
-              </div>
-            </div>
-            <div className="people-kpi-cell">
-              <div>
-                <div className="people-kpi-label">Recorded cost</div>
-                <div className="people-kpi-value">{formatUsdCost(data.summary.totalCostUsd)}</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="people-meeting-panel">
-            <div className="people-block-head">
-              <div>
-                <h2 className="people-block-title">Usage summary</h2>
-                <p className="people-block-sub" style={{ marginLeft: 0 }}>
-                  Workspace-scoped tokens, cache and cost from `usage_summary`
-                </p>
-              </div>
-            </div>
-            <div className="people-info-row">
-              <span className="people-info-label">Total tokens</span>
-              <span className="people-info-value">{number.format(data.summary.totalTokens)}</span>
-            </div>
-            <div className="people-info-row">
-              <span className="people-info-label">Cache hit</span>
-              <span className="people-info-value">{data.summary.cacheHitPct.toFixed(1)}%</span>
-            </div>
-            <div className="people-info-row">
-              <span className="people-info-label">Input / output</span>
-              <span className="people-info-value">
-                {number.format(data.summary.inputTokens)} / {number.format(data.summary.outputTokens)}
-              </span>
-            </div>
-            <div className="people-info-row">
-              <span className="people-info-label">Cache reads</span>
-              <span className="people-info-value">{number.format(data.summary.cacheReadTokens)}</span>
-            </div>
-          </div>
-
+      {error ? (
+        <div className="ov-state ov-state--error" role="alert">
+          <span className="ov-state-icon" aria-hidden="true"><Icon name="shield" size={20} /></span>
           <div>
-            <div className="people-block-head">
+            <strong>Could not load the overview</strong>
+            <p>{error}</p>
+          </div>
+          <button type="button" className="ov-btn ov-btn--primary" onClick={refresh} disabled={loading}>
+            <Icon name="activity" size={15} />
+            Retry overview
+          </button>
+        </div>
+      ) : data === null ? (
+        <div className="ov-dashboard">
+          <p className="ov-sr-only" role="status">Loading overview…</p>
+          <div className="ov-kpis" aria-hidden="true">
+            <span className="ov-skeleton ov-skeleton--kpi" />
+            <span className="ov-skeleton ov-skeleton--kpi" />
+            <span className="ov-skeleton ov-skeleton--kpi" />
+            <span className="ov-skeleton ov-skeleton--kpi" />
+          </div>
+          <div className="ov-panel" aria-hidden="true">
+            <div className="ov-skeleton-group">
+              <span className="ov-skeleton ov-skeleton--line ov-w-40" />
+              <span className="ov-skeleton ov-skeleton--block" />
+              <span className="ov-skeleton ov-skeleton--line ov-w-80" />
+            </div>
+          </div>
+          <div className="ov-panel" aria-hidden="true">
+            <div className="ov-skeleton-group">
+              <span className="ov-skeleton ov-skeleton--line ov-w-40" />
+              <span className="ov-skeleton ov-skeleton--row" />
+              <span className="ov-skeleton ov-skeleton--row" />
+              <span className="ov-skeleton ov-skeleton--row" />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="ov-kpis" role="region" aria-label="Summary metrics">
+            <div className="ov-kpi">
+              <span className="ov-kpi-icon" aria-hidden="true"><Icon name="users" size={17} /></span>
               <div>
-                <h2 className="people-block-title">Recent usage</h2>
-                <p className="people-block-sub" style={{ marginLeft: 0 }}>
-                  Latest recorded agent turns in this workspace
-                </p>
+                <span className="ov-kpi-label">Contacts</span>
+                <strong className="ov-kpi-value">{number.format(data.people.length)}</strong>
+                <small>People in this workspace</small>
               </div>
             </div>
+            <div className="ov-kpi">
+              <span className="ov-kpi-icon" aria-hidden="true"><Icon name="calendar" size={17} /></span>
+              <div>
+                <span className="ov-kpi-label">Meetings</span>
+                <strong className="ov-kpi-value">{number.format(data.meetings.length)}</strong>
+                <small>Saved sessions</small>
+              </div>
+            </div>
+            <div className="ov-kpi">
+              <span className="ov-kpi-icon" aria-hidden="true"><Icon name="activity" size={17} /></span>
+              <div>
+                <span className="ov-kpi-label">Usage turns</span>
+                <strong className="ov-kpi-value">{number.format(data.summary.turns)}</strong>
+                <small>{number.format(data.summary.totalTokens)} tokens recorded</small>
+              </div>
+            </div>
+            <div className="ov-kpi">
+              <span className="ov-kpi-icon" aria-hidden="true"><Icon name="wallet" size={17} /></span>
+              <div>
+                <span className="ov-kpi-label">Recorded cost</span>
+                <strong className="ov-kpi-value">{formatUsdCost(data.summary.totalCostUsd)}</strong>
+                <small>Workspace usage total</small>
+              </div>
+            </div>
+          </div>
 
-            <div className="people-table-wrap" style={{ marginTop: 12 }}>
-              <table className="people-table">
+          <section className="ov-panel" aria-labelledby="ov-usage-summary-title">
+            <div className="ov-panel-head">
+              <div>
+                <h2 className="ov-panel-title" id="ov-usage-summary-title">
+                  <Icon name="database" size={17} />
+                  Usage summary
+                </h2>
+                <p className="ov-panel-sub">
+                  Workspace-scoped tokens, cache and cost from <code>usage_summary</code>
+                </p>
+              </div>
+              <span className="ov-chip">Live backend</span>
+            </div>
+
+            <div className="ov-usage-grid">
+              <div className="ov-usage-main">
+                <div className="ov-usage-row">
+                  <span>Total tokens</span>
+                  <strong>{number.format(data.summary.totalTokens)}</strong>
+                </div>
+                <div className="ov-usage-row">
+                  <span>Input / output</span>
+                  <strong>
+                    {number.format(data.summary.inputTokens)} / {number.format(data.summary.outputTokens)}
+                  </strong>
+                </div>
+                <div className="ov-usage-row">
+                  <span>Cache reads</span>
+                  <strong>{number.format(data.summary.cacheReadTokens)}</strong>
+                </div>
+                <div className="ov-meter-row">
+                  <span>Cache hit rate</span>
+                  <span className="ov-meter" aria-hidden="true">
+                    <span style={{ width: `${cacheHitWidth}%` }} />
+                  </span>
+                  <strong>{data.summary.cacheHitPct.toFixed(1)}%</strong>
+                </div>
+              </div>
+
+              <div className="ov-usage-agents">
+                <h3>Usage by agent</h3>
+                {breakdown.length ? breakdown.map((row) => (
+                  <div className="ov-agent-usage" key={row.key}>
+                    <div>
+                      <strong>{row.key}</strong>
+                      <small>{number.format(row.turns)} {row.turns === 1 ? 'turn' : 'turns'} · {formatUsdCost(row.costUsd)}</small>
+                    </div>
+                    <span>{row.sharePct.toFixed(1)}%</span>
+                    <span className="ov-meter" aria-hidden="true">
+                      <span style={{ width: `${Math.min(100, Math.max(0, row.sharePct))}%` }} />
+                    </span>
+                  </div>
+                )) : <p className="ov-muted">No agent usage recorded yet.</p>}
+              </div>
+            </div>
+          </section>
+
+          <section className="ov-panel" aria-labelledby="ov-recent-usage-title">
+            <div className="ov-panel-head">
+              <div>
+                <h2 className="ov-panel-title" id="ov-recent-usage-title">
+                  <Icon name="list" size={17} />
+                  Recent usage
+                </h2>
+                <p className="ov-panel-sub">Latest recorded agent turns in this workspace</p>
+              </div>
+              <span className="ov-chip">{data.records.length} shown</span>
+            </div>
+
+            <div className="ov-table-wrap">
+              <table className="ov-table">
                 <thead>
                   <tr>
                     <th>Time</th>
@@ -250,62 +342,104 @@ export default function OverviewBackend({
                   </tr>
                 </thead>
                 <tbody>
-                  {data.records.length > 0 ? data.records.map((record) => <tr key={record.id}>
-                    <td>{formatOverviewTime(record.createdAt)}</td>
-                    <td>{record.agentId}</td>
-                    <td>{record.model}</td>
-                    <td>{record.taskId || '—'}</td>
-                    <td>{number.format(usageRecordTokens(record))}</td>
-                    <td>{formatUsdCost(record.costUsd)}</td>
-                  </tr>) : <tr>
-                    <td colSpan={6} className="people-empty">
-                      No usage recorded in this workspace yet. Import a JSONL log from Diagnostics.
-                    </td>
-                  </tr>}
+                  {data.records.length > 0 ? data.records.map((record) => (
+                    <tr key={record.id}>
+                      <td className="ov-num">{formatOverviewTime(record.createdAt)}</td>
+                      <td>
+                        <span className="ov-agent-cell">
+                          <span className="ov-avatar ov-avatar--agent" aria-hidden="true">
+                            {personInitials(record.agentId)}
+                          </span>
+                          {record.agentId}
+                        </span>
+                      </td>
+                      <td><span className="ov-code-chip">{record.model}</span></td>
+                      <td>{record.taskId || '—'}</td>
+                      <td className="ov-num">{number.format(usageRecordTokens(record))}</td>
+                      <td className="ov-num">{formatUsdCost(record.costUsd)}</td>
+                    </tr>
+                  )) : (
+                    <tr>
+                      <td colSpan={6} className="ov-table-empty">
+                        No usage recorded in this workspace yet. Import a JSONL log from Diagnostics.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
-          </div>
-        </>}
+          </section>
+        </>
+      )}
     </section>
 
-    <aside className="people-inspector" aria-label="Meetings and people">
-      <div>
-        <h2 className="people-side-title">Meetings</h2>
-        <p className="people-side-sub">Saved meetings in this workspace</p>
-      </div>
-      <div className="people-status-list">
-        {data === null ? <p className="people-empty">Unavailable while loading.</p>
-          : data.meetings.length === 0 ? <p className="people-empty">No meetings scheduled yet. Create one in Meetings.</p>
-          : data.meetings.slice(0, 5).map((meeting) => <div className="people-meet-card" key={meeting.id}>
-            <div className="people-meet-info">
-              <strong>{meeting.title}</strong>
-              <small>{meetingStatusLabel(meeting.status)} · {meeting.participants.length} participants</small>
-              <small>{formatMeetingTime(meeting.createdAt)}</small>
-            </div>
-          </div>)}
-      </div>
-
-      <hr className="people-divider" />
-
-      <div>
-        <h2 className="people-side-title">People</h2>
-        <p className="people-side-sub">Contacts saved in this workspace</p>
-      </div>
-      <div className="people-status-list">
-        {data === null ? <p className="people-empty">Unavailable while loading.</p>
-          : data.people.length === 0 ? <p className="people-empty">No contacts yet. Add one in People.</p>
-          : data.people.slice(0, 8).map((person) => <div className="people-status-row" key={person.id}>
-            <div className="people-status-person">
-              <span className="people-avatar sm" aria-hidden="true">{personInitials(person.name)}</span>
-              <div>
-                <strong>{person.name}</strong>
-                <small>{person.role || person.email || person.id}</small>
+    <aside className="ov-inspector" aria-label="Meetings and people">
+      <section className="ov-panel" aria-labelledby="ov-live-meetings-title">
+        <div className="ov-panel-head">
+          <div>
+            <h2 className="ov-panel-title" id="ov-live-meetings-title">
+              <Icon name="calendar" size={17} />
+              Meetings
+            </h2>
+            <p className="ov-panel-sub">Saved meetings in this workspace</p>
+          </div>
+          {data && <span className="ov-chip">{data.meetings.length}</span>}
+        </div>
+        <div className="ov-list">
+          {data === null ? (
+            error ? <p className="ov-empty-note">Unavailable until the overview loads.</p>
+              : <div className="ov-skeleton-group" aria-hidden="true">
+                <span className="ov-skeleton ov-skeleton--card" />
+                <span className="ov-skeleton ov-skeleton--card" />
               </div>
+          ) : data.meetings.length === 0 ? (
+            <p className="ov-empty-note">No meetings scheduled yet. Create one in Meetings.</p>
+          ) : data.meetings.slice(0, 5).map((meeting) => (
+            <div className="ov-meet-card" key={meeting.id}>
+              <div className="ov-meet-info">
+                <strong>{meeting.title}</strong>
+                <small>{meeting.participants.length} participants · {formatMeetingTime(meeting.createdAt)}</small>
+              </div>
+              <span className={meetingTone(meeting.status)}>{meetingStatusLabel(meeting.status)}</span>
             </div>
-            <span className="people-badge neutral">{channelLabel(person.channel)}</span>
-          </div>)}
-      </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="ov-panel" aria-labelledby="ov-live-people-title">
+        <div className="ov-panel-head">
+          <div>
+            <h2 className="ov-panel-title" id="ov-live-people-title">
+              <Icon name="users" size={17} />
+              People
+            </h2>
+            <p className="ov-panel-sub">Contacts saved in this workspace</p>
+          </div>
+          {data && <span className="ov-chip">{data.people.length}</span>}
+        </div>
+        <div className="ov-list">
+          {data === null ? (
+            error ? <p className="ov-empty-note">Unavailable until the overview loads.</p>
+              : <div className="ov-skeleton-group" aria-hidden="true">
+                <span className="ov-skeleton ov-skeleton--card" />
+                <span className="ov-skeleton ov-skeleton--card" />
+              </div>
+          ) : data.people.length === 0 ? (
+            <p className="ov-empty-note">No contacts yet. Add one in People.</p>
+          ) : data.people.slice(0, 8).map((person) => (
+            <div className="ov-person-row" key={person.id}>
+              <div className="ov-person">
+                <span className="ov-avatar" aria-hidden="true">{personInitials(person.name)}</span>
+                <div>
+                  <strong>{person.name}</strong>
+                  <small>{person.role || person.email || person.id}</small>
+                </div>
+              </div>
+              <span className="ov-pill ov-pill--neutral">{channelLabel(person.channel)}</span>
+            </div>
+          ))}
+        </div>
+      </section>
     </aside>
   </div>;
 }

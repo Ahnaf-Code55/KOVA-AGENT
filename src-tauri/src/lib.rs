@@ -17,7 +17,7 @@ mod relay;
 mod runner;
 mod secrets;
 mod usage;
-mod util;
+pub mod util;
 mod webhooks;
 mod workspaces;
 
@@ -153,6 +153,9 @@ pub fn run() {
             comms::meetings_list,
             comms::meetings_create,
             comms::meetings_add_note,
+            comms::groups_list,
+            comms::groups_create,
+            comms::groups_update,
             evals::evals_run,
             evals::evals_history,
             evals::evals_compare,
@@ -173,6 +176,7 @@ pub fn run() {
             relay::relay_start,
             relay::relay_stop,
             relay::relay_list_rooms,
+            relay::relay_create_room,
             relay::relay_list_messages,
             relay::relay_send_message,
         ])

@@ -1,0 +1,253 @@
+{
+  "issue": 67,
+  "runDate": "2026-12-24",
+  "host": "Windows 11 Home 10.0.26300 x64",
+  "result": "PARTIAL",
+  "summary": {
+    "deskDive": {
+      "version": "0.4.2 (SHA-256 verified release zip, portable install)",
+      "doctor": "PASS — status ok, 6/6 checks",
+      "fixtureRecipeTest": "PASS — PR #74 (observe, key chord, text injection verified in state file, local-confirmation fail-closed, overlay annotate, session_stop terminated)",
+      "liveKovaWindow": "PARTIAL — 7/15 top-nav screens clicked via DeskDive and verified active; DeskDive paused on physical input takeover (safety behavior)"
+    },
+    "freeFall": {
+      "version": "0.3.0 Windows preview (bundled Python, MSI admin-extracted)",
+      "offlineMcpDryRun": "PASS — MCP stdio 9 tools, fake:demo brain, set_mode dry-run, run_task completed with dry-run note, stop stopped, observe metadata",
+      "liveAppInput": "UNTESTED — Windows preview is dry-run only; no real desktop input executed"
+    }
+  },
+  "deskDiveLive": {
+    "target": {
+      "app": "Tauri Window",
+      "title": "KOVA AGENT",
+      "editable": false,
+      "bounds": {
+        "height": 1080,
+        "width": 1920,
+        "x": 0,
+        "y": 0
+      }
+    },
+    "method": "DeskDive MCP stdio (deskdive mcp --headless) against a running KOVA AGENT v0.8.12 debug window (Tauri Window + Vite dev page on 127.0.0.1:5173). Window was brought to foreground before the run; CDP was used only to read nav button geometry and confirm which button became aria-current=page.",
+    "permissions": "Windows 11 desktop session; DeskDive doctor ok (physical input monitoring active, input injection available, Media Foundation H.264 capture); opt-in MCP stdio session; no permanent config changes.",
+    "screensVisited": [
+      {
+        "label": "Overview",
+        "point": {
+          "x": 0.18724,
+          "y": 0.072454
+        },
+        "clickStatus": "verified",
+        "active": "⌂ Overview",
+        "mainHead": "Company task board — Workspace tasks stored by the Rust backend · company",
+        "hasErrorText": false,
+        "matched": true
+      },
+      {
+        "label": "Workspaces",
+        "point": {
+          "x": 0.215625,
+          "y": 0.072454
+        },
+        "clickStatus": "verified",
+        "active": "▱ Workspaces",
+        "mainHead": "Company task board — Workspace tasks stored by the Rust backend · company",
+        "hasErrorText": false,
+        "matched": true
+      },
+      {
+        "label": "Relay chat",
+        "point": {
+          "x": 0.244271,
+          "y": 0.072454
+        },
+        "clickStatus": "verified",
+        "active": "# Relay chat",
+        "mainHead": "OPERATIONS · SHARED OFFICE — Shared office relay ...",
+        "hasErrorText": false,
+        "matched": true
+      },
+      {
+        "label": "Webhook server",
+        "point": {
+          "x": 0.270833,
+          "y": 0.072454
+        },
+        "clickStatus": "verified",
+        "active": "⇄ Webhook server",
+        "mainHead": "OPERATIONS · LOCAL INGRESS — Webhook server ...",
+        "hasErrorText": false,
+        "matched": true
+      },
+      {
+        "label": "Governor",
+        "point": {
+          "x": 0.301563,
+          "y": 0.072454
+        },
+        "clickStatus": "verified",
+        "active": "⛨ Governor",
+        "mainHead": "OPERATIONS · GOVERNANCE — Governor & CLI readiness ...",
+        "hasErrorText": false,
+        "matched": true
+      },
+      {
+        "label": "Evals",
+        "point": {
+          "x": 0.33125,
+          "y": 0.072454
+        },
+        "clickStatus": "verified",
+        "active": "◎ Evals",
+        "mainHead": "OPERATIONS · EVALUATIONS — Evals & context benchmark ...",
+        "hasErrorText": false,
+        "matched": true
+      },
+      {
+        "label": "AI Team",
+        "point": {
+          "x": 0.360677,
+          "y": 0.072454
+        },
+        "clickStatus": "verified",
+        "active": "✧ AI Team",
+        "mainHead": "Company task board — Workspace tasks stored by the Rust backend · company",
+        "hasErrorText": false,
+        "matched": true
+      }
+    ],
+    "visitedCount": 7,
+    "totalNavScreens": 15,
+    "hasErrorText": false,
+    "failureMode": {
+      "code": -32001,
+      "data": {
+        "state": "paused"
+      },
+      "message": "Action rejected: session is currently paused.",
+      "cause": "Physical mouse/keyboard input (operator takeover) occurred during the live walkthrough; DeskDive pauses automation immediately by design.",
+      "handling": "Run stopped safely; no input sent after pause; session_stop called; no repo or app data modified by the navigation clicks."
+    },
+    "cleanup": "DeskDive session stopped via session_stop; KOVA debug app and Vite dev server terminated; no leftover listeners on 5173/9222."
+  },
+  "freeFallMcp": {
+    "tool": "FreeFall",
+    "version": "0.3.0 Windows preview (bundled Python)",
+    "mode": "offline fake:demo brain + local decider; dry-run/guide metadata only; no real desktop input",
+    "port": 8765,
+    "brainListening": true,
+    "brainBanner": "brain listening on ws://127.0.0.1:8765/v1/session (provider=fake:demo decider=local)",
+    "serverInfo": {
+      "name": "freefall",
+      "version": "1.30.0"
+    },
+    "tools": [
+      "freefall_observe",
+      "freefall_run_task",
+      "freefall_task_status",
+      "freefall_tasks",
+      "freefall_act",
+      "freefall_point",
+      "freefall_decide",
+      "freefall_stop",
+      "freefall_set_mode"
+    ],
+    "setMode": {
+      "isError": false,
+      "parsed": {
+        "mode": "dry-run"
+      },
+      "raw_error": null
+    },
+    "runTask": {
+      "isError": false,
+      "parsed": {
+        "task_id": 1,
+        "title": "hi",
+        "state": "active",
+        "notes": [],
+        "origin": "model"
+      },
+      "raw_error": null
+    },
+    "taskId": 1,
+    "taskStatuses": [
+      {
+        "isError": false,
+        "parsed": {
+          "task_id": 1,
+          "title": "hi",
+          "state": "active",
+          "notes": [],
+          "origin": "model",
+          "outcome": null
+        },
+        "raw_error": null
+      },
+      {
+        "isError": false,
+        "parsed": {
+          "task_id": 1,
+          "title": "hi",
+          "state": "done",
+          "notes": [
+            "dry run finished, nothing was sent to your apps"
+          ],
+          "origin": "model",
+          "outcome": "completed"
+        },
+        "raw_error": null
+      }
+    ],
+    "tasks": {
+      "isError": false,
+      "parsed": {
+        "task_id": 1,
+        "title": "hi",
+        "state": "done",
+        "notes": [
+          "dry run finished, nothing was sent to your apps"
+        ],
+        "origin": "model",
+        "outcome": "completed"
+      },
+      "raw_error": null
+    },
+    "stop": {
+      "isError": false,
+      "parsed": {
+        "stopped": true
+      },
+      "raw_error": null
+    },
+    "observe": {
+      "isError": false,
+      "parsed": {
+        "seq": 2,
+        "label": "Paused",
+        "mode": "dry-run",
+        "tasks": [
+          {
+            "task_id": 1,
+            "title": "hi",
+            "state": "done",
+            "notes": [
+              "dry run finished, nothing was sent to your apps"
+            ],
+            "origin": "model",
+            "outcome": "completed"
+          }
+        ]
+      },
+      "raw_error": null
+    },
+    "mcpStderrTail": "Processing request of type ListToolsRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest",
+    "result": "PASS"
+  },
+  "limitations": [
+    "DeskDive live KOVA walkthrough did not reach all 15 screens or the live overlay annotation step because physical operator input paused the session; the fixture run in PR #74 covers observe/key/text/annotation/stop and fail-closed confirmation.",
+    "Recipe 2 (bug-specific visual reproduction) was not executed against a real KOVA UI defect; its observe/annotate mechanics were exercised by the fixture run only.",
+    "FreeFall Windows preview supports dry-run behavior only; live app input/permissions remain untested on macOS/Windows/Linux.",
+    "No Linux or macOS hosts were available for live runs; all live results above are Windows 11 only."
+  ]
+}

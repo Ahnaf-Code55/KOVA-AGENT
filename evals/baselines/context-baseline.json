@@ -1,0 +1,190 @@
+{
+  "capturedAtUtc": "2026-12-23T18:21:27Z",
+  "capturedLocalDate": "2026-12-24 (UTC+06)",
+  "repoCommit": "a80617d",
+  "version": "0.8.11",
+  "environment": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25), x86_64-pc-windows-gnu",
+    "cc": "gcc 16.2.0 (MinGW-W64 x86_64-ucrt-posix-seh)",
+    "buildProfile": "debug (unoptimized); ox-ctx.exe debug binary",
+    "localBuildWorkaroundsNotCommitted": [
+      "temporary crate-type = [\"rlib\"] to avoid MinGW cdylib export-ordinal linker limit",
+      "temporary untracked src-tauri/icons/icon.ico for tauri-build Windows resource",
+      "drive subst to a space-free path for windres",
+      "D:\\Git\\usr\\bin on PATH and GIT_CONFIG_COUNT=1 core.autocrlf=false for checkpoint tests"
+    ]
+  },
+  "method": "Direct ox-ctx MCP stdio JSON-RPC calls (initialize, tools/list, tools/call) using the same functions as src-tauri/src/evals.rs. Latencies are client-side request/response times in milliseconds; cache cleared before each iteration.",
+  "evalsBenchmarkContextActual": {
+    "repoCwd": "<KOVA-AGENT repo root>",
+    "filesScanned": 136,
+    "repoMapBytes": 12213,
+    "firstCallMs": 114,
+    "cachedCallMs": 69,
+    "secondCallWasCached": true,
+    "trimSavedPct": 90.53607,
+    "note": "Exact output of evals_benchmark_context(Some(repo)) from a temporary #[cfg(test)] probe that was reverted; cache cleared before the call."
+  },
+  "evalsRunEquivalent": {
+    "note": "Tauri evals_run needs desktop State; executed the same three functions and payloads through the real ox-ctx MCP stdio server. Durations include client-side MCP overhead (run 1).",
+    "label": "baseline-v0.8.11",
+    "passed": 3,
+    "total": 3,
+    "passRatePct": 100.0,
+    "cases": [
+      {
+        "name": "repo_map",
+        "ok": true,
+        "durationMs": 235.264,
+        "detail": "136 files, 12213 bytes (capped)"
+      },
+      {
+        "name": "trim_output",
+        "ok": true,
+        "durationMs": 0.817,
+        "detail": "saved 90.5% (1511 -> 143 bytes)"
+      },
+      {
+        "name": "symbol_search",
+        "ok": true,
+        "durationMs": 219.661,
+        "detail": "30 hit(s)"
+      }
+    ],
+    "durationMs": 455.742,
+    "repoMapBytes": 12213,
+    "trimSavedPct": 90.53607177734375
+  },
+  "oxCtxMcp": {
+    "binary": "src-tauri/target/debug/ox-ctx.exe",
+    "version": "0.8.11",
+    "protocolVersion": "2024-11-05",
+    "toolCount": 8,
+    "tools": [
+      "ox_repo_map",
+      "ox_trim_output",
+      "ox_read_slice",
+      "ox_symbol_search",
+      "ox_lease_check",
+      "ox_budget_status",
+      "ox_reflect",
+      "ox_reflections"
+    ],
+    "headline": {
+      "medianColdRepoMapMs": 210.555,
+      "medianCachedRepoMapMs": 113.484,
+      "coldToCachedSpeedup": 1.86,
+      "filesScanned": 136,
+      "repoMapBytes": 12213,
+      "repoMapTruncated": true,
+      "secondCallWasCached": true,
+      "trimOriginalBytes": 1511,
+      "trimTrimmedBytes": 143,
+      "trimSavedPct": 90.53607177734375,
+      "trimSavedBytes": 1368,
+      "symbolSearchHits": 30,
+      "symbolSearchMs": 219.661
+    },
+    "iterations": [
+      {
+        "iteration": 1,
+        "cacheClear": {
+          "files": 0,
+          "bytes": 0
+        },
+        "coldRepoMapMs": 235.264,
+        "cachedRepoMapMs": 113.484,
+        "coldRepoMap": {
+          "filesScanned": 136,
+          "bytes": 12213,
+          "truncated": true,
+          "cached": false
+        },
+        "cachedRepoMap": {
+          "filesScanned": 136,
+          "bytes": 12213,
+          "truncated": true,
+          "cached": true
+        },
+        "trimOutputMs": 0.817,
+        "trimOutput": {
+          "originalBytes": 1511,
+          "trimmedBytes": 143,
+          "savedPct": 90.53607177734375,
+          "containsAnsiEscape": false,
+          "outputLines": 5
+        },
+        "symbolSearchMs": 219.661,
+        "symbolSearchHits": 30
+      },
+      {
+        "iteration": 2,
+        "cacheClear": {
+          "files": 2,
+          "bytes": 91269
+        },
+        "coldRepoMapMs": 184.555,
+        "cachedRepoMapMs": 97.88,
+        "coldRepoMap": {
+          "filesScanned": 136,
+          "bytes": 12213,
+          "truncated": true,
+          "cached": false
+        },
+        "cachedRepoMap": {
+          "filesScanned": 136,
+          "bytes": 12213,
+          "truncated": true,
+          "cached": true
+        },
+        "trimOutputMs": 0.524,
+        "trimOutput": {
+          "originalBytes": 1511,
+          "trimmedBytes": 143,
+          "savedPct": 90.53607177734375,
+          "containsAnsiEscape": false,
+          "outputLines": 5
+        },
+        "symbolSearchMs": 225.935,
+        "symbolSearchHits": 30
+      },
+      {
+        "iteration": 3,
+        "cacheClear": {
+          "files": 2,
+          "bytes": 91269
+        },
+        "coldRepoMapMs": 210.555,
+        "cachedRepoMapMs": 115.118,
+        "coldRepoMap": {
+          "filesScanned": 136,
+          "bytes": 12213,
+          "truncated": true,
+          "cached": false
+        },
+        "cachedRepoMap": {
+          "filesScanned": 136,
+          "bytes": 12213,
+          "truncated": true,
+          "cached": true
+        },
+        "trimOutputMs": 1.085,
+        "trimOutput": {
+          "originalBytes": 1511,
+          "trimmedBytes": 143,
+          "savedPct": 90.53607177734375,
+          "containsAnsiEscape": false,
+          "outputLines": 5
+        },
+        "symbolSearchMs": 266.652,
+        "symbolSearchHits": 30
+      }
+    ]
+  },
+  "caveats": [
+    "Debug-build latencies include MCP stdio overhead for the MCP runs; evals_benchmark_context is in-process.",
+    "Repo map cap of 12288 bytes is active (truncated=true).",
+    "trim_output savings are deterministic for the fixed noisy payload copied from src-tauri/src/evals.rs."
+  ]
+}

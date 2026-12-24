@@ -7,7 +7,7 @@ All commands are invoked via `window.__TAURI_INTERNALS__.invoke(cmd, args)` (or 
 
 ## 1. Context Engine (`src-tauri/src/context.rs` + `ox-ctx` MCP binary) — Token Savings
 Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx`
-- One-click setup: `ox-ctx --install claude | codex | cursor | gemini` (creates `.ox-bak` backup, preserves existing servers)
+- One-click setup: `ox-ctx --install claude | codex | cursor | gemini | opencode` (creates `.ox-bak` backup, preserves existing servers)
 - Print snippets: `ox-ctx --print-config`
 - `ox_repo_map({ repoCwd?, maxBytes? })` → `{ filesScanned, bytes, truncated, map }`  
   Deterministic, byte-stable repo map (files + top-level symbols) sorted for prompt caching.
@@ -49,6 +49,7 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 - `webhook_events_list()` → `[{ id, hookId, receivedAt, payload }]`
 - Inbound HTTP: `GET /health`, `POST /hooks/<id>` (verifies `x-md-webhook-secret` in constant time)
 - Event emitted on receipt: `webhook:inbound`
+- Frontend: **Webhook server** (`frontend-upgrade/src/screens/WebhookServer.tsx`) starts/stops the listener, saves `webhook_<hookId>` secrets through `secrets_set`, lists recent events, and subscribes to `webhook:inbound` for live updates.
 
 ## 4. Write-Only Secret Vault (`src-tauri/src/secrets.rs`)
 - `secrets_list()` → `[{ name, present, updatedAt }]` (never returns secret values)
@@ -76,6 +77,19 @@ All queries are strictly scoped by `workspaceId` so **Company** and **Personal**
 - `meetings_create({ workspaceId, title, participants? })` → `MeetingRecord`
 - `meetings_add_note({ workspaceId, meetingId, note })` → `boolean`
 
+### Shared groups (Issue #161) — contract for the frontend
+A group is a named roster bound to **one existing relay room**: `name` + `roomId` + typed members, persisted per workspace in `comms.db` (`groups` table).
+- `groups_list({ workspaceId })` → `[{ workspaceId, id, name, roomId, members: [{ kind, id }], createdAt, updatedAt }]` (newest first, max 200)
+- `groups_create({ workspaceId, name, roomId, members })` → `GroupRecord` (`id` is generated as `grp-<ts>-<seq>`)
+- `groups_update({ workspaceId, id, name?, roomId?, members? })` → `GroupRecord` — omitted fields keep their current value; unknown `id` in that workspace → `group not found: <id>`
+
+Validation (all errors are explicit strings, never silent drops):
+- `roomId` must already exist in the **same workspace**, else `room not found in workspace: <id>`; malformed ids → `invalid room_id: <id>`.
+- Members are typed `kind: "person" | "agent"` and must exist **in the same workspace** (people checked against `people`, agents against `ai_team_agents`), else `unknown person member: <id>` / `unknown agent member: <id>` — this is what makes a member from the other workspace fail instead of leaking in.
+- Also rejected: `duplicate member: person/<id>`, `unsupported member kind: <kind>`, `invalid member id: <id>`, `at most 64 members per group`, `group name must be 1-120 chars`.
+
+**Semantics: membership is informational, not access control.** It exists so the Groups screen can stop storing rosters on the local device. Rooms stay workspace-visible exactly as before — being listed (or not) does not currently gate who can read or post in a room. Agents "join" simply by being listed as an `agent` member of the group whose `roomId` they answer in, and respond through the normal relay path (`relay_send_message` in that room); there is no separate join handshake. Enabling enforcement (only listed members may post/read) is deliberately deferred until the frontend integrates this contract and the team agrees to flip it on.
+
 ## 8. Eval & Benchmark Runner (`src-tauri/src/evals.rs`)
 - `evals_run({ repoCwd?, label? })` → `{ id, label, passed, total, passRatePct, durationMs, repoMapBytes, trimSavedPct, cases }`  
   Runs built-in context/token-savings benchmarks (`repo_map`, `trim_output`, `symbol_search`) and persists up to 50 runs to `hive/eval-history.json`.
@@ -95,14 +109,15 @@ Workspace-isolated usage database at `~/.local/share/kova-agent/usage.db`.
 - `usage_record({ workspaceId, agentId, model, taskId?, inputTokens, outputTokens, cacheReadTokens?, costUsd? })` → `UsageRecord`
 - `usage_list({ workspaceId, limit? })` → `UsageRecord[]` (newest first, max 500)
 - `usage_summary({ workspaceId, sinceMs? })` → `{ turns, inputTokens, outputTokens, cacheReadTokens, totalTokens, cacheHitPct, totalCostUsd, byAgent, byModel }`
-- `usage_ingest_jsonl({ workspaceId, agentId, path, modelHint? })` → `{ path, scannedLines, inserted, skippedDuplicates, totalTokensAdded }` (parses Claude/OpenAI JSONL logs with `INSERT OR IGNORE` deduplication, emits `usage_ingested` SSE event)
+- `usage_ingest_jsonl({ workspaceId, agentId, path, modelHint? })` → `{ path, scannedLines, inserted, skippedDuplicates, totalTokensAdded }` (parses Claude/OpenAI JSONL logs with `INSERT OR IGNORE` deduplication, emits `usage_ingested` SSE event; only allowlisted token/model/cost/timestamp metadata is stored, prompt and credential fields are discarded, secret-like model/task labels are redacted, and reads are bounded to 16 MB file / 5,000 lines / 512 KB per line with deterministic IDs derived from extracted metadata only)
 
 ## 11. Native Rust Relay Service (`src-tauri/src/relay.rs`)
 Workspace-isolated local Shared Office room relay (`127.0.0.1:48120`, emits `relay:message` and scoped `relay:message:<workspaceId>` events). Rooms and messages are persisted in SQLite (`<data-local-dir>/kova-agent/relay.db`) so history survives app restarts; workspace/room isolation and the per-room (200 message) and global (64 room) caps apply to the persisted store.
 - `relay_status()` → `{ running, host, port, url, authEnabled, rooms, totalMessages }`
 - `relay_start({ port?, bindHost? })` → `RelayStatus` (defaults to `127.0.0.1`; non-loopback binds fail closed unless vault secret `relay_token` is set, requiring `Authorization: Bearer <token>`)
 - `relay_stop()` → `RelayStatus`
-- `relay_list_rooms({ workspaceId })` → `string[]` (sorted room IDs created in that workspace)
+- `relay_list_rooms({ workspaceId })` → `string[]` (sorted room IDs persisted in that workspace, including empty rooms; relay rooms and messages live in SQLite and survive app restarts)
+- `relay_create_room({ workspaceId, roomId })` → `string` (persists an empty room without a message; validates both IDs and enforces the global `MAX_ROOMS` limit)
 - `relay_list_messages({ workspaceId, roomId, limit? })` → `RelayMessage[]` (validates `workspaceId` and `roomId`; returns up to `limit.clamp(1, 200)` most recent messages in chronological order)
 - `relay_send_message({ workspaceId, roomId, sender, body })` → `RelayMessage` (validates `workspaceId` and `roomId`, trims and rejects empty body, truncates `sender` to 64 chars and `body` to 8192 chars, caps at `MAX_ROOMS` 64 total rooms and `MAX_MESSAGES_PER_ROOM` 200 per room; emits scoped event `relay:message:<workspaceId>` plus `relay:message` carrying `workspaceId` in the payload)
 - `RelayMessage` shape: `{ id, workspaceId, roomId, sender, body, sentAt }`; `workspaceId` has `#[serde(default)]`, so older JSON without it stays readable.
@@ -128,7 +143,7 @@ Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes com
 - FS: `fs_list_dir`, `fs_read_text`, `fs_write_text`, `fs_stat`
 - PTY: `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, `pty_list` (events: `pty:data:<id>`, `pty:exit:<id>`)
 - Hive: `hive_health`, `hive_list_agents`, `hive_board`, `hive_read_memory`, `hive_read_tasks`, `hive_write_tasks`
-- SQLite: `history_add`, `history_list`, `team_list_members`, `ai_team_list`, `ai_team_upsert`
+- SQLite: `history_add({ workspaceId, agentId, text })`, `history_list({ workspaceId, agentId?, limit? })`, `team_list_members({ workspaceId })`, `ai_team_list({ workspaceId })`, `ai_team_upsert({ workspaceId, agent })` — all strictly scoped by `workspaceId` (Issue #111; legacy history/team rows migrate to `company`)
 - Features: `git_diff_summary`, `routines_read`, `routines_write`, `replay_read`, `replay_append`
 
 ## 15. Live SSE Harness Event Stream (`src-tauri/src/events.rs`)

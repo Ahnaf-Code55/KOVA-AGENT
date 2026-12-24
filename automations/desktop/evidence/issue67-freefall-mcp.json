@@ -1,0 +1,114 @@
+{
+  "tool": "FreeFall",
+  "version": "0.3.0 Windows preview (bundled Python)",
+  "mode": "offline fake:demo brain + local decider; dry-run/guide metadata only; no real desktop input",
+  "port": 8765,
+  "brainListening": true,
+  "brainBanner": "brain listening on ws://127.0.0.1:8765/v1/session (provider=fake:demo decider=local)",
+  "serverInfo": {
+    "name": "freefall",
+    "version": "1.30.0"
+  },
+  "tools": [
+    "freefall_observe",
+    "freefall_run_task",
+    "freefall_task_status",
+    "freefall_tasks",
+    "freefall_act",
+    "freefall_point",
+    "freefall_decide",
+    "freefall_stop",
+    "freefall_set_mode"
+  ],
+  "setMode": {
+    "isError": false,
+    "parsed": {
+      "mode": "dry-run"
+    },
+    "raw_error": null
+  },
+  "runTask": {
+    "isError": false,
+    "parsed": {
+      "task_id": 1,
+      "title": "hi",
+      "state": "active",
+      "notes": [],
+      "origin": "model"
+    },
+    "raw_error": null
+  },
+  "taskId": 1,
+  "taskStatuses": [
+    {
+      "isError": false,
+      "parsed": {
+        "task_id": 1,
+        "title": "hi",
+        "state": "active",
+        "notes": [],
+        "origin": "model",
+        "outcome": null
+      },
+      "raw_error": null
+    },
+    {
+      "isError": false,
+      "parsed": {
+        "task_id": 1,
+        "title": "hi",
+        "state": "done",
+        "notes": [
+          "dry run finished, nothing was sent to your apps"
+        ],
+        "origin": "model",
+        "outcome": "completed"
+      },
+      "raw_error": null
+    }
+  ],
+  "tasks": {
+    "isError": false,
+    "parsed": {
+      "task_id": 1,
+      "title": "hi",
+      "state": "done",
+      "notes": [
+        "dry run finished, nothing was sent to your apps"
+      ],
+      "origin": "model",
+      "outcome": "completed"
+    },
+    "raw_error": null
+  },
+  "stop": {
+    "isError": false,
+    "parsed": {
+      "stopped": true
+    },
+    "raw_error": null
+  },
+  "observe": {
+    "isError": false,
+    "parsed": {
+      "seq": 2,
+      "label": "Paused",
+      "mode": "dry-run",
+      "tasks": [
+        {
+          "task_id": 1,
+          "title": "hi",
+          "state": "done",
+          "notes": [
+            "dry run finished, nothing was sent to your apps"
+          ],
+          "origin": "model",
+          "outcome": "completed"
+        }
+      ]
+    },
+    "raw_error": null
+  },
+  "mcpStderrTail": "Processing request of type ListToolsRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest",
+  "result": "PASS"
+}
