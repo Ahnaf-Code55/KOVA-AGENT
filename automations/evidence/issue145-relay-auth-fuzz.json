@@ -1,0 +1,335 @@
+{
+  "issue": 145,
+  "startedAt": "2026-12-24T19:09:11.463Z",
+  "cases": [
+    {
+      "name": "no_header",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 79,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "empty_header",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 80,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "empty_token",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "blank_token",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "bare_token_no_scheme",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 80,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "wrong_scheme_basic",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 80,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "wrong_scheme_token",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "uppercase_scheme",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 82,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "tab_separator",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 79,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "correct_lowercase_bearer",
+      "expected": 200,
+      "status": 200,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"messages\":[{\"body\":\"post-fuzz-check\",\"id\":\"rel-1798139324935-1\",\"roomId\":\"auth-fuzz-20261224\",\"sender\":\"fuzz\",\"sentAt\""
+    },
+    {
+      "name": "correct_exact",
+      "expected": 200,
+      "status": 200,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"messages\":[{\"body\":\"post-fuzz-check\",\"id\":\"rel-1798139324935-1\",\"roomId\":\"auth-fuzz-20261224\",\"sender\":\"fuzz\",\"sentAt\""
+    },
+    {
+      "name": "wrong_token",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "prefix_match",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 80,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "suffix_extra",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "token_as_prefix_of_longer",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "unicode_token",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 80,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "emoji_token",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 80,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "homoglyph_scheme",
+      "expected": 401,
+      "status": 401,
+      "elapsedMs": 83,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false,\"error\":\"unauthorized\"}"
+    },
+    {
+      "name": "duplicate_wrong_then_correct",
+      "expected": 400,
+      "status": 400,
+      "elapsedMs": 80,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false}"
+    },
+    {
+      "name": "duplicate_correct_then_wrong",
+      "expected": 400,
+      "status": 400,
+      "elapsedMs": 81,
+      "timeout": false,
+      "socketError": null,
+      "pass": true,
+      "bodyExcerpt": "{\"ok\":false}"
+    },
+    {
+      "name": "header_64kb",
+      "expected": 400,
+      "status": null,
+      "elapsedMs": 83,
+      "timeout": false,
+      "socketError": "ECONNRESET",
+      "pass": true,
+      "bodyExcerpt": ""
+    },
+    {
+      "name": "invalid_utf8_header",
+      "expected": 400,
+      "status": 400,
+      "elapsedMs": 80,
+      "pass": true,
+      "bodyExcerpt": ""
+    }
+  ],
+  "bindChecks": [
+    {
+      "bindHost": "0.0.0.0",
+      "scenario": "without token",
+      "started": false,
+      "errorExcerpt": "non-loopback relay bind requires secret 'relay_token' in vault (fail-closed)",
+      "statusRunning": false,
+      "authEnabled": false
+    },
+    {
+      "bindHost": "192.168.1.50",
+      "scenario": "without token",
+      "started": false,
+      "errorExcerpt": "non-loopback relay bind requires secret 'relay_token' in vault (fail-closed)",
+      "statusRunning": false,
+      "authEnabled": false
+    },
+    {
+      "bindHost": "0.0.0.0",
+      "scenario": "with token",
+      "started": true,
+      "host": "0.0.0.0",
+      "authEnabled": true,
+      "errorExcerpt": null
+    }
+  ],
+  "result": "PASS",
+  "existingRelayToken": false,
+  "loopbackStart": {
+    "running": true,
+    "host": "127.0.0.1",
+    "port": 48120,
+    "authEnabled": true
+  },
+  "timing": {
+    "wrongToken": {
+      "label": "wrong_token",
+      "runs": 5,
+      "avgMs": 81,
+      "maxMs": 81,
+      "times": [
+        81,
+        80,
+        81,
+        81,
+        81
+      ]
+    },
+    "prefixToken": {
+      "label": "prefix_token",
+      "runs": 5,
+      "avgMs": 81,
+      "maxMs": 81,
+      "times": [
+        81,
+        81,
+        81,
+        81,
+        81
+      ]
+    },
+    "correctToken": {
+      "label": "correct_token",
+      "runs": 5,
+      "avgMs": 81,
+      "maxMs": 83,
+      "times": [
+        82,
+        83,
+        80,
+        81,
+        81
+      ]
+    }
+  },
+  "postFuzzHealth": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "service": "kova-agent-relay-rust"
+    }
+  },
+  "statusAfterFuzz": {
+    "running": true,
+    "authEnabled": true
+  },
+  "postFuzzPost": {
+    "status": 202,
+    "ok": true
+  },
+  "nonLoopbackWithToken": {
+    "unauthStatus": 401,
+    "authStatus": 200
+  },
+  "summary": {
+    "bindWithoutTokenOk": true,
+    "fuzzOk": true,
+    "timingOk": true,
+    "aliveOk": true,
+    "nonLoopbackOk": true,
+    "casesPassed": 22,
+    "casesTotal": 22
+  },
+  "cleanup": {
+    "relayTokenAbsentAfter": true,
+    "relayStatusAfterCleanup": {
+      "running": false,
+      "authEnabled": true
+    }
+  },
+  "finishedAt": "2026-12-24T19:09:15.138Z"
+}
