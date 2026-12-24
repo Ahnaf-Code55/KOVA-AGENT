@@ -2,6 +2,8 @@
 
 Owner: `@hsaif2208-a11y` (Desktop Control & Automations lane, [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4)).
 
+> Issue #4 closeout index (deliverables, merged PRs, evidence, follow-ups): [`../skills/ISSUE-4-CLOSEOUT.md`](../skills/ISSUE-4-CLOSEOUT.md).
+
 This folder holds ready-to-use templates for KOVA's local automation surfaces:
 
 | Pack | Path | What it is |

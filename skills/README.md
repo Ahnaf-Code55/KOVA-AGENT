@@ -2,7 +2,9 @@
 
 Reusable markdown workflows for coding agents working in **KOVA AGENT** (or any repo that installs the `ox-ctx` MCP server). Each skill follows the [Agent Skills](https://agentskills.io) folder layout: a `SKILL.md` file with YAML frontmatter (`name`, `description`) followed by a deterministic workflow.
 
-Owner: `@hsaif2208-a11y` (Skills/Evals Lab & Automations lane — `skills/`, `evals/`, `automations/`, `docs/DESKTOP-CONTROL.md`). See [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4) and the [Team Charter](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/5).
+Owner: `@hsaif2208-a11y` (Skills/Evals Lab & Automations lane - `skills/`, `evals/`, `automations/`, `docs/DESKTOP-CONTROL.md`). See [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4) and the [Team Charter](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/5).
+
+**Issue #4 closeout:** all checklist deliverables are complete and mapped to merged PRs + evidence in [`ISSUE-4-CLOSEOUT.md`](ISSUE-4-CLOSEOUT.md); remaining follow-ups are tracked in Issues #66 and #67.
 
 ## Included skills
 
