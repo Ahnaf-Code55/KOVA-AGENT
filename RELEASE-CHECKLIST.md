@@ -38,6 +38,9 @@ Use the next `+0.0.1` patch version (`v0.8.13` → `v0.8.14`).
 - [ ] Optional smoke pass on the desktop app: follow
   [`automations/E2E-SMOKE-CHECKLIST.md`](automations/E2E-SMOKE-CHECKLIST.md) and
   run `node automations/smoke-check.mjs`.
+- [ ] Complete the cross-OS manual QA pass in
+  [`docs/QA-MATRIX.md`](docs/QA-MATRIX.md) (Linux, Windows, macOS) and attach
+  real pass/fail notes for the release tag.
 - [ ] Commit the version bump, push `main`, and confirm CI is green on that
   commit.
 

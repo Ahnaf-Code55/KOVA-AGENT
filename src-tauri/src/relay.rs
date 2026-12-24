@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, State};
 
 const DEFAULT_RELAY_PORT: u16 = 48120;
 const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_MESSAGES_PER_ROOM: usize = 200;
 const MAX_ROOMS: usize = 64;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
@@ -331,12 +332,14 @@ fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    // Fold the length difference into the accumulator and always scan the
+    // longer input, so a mismatch does not short-circuit on the first
+    // differing length check. (Timing still scales with the longer input,
+    // which the caller controls; the comparison itself never short-circuits
+    // on a matching prefix.)
+    let mut diff: u8 = if a.len() == b.len() { 0 } else { 1 };
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
     }
     diff == 0
 }
@@ -374,10 +377,14 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
                 if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
+                    let end = pos + 4;
+                    if end > MAX_HEADER_BYTES {
+                        return None;
+                    }
+                    header_end = Some(end);
                     break;
                 }
-                if buf.len() > 16 * 1024 {
+                if buf.len() >= MAX_HEADER_BYTES {
                     return None;
                 }
             }
@@ -391,12 +398,21 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
         }
     }
     let h_end = header_end?;
-    let head = String::from_utf8_lossy(&buf[..h_end]);
+    // Reject invalid UTF-8 in the request head rather than silently replacing bytes.
+    let head = std::str::from_utf8(&buf[..h_end]).ok()?;
     let mut lines = head.split("\r\n");
     let req_line = lines.next()?;
     let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
+    let method = parts.next()?;
     let raw_path = parts.next()?;
+    let version = parts.next()?;
+    if parts.next().is_some() || !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return None;
+    }
+    if method.is_empty() || raw_path.is_empty() {
+        return None;
+    }
+    let method = method.to_ascii_uppercase();
     let (path, query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
     let workspace = query.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
@@ -408,21 +424,43 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
     });
     let path = path.to_string();
 
-    let mut content_len = 0usize;
+    let mut content_len: Option<usize> = None;
     let mut auth_header: Option<String> = None;
+    let mut host_header: Option<String> = None;
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse::<usize>().ok()?;
-                if content_len > MAX_BODY_BYTES {
-                    return None;
-                }
-            } else if key.eq_ignore_ascii_case("authorization") {
-                auth_header = Some(v.trim().to_string());
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once(':')?;
+        let key = k.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if key.eq_ignore_ascii_case("content-length") {
+            if content_len.is_some() {
+                return None;
             }
+            let parsed = v.trim().parse::<usize>().ok()?;
+            if parsed > MAX_BODY_BYTES {
+                return None;
+            }
+            content_len = Some(parsed);
+        } else if key.eq_ignore_ascii_case("authorization") {
+            // Duplicate auth headers are ambiguous (last-wins would let a
+            // sender smuggle a second credential past a front check), so
+            // reject the whole request like duplicate Host/Content-Length.
+            if auth_header.is_some() {
+                return None;
+            }
+            auth_header = Some(v.trim().to_string());
+        } else if key.eq_ignore_ascii_case("host") {
+            if host_header.is_some() {
+                return None;
+            }
+            host_header = Some(v.trim().to_string());
         }
     }
+    let content_len = content_len.unwrap_or(0);
     let mut body = buf[h_end..].to_vec();
     while body.len() < content_len {
         if Instant::now() >= deadline {
@@ -431,8 +469,17 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
             Err(_) => return None,
         }
+    }
+    if body.len() < content_len {
+        return None;
     }
     body.truncate(content_len);
     Some((
@@ -738,6 +785,63 @@ mod tests {
     }
 
     #[test]
+    fn bearer_fuzz_headers_never_match_unless_exact() {
+        let expected = "secret-123";
+        // Accepted forms: exact token with the Bearer/bearer scheme.
+        assert!(bearer_matches(Some("Bearer secret-123"), expected));
+        assert!(bearer_matches(Some("bearer secret-123"), expected));
+
+        // Everything else must fail closed (Issue #145 fuzz matrix).
+        for header in [
+            "",
+            "   ",
+            "Bearer",
+            "Bearer ",
+            "secret-123",
+            "Basic secret-123",
+            "Token secret-123",
+            "BEARER secret-123",
+            "Bearer\tsecret-123",
+            "Bearer secret-12",
+            "Bearer secret-1234",
+            "Bearer secret-123x",
+            "xBearer secret-123",
+            "Bearer sécret-123",
+            "Bearer 🔑secret-123",
+            "Bearer secret-123🔑",
+        ] {
+            assert!(
+                !bearer_matches(Some(header), expected),
+                "bearer fuzz header must not match: {header:?}"
+            );
+        }
+        assert!(!bearer_matches(Some("Bearer secret-123"), ""));
+        assert!(!constant_time_eq(b"secret-123", b"secret-12"));
+        assert!(!constant_time_eq(b"secret-12", b"secret-123"));
+        assert!(constant_time_eq(b"secret-123", b"secret-123"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn relay_http_parser_rejects_duplicate_authorization_headers() {
+        // Duplicate Authorization is ambiguous; reject instead of last-wins.
+        assert!(request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nAuthorization: Bearer secret-123\r\n\r\n"
+        )
+        .is_none());
+        assert!(request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-123\r\nAuthorization: Bearer wrong\r\n\r\n"
+        )
+        .is_none());
+        // A single Authorization header still parses.
+        let parsed = request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-123\r\n\r\n",
+        )
+        .expect("single authorization header parses");
+        assert_eq!(parsed.2.as_deref(), Some("Bearer secret-123"));
+    }
+
+    #[test]
     fn valid_workspace_id_blocks_traversal() {
         assert!(valid_workspace_id("company"));
         assert!(valid_workspace_id("personal-work_1"));
@@ -993,6 +1097,113 @@ mod tests {
         // Existing room remains usable at capacity.
         create_room(&db, "ws-1", "empty-0").unwrap();
         push_room_message(&db, "ws-1", "empty-0", "alice", "hi").unwrap();
+    }
+
+    fn request_over_tcp(raw: &[u8]) -> Option<RequestParts> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = raw.to_vec();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(&payload);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let result = read_request(&mut server);
+        client.join().unwrap();
+        result
+    }
+
+    fn slow_request_over_tcp(prefix: &[u8], suffix: &[u8]) -> Option<RequestParts> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let prefix = prefix.to_vec();
+        let suffix = suffix.to_vec();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(&prefix);
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(650));
+            let _ = stream.write_all(&suffix);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let result = read_request(&mut server);
+        client.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn relay_http_parser_rejects_malformed_inputs() {
+        // Malformed / incomplete request lines.
+        assert!(request_over_tcp(b"").is_none());
+        assert!(request_over_tcp(b"GET\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET /only-two\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/1.1 extra\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/2.0\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nBrokenHeader\r\n\r\n").is_none());
+
+        // Invalid UTF-8 in the request line/headers.
+        assert!(request_over_tcp(b"GET /\xff\xfe HTTP/1.1\r\nHost: x\r\n\r\n").is_none());
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nX-Bad: \xff\r\n\r\n").is_none());
+
+        // Duplicate Host and duplicate Content-Length are rejected.
+        assert!(request_over_tcp(
+            b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"
+        )
+        .is_none());
+        assert!(request_over_tcp(
+            b"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"
+        )
+        .is_none());
+
+        // Invalid / oversized Content-Length.
+        assert!(request_over_tcp(
+            b"POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n"
+        )
+        .is_none());
+        let oversized = format!(
+            "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        );
+        assert!(request_over_tcp(oversized.as_bytes()).is_none());
+
+        // Unsupported transfer encoding / oversized headers.
+        assert!(request_over_tcp(
+            b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+        )
+        .is_some());
+        let huge_header = format!("GET / HTTP/1.1\r\nX-Big: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES));
+        assert!(request_over_tcp(huge_header.as_bytes()).is_none());
+
+        // Partial EOF before headers complete or with a truncated body.
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nHost: 127.0.0.1").is_none());
+        assert!(request_over_tcp(
+            b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn relay_http_parser_handles_missing_content_length_and_slow_reads() {
+        // Missing Content-Length means an empty body, which is valid for GET.
+        let parsed = request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .expect("valid request without Content-Length");
+        assert_eq!(parsed.0, "GET");
+        assert_eq!(parsed.1, "/rooms/general/messages");
+        assert_eq!(parsed.3.as_deref(), Some("ws-1"));
+        assert_eq!(parsed.4, "");
+
+        // A slow client that stalls past the per-read timeout still completes before deadline.
+        let parsed = slow_request_over_tcp(
+            b"POST /rooms/general/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n",
+            b"hello",
+        )
+        .expect("slow partial read should complete");
+        assert_eq!(parsed.0, "POST");
+        assert_eq!(parsed.4, "hello");
     }
 
     #[test]

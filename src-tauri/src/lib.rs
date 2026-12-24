@@ -17,7 +17,7 @@ mod relay;
 mod runner;
 mod secrets;
 mod usage;
-mod util;
+pub mod util;
 mod webhooks;
 mod workspaces;
 

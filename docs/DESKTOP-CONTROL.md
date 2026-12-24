@@ -79,6 +79,65 @@ MCP callers do not need a standalone DeskDive model configuration; DeskDive's MC
 
 - **Paused by physical input:** moving the mouse or pressing a key pauses a DeskDive session immediately. If a smoke run pauses (`-32001 session is currently paused`), stop and wait for the operator/restart the session; do not try to bypass local takeover. Record the pause as an observed safety/failure mode.
 - **Verify the exact target window:** check DeskDive's `active_window.title` before sending input. A substring match can hit the wrong window (for example a browser page containing "KOVA-AGENT"); require the exact expected title such as `KOVA AGENT` and abort otherwise.
+
+## Pre-flight checklist (before any desktop recipe)
+
+Copy-paste version: [`automations/desktop/SAFETY-DRYRUN.md`](../automations/desktop/SAFETY-DRYRUN.md).
+
+- [ ] **Identify monitor/target:** confirm a single visible desktop session and the intended monitor/display geometry (DeskDive `desktop_observe` bounds; KOVA debug build on the QA worktree, not a personal/production install).
+- [ ] **Verify exact window title + focus:** observe first and require the exact `active_window.title` (`KOVA DeskDive Fixture` for the fixture test, `KOVA AGENT` for the live KOVA walkthrough). Abort on any mismatch — never send input based on substring/title guess or stale coordinates.
+- [ ] **Know the stop/abort controls:** physical mouse/keyboard takeover, double-`Escape` (FreeFall: Esc twice within one second), DeskDive HUD **Stop**, MCP `session_stop`, FreeFall `freefall_stop`; close the QA build when finished.
+- [ ] **Confirm the screen has no secrets/personal data:** close or move unrelated windows, notifications, password managers, and chats; treat all captured screen content as untrusted. Use local models or Dry-run/Demo modes for private data.
+- [ ] **Opt-in write-tier acknowledgement:** both servers are `write`-tier and off by default; confirm you deliberately installed/registered the server and accept that it can inject real desktop input. Risky actions still need human confirmation on the local overlay / CLI `--live` confirmation — never bypass it.
+
+## Safe dry-run verification (no destructive input)
+
+### DeskDive
+
+```powershell
+# 1. Read-only readiness check (also run by KOVA desktop_control_status):
+deskdive doctor --json
+
+# 2. Controlled fixture run — injects keys/text only into the focused
+#    "KOVA DeskDive Fixture" window; aborts if that exact window is not focused.
+#    Verifies observe/key/text, fail-closed local confirmation under --headless,
+#    overlay_annotate, session_status and session_stop.
+python automations/desktop/deskdive-recipe-test.py
+# optional explicit binary:
+python automations/desktop/deskdive-recipe-test.py --deskdive "C:\path\to\deskdive.exe"
+```
+
+- Fixture mode is the default safe check on Windows; it uses `deskdive mcp --headless` and never saves/prints screenshots.
+- The live KOVA walkthrough (`node automations/desktop/deskdive-kova-live.mjs automations/desktop/evidence/issue67-deskdive-live.json`) performs **real clicks** and is **not** a dry-run — run it only on an idle desktop with the exact `KOVA AGENT` window focused, and stop on any screen/title mismatch.
+- `deskdive mcp --print-config` inspects the MCP snippet without modifying host config.
+
+### FreeFall
+
+```powershell
+# 1. Readiness / permissions in plain words (keys are configured interactively):
+freefall doctor
+
+# 2. Offline dry-run client demo (bundled fake:demo brain + loopback, --fake simulated desktop;
+#    no real screen/mic/API key, Windows preview never clicks or types):
+python automations/desktop/freefall-offline-demo.py --freefall-root "C:\temp\freefall\PFiles64\Freefall"
+
+# 3. Offline MCP stdio dry-run (tools/list, freefall_set_mode(dry-run),
+#    freefall_run_task, status/tasks, freefall_stop, freefall_observe):
+python automations/desktop/freefall-mcp-test.py --freefall-root "C:\temp\freefall\PFiles64\Freefall" --report automations/desktop/evidence/issue67-freefall-mcp.json
+```
+
+- Expect `dry-run` / `guide` notices, `ok=true` planned commands, and `freefall_stop` → `stopped:true`; do not label a dry-run/offline report as live execution.
+- Live actions are untested here and stay opted-in only: keep the CLI dry-run unless `--live` is passed and explicitly confirmed; verify `freefall_observe` mode is `dry-run` before planning.
+
+## Recovery: wrong window, lost focus, or unexpected state
+
+1. **Abort with physical input first:** move the mouse/press a key (DeskDive pauses immediately) or double-`Escape` (FreeFall stops and releases held keys); click DeskDive HUD **Stop** if visible. Do not keep typing.
+2. **Stop the session/task explicitly:** call DeskDive `session_stop` / FreeFall `freefall_stop` from the MCP client; confirm `session_status` reports `terminated` (or FreeFall `stopped:true`). If the MCP client is unresponsive, kill/restart only that server process/host session.
+3. **Close the QA build:** close the KOVA QA/debug app, stop its Vite dev server, and terminate any leftover fixture/FreeFall brain/MCP processes; verify loopback ports (5173/9222/8765/etc.) are free.
+4. **Contain exposure:** if private content may have been captured or a risky action fired, stop and report it before taking further action; do not paste screenshots or screen content into chat/commits.
+5. **Report the incident:** record active window title/app, last observation, action/status, whether confirmation was shown, and sanitized evidence (no screenshots/keys) in the verification log/issue.
+6. **No blind retries:** do not re-run or "retry until it works" against a mismatched window or after a pause/error. Fix focus/title or the recipe guard, then restart from a fresh observe.
+
 ---
 
 ## Workflow Recipe 1 — DeskDive: release smoke evidence pass (Linux / Windows / macOS)

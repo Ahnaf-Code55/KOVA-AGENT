@@ -1,6 +1,6 @@
 # Desktop Control Test Kit
 
-Safe, reproducible harnesses for the DeskDive / FreeFall recipes in [`docs/DESKTOP-CONTROL.md`](../../docs/DESKTOP-CONTROL.md). Owner: `@hsaif2208-a11y`. Live results are recorded in [`docs/DESKTOP-CONTROL.md`](../../docs/DESKTOP-CONTROL.md#issue-67-live-verification-2026-12-24-windows-11) and [`evidence/issue67-live-verification.json`](evidence/issue67-live-verification.json).
+Safe, reproducible harnesses for the DeskDive / FreeFall recipes in [`docs/DESKTOP-CONTROL.md`](../../docs/DESKTOP-CONTROL.md). Before running any harness, follow the pre-flight/dry-run/recovery checklist in [`SAFETY-DRYRUN.md`](SAFETY-DRYRUN.md). Owner: `@hsaif2208-a11y`. Live results are recorded in [`docs/DESKTOP-CONTROL.md`](../../docs/DESKTOP-CONTROL.md#issue-67-live-verification-2026-12-24-windows-11) and [`evidence/issue67-live-verification.json`](evidence/issue67-live-verification.json).
 
 | File | Platform | What it does |
 | --- | --- | --- |
