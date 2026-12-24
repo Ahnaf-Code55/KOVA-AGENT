@@ -680,7 +680,7 @@ mod tests {
         }
         #[cfg(not(unix))]
         {
-            use std::fs::Permissions;
+            // Windows has no 0o444, but Permissions::set_readonly is portable.
             let mut perms = ro.metadata().expect("stat").permissions();
             perms.set_readonly(true);
             fs::set_permissions(&ro, perms).expect("set readonly");
