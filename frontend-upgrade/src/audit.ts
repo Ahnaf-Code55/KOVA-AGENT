@@ -26,29 +26,30 @@ export function isAuditEntry(value: unknown): value is AuditEntry {
   const entry = value as Record<string, unknown>;
   return isNonEmptyString(entry.id) &&
     typeof entry.timestampMs === 'number' &&
-    Number.isFinite(entry.timestampMs) &&
+    Number.isSafeInteger(entry.timestampMs) &&
     entry.timestampMs >= 0 &&
     isNonEmptyString(entry.category) &&
     isNonEmptyString(entry.action) &&
     typeof entry.actor === 'string' &&
-    entry.detail !== undefined;
+    Object.prototype.hasOwnProperty.call(entry, 'detail');
 }
 
 export function isAuditStats(value: unknown): value is AuditStats {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const stats = value as Record<string, unknown>;
-  if (typeof stats.totalEvents !== 'number' || !Number.isFinite(stats.totalEvents) || stats.totalEvents < 0) return false;
-  if (stats.earliestMs !== null && stats.earliestMs !== undefined) {
-    if (typeof stats.earliestMs !== 'number' || !Number.isFinite(stats.earliestMs) || stats.earliestMs < 0) return false;
-  }
-  if (stats.latestMs !== null && stats.latestMs !== undefined) {
-    if (typeof stats.latestMs !== 'number' || !Number.isFinite(stats.latestMs) || stats.latestMs < 0) return false;
-  }
+  if (!Object.prototype.hasOwnProperty.call(stats, 'totalEvents')) return false;
+  if (!Object.prototype.hasOwnProperty.call(stats, 'earliestMs')) return false;
+  if (!Object.prototype.hasOwnProperty.call(stats, 'latestMs')) return false;
+  if (typeof stats.totalEvents !== 'number' || !Number.isSafeInteger(stats.totalEvents) || stats.totalEvents < 0) return false;
+  if (stats.earliestMs !== null &&
+    (typeof stats.earliestMs !== 'number' || !Number.isSafeInteger(stats.earliestMs) || stats.earliestMs < 0)) return false;
+  if (stats.latestMs !== null &&
+    (typeof stats.latestMs !== 'number' || !Number.isSafeInteger(stats.latestMs) || stats.latestMs < 0)) return false;
   if (!stats.byCategory || typeof stats.byCategory !== 'object' || Array.isArray(stats.byCategory)) return false;
   const byCategory = stats.byCategory as Record<string, unknown>;
   for (const [key, count] of Object.entries(byCategory)) {
     if (typeof key !== 'string' || key.trim().length === 0) return false;
-    if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return false;
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return false;
   }
   return true;
 }
@@ -78,7 +79,7 @@ export function parseAuditStats(value: unknown): AuditStats {
 
 export function filterAuditEntries(entries: AuditEntry[], category: string | null): AuditEntry[] {
   const filter = (category ?? '').trim().toLowerCase();
-  if (!filter) return entries;
+  if (!filter) return [...entries];
   return entries.filter((entry) => entry.category.toLowerCase() === filter);
 }
 
@@ -95,15 +96,23 @@ export function auditCategories(entries: AuditEntry[]): string[] {
 }
 
 export function formatAuditTimestamp(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (!Number.isSafeInteger(ms) || ms < 0) return '—';
   try {
-    return new Date(ms).toISOString();
+    const date = new Date(ms);
+    return Number.isNaN(date.getTime()) ? '—' : date.toISOString();
   } catch {
     return '—';
   }
 }
 
 export function buildExportFilename(now: number = Date.now()): string {
-  const safe = new Date(now).toISOString().replace(/[:.]/g, '-');
+  let date: Date;
+  try {
+    date = new Date(now);
+    if (Number.isNaN(date.getTime())) date = new Date();
+  } catch {
+    date = new Date();
+  }
+  const safe = date.toISOString().replace(/[:.]/g, '-');
   return `audit-${safe}.jsonl`;
 }
