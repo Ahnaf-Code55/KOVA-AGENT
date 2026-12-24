@@ -12,6 +12,7 @@ import Evals from './screens/Evals';
 import { isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import './screens/settings.css';
 import People from './screens/People';
 import EmployeeOverview from './screens/EmployeeOverview';
 import MeetingRoom from './screens/MeetingRoom';
@@ -76,8 +77,8 @@ function App() {
     </header>
     {notice && <div className="notice" role="status">{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}>×</button></div>}
     <div className="screen-container" id="kova-main-content" tabIndex={-1}>
-      <div hidden={section !== 'Workspace settings'} className="kova-diagnostics">
-        <h1>Workspace settings</h1>
+      <div hidden={section !== 'Workspace settings'} className="kova-diagnostics kova-settings">
+        <header className="settings-heading"><div><h1>Workspace settings</h1><p>Choose the workspace used by KOVA’s connected screens</p></div></header>
         <WorkspaceSwitcher onChange={selected => {
           setWorkspaceId(selected.id);
           setWorkspace(selected.kind);

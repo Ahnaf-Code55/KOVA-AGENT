@@ -345,6 +345,9 @@ mod tests {
         run(&["init", "-q"]);
         run(&["config", "user.email", "test@kova.local"]);
         run(&["config", "user.name", "KOVA Test"]);
+        // Keep test repos byte-stable on Windows even when global core.autocrlf is enabled.
+        run(&["config", "core.autocrlf", "false"]);
+        run(&["config", "core.eol", "lf"]);
         dir
     }
 
@@ -576,14 +579,15 @@ mod tests {
     #[test]
     fn checkpoint_save_errors_when_git_stash_create_fails() {
         // Non-zero git exit with empty stdout MUST error instead of falling back to HEAD.
-        let fake_fail = Command::new("sh")
-            .args(["-c", "echo 'index locked' >&2; exit 128"])
+        let fake_fail = Command::new("git")
+            .args(["rev-parse", "--verify", "refs/kova/no-such-ref"])
             .output()
-            .expect("sh spawn");
+            .expect("git spawn");
+        assert!(!fake_fail.status.success(), "expected git to fail");
+        assert!(fake_fail.stdout.is_empty(), "expected empty stdout");
         let err = resolve_snapshot_commit(&fake_fail, Path::new("."))
             .expect_err("non-zero git stash create must return Err");
-        assert!(err.contains("exit 128"), "unexpected error: {err}");
-        assert!(err.contains("index locked"), "unexpected error: {err}");
+        assert!(err.contains("git stash create failed"), "unexpected error: {err}");
 
         // Real repository with an invalid/missing git dir fails checkpoint_save directly.
         let dir = std::env::temp_dir().join(format!("kova-cp-fail-{}", std::process::id()));

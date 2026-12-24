@@ -34,18 +34,18 @@ export default function Checkpoints() {
       setMessage(completed ? `Operation completed, but the checkpoint list could not be refreshed: ${String(error)}` : `Checkpoint operation failed: ${String(error)}`);
     } finally { setBusy(false); }
   }
-  return <main className="kova-diagnostics">
-    <h1>Checkpoints</h1>
-    <p>Snapshots include tracked changes only. Restoring can overwrite tracked and untracked files and change the staging area. Descriptions and dates may reflect the underlying Git commit.</p>
+  return <main className="kova-diagnostics kova-settings">
+    <header className="settings-heading"><div><h1>Checkpoints</h1><p>Save and restore tracked repository changes</p></div></header>
+    <p className="settings-warning">Snapshots include tracked changes only. Restoring can overwrite tracked and untracked files and change the staging area. Descriptions and dates may reflect the underlying Git commit.</p>
     {!available && <p role="status">Available in the Tauri desktop app.</p>}
-    <label>Repository path <input value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); }} disabled={busy} /></label>{' '}
+    <section><h2>Repository</h2><div className="settings-form"><label>Repository path <input value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); }} disabled={busy} /></label>{' '}
     <button type="button" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>Load checkpoints</button>
-    <section><label>Checkpoint label <input value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy} /></label>{' '}
-    <button type="button" disabled={!available || !repoCwd || busy} onClick={() => run('save')}>Save checkpoint</button></section>
+    </div><div className="settings-form"><label>Checkpoint label <input value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy} /></label>{' '}
+    <button className="settings-primary" type="button" disabled={!available || !repoCwd || busy} onClick={() => run('save')}>Save checkpoint</button></div></section>
     {message && <p role="status">{message}</p>}
-    {loadedPath && <section><h2>Saved checkpoints</h2>{items.length ? <ul>{items.map(item => <li key={item.id}>
-      <strong>{item.label}</strong> · {item.id} · {new Date(item.createdAt).toLocaleString()} {' '}
+    {loadedPath && <section><h2>Saved checkpoints</h2>{items.length ? <ul>{items.map(item => <li key={item.id} className="settings-row">
+      <div><strong>{item.label || item.id}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
       <button type="button" disabled={busy} onClick={() => run('restore', item.id)}>Restore</button>
-    </li>)}</ul> : <p>No checkpoints found.</p>}</section>}
+    </li>)}</ul> : <p className="settings-state">No checkpoints found. Save one to record tracked changes.</p>}</section>}
   </main>;
 }
