@@ -568,13 +568,12 @@ pub fn relay_send_message(
     sender: String,
     body: String,
 ) -> Result<RelayMessage, String> {
-    let msg = push_room_message(&state.db, &workspace_id, &room_id, &sender, &body)?;
-    let _ = app.emit(
-        format!("relay:message:{workspace_id}").as_str(),
-        msg.clone(),
-    );
-    let _ = app.emit("relay:message", msg.clone());
-    Ok(msg)
+let msg = push_room_message(&state.db, &workspace_id, &room_id, &sender, &body)?;
+let _ = app.emit(
+    format!("relay:message:{workspace_id}").as_str(),
+    msg.clone(),
+);
+Ok(msg)
 }
 
 #[tauri::command]
@@ -689,7 +688,6 @@ pub fn relay_start(
                                         format!("relay:message:{workspace}").as_str(),
                                         msg.clone(),
                                     );
-                                    let _ = app.emit("relay:message", msg.clone());
                                     send_json(
                                         &mut stream,
                                         "202 Accepted",
