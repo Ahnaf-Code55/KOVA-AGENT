@@ -20,7 +20,32 @@ export type RelayMessage = {
 export const RELAY_MAX_BODY = 8192;
 export const RELAY_MAX_SENDER = 64;
 export const RELAY_MAX_MESSAGES = 200;
+export const RELAY_MAX_UNREAD = 999;
 export const RELAY_ROOM_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Case-insensitive room filter; blank queries keep the original order. */
+export function filterRooms(rooms: string[], query: string): string[] {
+  const term = query.trim().toLowerCase();
+  return term ? rooms.filter((room) => room.toLowerCase().includes(term)) : rooms;
+}
+
+/** Case-insensitive search over message bodies and senders in one room. */
+export function searchRelayMessages(messages: RelayMessage[], query: string): RelayMessage[] {
+  const term = query.trim().toLowerCase();
+  return term
+    ? messages.filter((message) =>
+      message.body.toLowerCase().includes(term) || message.sender.toLowerCase().includes(term))
+    : messages;
+}
+
+/** Unread badge count for a room in the active workspace. */
+export function unreadCountFor(
+  state: RelayChatState,
+  workspaceId: string | null,
+  room: string,
+): number {
+  return workspaceId ? state.unreadByWorkspace[workspaceId]?.[room] ?? 0 : 0;
+}
 
 /** Mirrors the backend `valid_room_id` rule so bad IDs fail fast in the UI. */
 export function isValidRoomId(value: string): boolean {
@@ -113,6 +138,7 @@ export type RelayChatState = {
   drafts: Record<string, string>;
   sendErrors: Record<string, string>;
   sending: Record<string, boolean>;
+  unreadByWorkspace: Record<string, Record<string, number>>;
 };
 
 export type RelayChatAction =
@@ -131,7 +157,8 @@ export type RelayChatAction =
   | { type: 'send_started'; workspaceId: string; roomId: string }
   | { type: 'send_succeeded'; workspaceId: string; roomId: string; message: RelayMessage; sentRawBody: string }
   | { type: 'send_failed'; workspaceId: string; roomId: string; error: string }
-  | { type: 'send_finished'; workspaceId: string; roomId: string };
+  | { type: 'send_finished'; workspaceId: string; roomId: string }
+  | { type: 'unread_cleared'; workspaceId: string; room: string };
 
 export function createRelayChatState(workspaceId: string | null): RelayChatState {
   return {
@@ -142,6 +169,7 @@ export function createRelayChatState(workspaceId: string | null): RelayChatState
     drafts: {},
     sendErrors: {},
     sending: {},
+    unreadByWorkspace: {},
   };
 }
 
@@ -153,12 +181,43 @@ function addRoom(rooms: string[], roomId: string): string[] {
   return rooms.includes(roomId) ? rooms : [...rooms, roomId].sort();
 }
 
+function clearUnread(
+  unreadByWorkspace: Record<string, Record<string, number>>,
+  workspaceId: string,
+  room: string,
+): Record<string, Record<string, number>> {
+  const workspaceUnread = unreadByWorkspace[workspaceId];
+  if (!workspaceUnread || !(room in workspaceUnread)) return unreadByWorkspace;
+  const nextRoom = { ...workspaceUnread };
+  delete nextRoom[room];
+  const next = { ...unreadByWorkspace };
+  if (Object.keys(nextRoom).length) next[workspaceId] = nextRoom;
+  else delete next[workspaceId];
+  return next;
+}
+
+function incrementUnread(
+  unreadByWorkspace: Record<string, Record<string, number>>,
+  workspaceId: string,
+  room: string,
+): Record<string, Record<string, number>> {
+  const current = unreadByWorkspace[workspaceId]?.[room] ?? 0;
+  return {
+    ...unreadByWorkspace,
+    [workspaceId]: {
+      ...unreadByWorkspace[workspaceId],
+      [room]: Math.min(RELAY_MAX_UNREAD, current + 1),
+    },
+  };
+}
+
 export function relayChatReducer(state: RelayChatState, action: RelayChatAction): RelayChatState {
   switch (action.type) {
     case 'workspace_changed':
       if (state.workspaceId === action.workspaceId) return state;
       // Drafts and room caches stay keyed by workspace, so switching never leaks them.
-      return { ...state, workspaceId: action.workspaceId, selectedRoom: '' };
+      // Unread badges are view state and reset cleanly on workspace switch.
+      return { ...state, workspaceId: action.workspaceId, selectedRoom: '', unreadByWorkspace: {} };
 
     case 'rooms_load_started': {
       const existing = state.roomsByWorkspace[action.workspaceId];
@@ -202,8 +261,14 @@ export function relayChatReducer(state: RelayChatState, action: RelayChatAction)
       };
     }
 
-    case 'room_selected':
-      return action.room === state.selectedRoom ? state : { ...state, selectedRoom: action.room };
+    case 'room_selected': {
+      const unreadByWorkspace = state.workspaceId
+        ? clearUnread(state.unreadByWorkspace, state.workspaceId, action.room)
+        : state.unreadByWorkspace;
+      return action.room === state.selectedRoom && unreadByWorkspace === state.unreadByWorkspace
+        ? state
+        : { ...state, selectedRoom: action.room, unreadByWorkspace };
+    }
 
     case 'room_opened': {
       if (action.workspaceId !== state.workspaceId) return state;
@@ -211,6 +276,7 @@ export function relayChatReducer(state: RelayChatState, action: RelayChatAction)
       return {
         ...state,
         selectedRoom: action.room,
+        unreadByWorkspace: clearUnread(state.unreadByWorkspace, action.workspaceId, action.room),
         roomsByWorkspace: {
           ...state.roomsByWorkspace,
           [action.workspaceId]: {
@@ -284,11 +350,16 @@ export function relayChatReducer(state: RelayChatState, action: RelayChatAction)
         },
       };
       const autoSelect = workspaceId === state.workspaceId && !state.selectedRoom;
+      const isOpen = workspaceId === state.workspaceId &&
+        (autoSelect || action.message.roomId === state.selectedRoom);
       return {
         ...state,
         messagesByRoom,
         roomsByWorkspace,
         selectedRoom: autoSelect ? action.message.roomId : state.selectedRoom,
+        unreadByWorkspace: isOpen
+          ? clearUnread(state.unreadByWorkspace, workspaceId, action.message.roomId)
+          : incrementUnread(state.unreadByWorkspace, workspaceId, action.message.roomId),
       };
     }
 
@@ -358,6 +429,11 @@ export function relayChatReducer(state: RelayChatState, action: RelayChatAction)
       const sending = { ...state.sending };
       delete sending[key];
       return { ...state, sending };
+    }
+
+    case 'unread_cleared': {
+      const unreadByWorkspace = clearUnread(state.unreadByWorkspace, action.workspaceId, action.room);
+      return unreadByWorkspace === state.unreadByWorkspace ? state : { ...state, unreadByWorkspace };
     }
 
     default:

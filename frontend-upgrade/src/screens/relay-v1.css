@@ -495,6 +495,43 @@
   box-shadow: inset 2px 0 0 var(--rv-accent);
 }
 
+.relay-v1 .relay-room-filter,
+.relay-v1 .relay-message-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.relay-v1 .relay-message-search {
+  margin-bottom: 10px;
+}
+
+.relay-v1 .relay-room-filter input,
+.relay-v1 .relay-message-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-radius-sm);
+  background: var(--rv-surface);
+  color: var(--rv-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.relay-v1 .relay-unread {
+  flex: none;
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--rv-pill);
+  background: var(--rv-accent);
+  color: var(--rv-accent-ink);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
 .relay-v1 .relay-open-room {
   display: grid;
   gap: 6px;

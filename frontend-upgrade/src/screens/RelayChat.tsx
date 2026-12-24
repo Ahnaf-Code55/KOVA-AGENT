@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import {
   belongsToWorkspace,
   createRelayChatState,
+  filterRooms,
   formatRelayTime,
   isRelayMessage,
   isRelayStatus,
@@ -16,6 +17,8 @@ import {
   RELAY_MAX_BODY,
   RELAY_MAX_MESSAGES,
   RELAY_MAX_SENDER,
+  searchRelayMessages,
+  unreadCountFor,
 } from '../relayChat';
 import type { RelayStatus } from '../relayChat';
 import { personInitials } from '../comms';
@@ -49,6 +52,8 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
 
   const [chat, dispatch] = useReducer(relayChatReducer, undefined, () => createRelayChatState(workspaceId));
   const [roomInput, setRoomInput] = useState('');
+  const [roomFilter, setRoomFilter] = useState('');
+  const [messageQuery, setMessageQuery] = useState('');
   const [roomError, setRoomError] = useState('');
   const [listenerError, setListenerError] = useState('');
   const [sender, setSender] = useState(readSavedSender);
@@ -61,10 +66,11 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   const selectedRoom = chat.workspaceId === workspaceId ? chat.selectedRoom : '';
   const workspaceRooms = workspaceId ? chat.roomsByWorkspace[workspaceId] : undefined;
   const rooms = workspaceRooms?.rooms ?? [];
+  const filteredRooms = filterRooms(rooms, roomFilter);
   const roomsStatus = workspaceRooms?.status ?? 'idle';
   const roomKey = workspaceId && selectedRoom ? relayRoomKey(workspaceId, selectedRoom) : '';
   const roomMessages = roomKey ? chat.messagesByRoom[roomKey] : undefined;
-  const visibleMessages = roomMessages?.items ?? [];
+  const visibleMessages = searchRelayMessages(roomMessages?.items ?? [], messageQuery);
   const messagesPhase = roomMessages?.phase ?? 'idle';
   const messagesLoaded = messagesPhase === 'loaded';
   const sending = roomKey ? !!chat.sending[roomKey] : false;
@@ -76,6 +82,8 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   useEffect(() => {
     dispatch({ type: 'workspace_changed', workspaceId });
     setRoomInput('');
+    setRoomFilter('');
+    setMessageQuery('');
     setRoomError('');
     setListenerError('');
     setActionMessage('');
@@ -203,6 +211,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
 
   function selectRoom(room: string) {
     dispatch({ type: 'room_selected', room });
+    setMessageQuery('');
     setRoomError('');
   }
 
@@ -217,6 +226,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
     setRoomError('');
     dispatch({ type: 'room_opened', workspaceId, room: id });
     setRoomInput('');
+    setMessageQuery('');
   }
 
   function updateDraft(value: string) {
@@ -354,15 +364,16 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
               </div>
               {roomsStatus === 'loaded' && <span className="relay-count">{rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}</span>}
             </div>
+            {roomsStatus === 'loaded' && rooms.length > 3 && <div className="relay-room-filter">
+              <label htmlFor="relay-room-filter-input" className="relay-sr-only">Filter rooms</label>
+              <input id="relay-room-filter-input" type="search" value={roomFilter} maxLength={64}
+                placeholder="Filter rooms…" onChange={event => setRoomFilter(event.target.value)} />
+            </div>}
             {roomsStatus === 'error' ? <div className="relay-alert" role="alert">
               <span>Could not load rooms. {workspaceRooms?.error}</span>
               <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry rooms</button>
             </div>
-              : roomsStatus === 'loaded' && rooms.length ? <ul className="relay-rooms">{rooms.map(room => <li key={room}>
-                <button type="button" aria-current={selectedRoom === room ? 'true' : undefined} onClick={() => selectRoom(room)}>
-                  <span aria-hidden="true">#</span> {room}
-                </button>
-              </li>)}</ul>
+
               : roomsStatus === 'loaded' ? <EmptyState
                 className="relay-empty-state"
                 title="No rooms yet"
@@ -393,6 +404,14 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                 {visibleMessages.length} {visibleMessages.length === 1 ? 'message' : 'messages'}
               </span>}
             </div>
+            {selectedRoom && messagesLoaded && <div className="relay-message-search">
+              <label htmlFor="relay-message-search-input" className="relay-sr-only">Search messages in #{selectedRoom}</label>
+              <input id="relay-message-search-input" type="search" value={messageQuery} maxLength={200}
+                placeholder={`Search #${selectedRoom} messages…`}
+                onChange={event => setMessageQuery(event.target.value)} />
+              {messageQuery && <button type="button" className="relay-btn relay-btn--sm"
+                onClick={() => setMessageQuery('')}>Clear search</button>}
+            </div>}
             {listenerError && <div className="relay-alert" role="alert">
               <span>Live updates unavailable. {listenerError}</span>
             </div>}
@@ -422,12 +441,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                     </div>
                   </article>)}
                 </div>
-                : <EmptyState
-                  className="relay-empty-state"
-                  title={`No messages in #${selectedRoom} yet`}
-                  description={`Start the conversation below. Messages stay scoped to workspace ${workspaceId}.`}
-                  icon={<Icon name="message" size={20} />}
-                />}
+
               <form className="relay-composer" onSubmit={sendMessage} noValidate>
                 <label htmlFor="relay-sender-input">Sender</label>
                 <div className="relay-inline">

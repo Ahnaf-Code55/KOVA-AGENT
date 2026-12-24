@@ -3,15 +3,19 @@ import assert from 'node:assert/strict';
 import {
   belongsToWorkspace,
   createRelayChatState,
+  filterRooms,
   formatRelayTime,
   isRelayMessage,
   isRelayStatus,
   isRoomMessage,
   isValidRoomId,
   mergeRelayMessages,
+  RELAY_MAX_UNREAD,
   relayChatReducer,
   relayDateTime,
   relayRoomKey,
+  searchRelayMessages,
+  unreadCountFor,
 } from '../src/relayChat.ts';
 
 const message = (overrides = {}) => ({
@@ -366,4 +370,79 @@ test('a live room with no rooms loaded yet still appears and auto-selects', () =
   assert.equal(state.selectedRoom, 'general');
   assert.deepEqual(state.roomsByWorkspace.company.rooms, ['general']);
   assert.deepEqual(state.messagesByRoom[relayRoomKey('company', 'general')].items, [live]);
+});
+
+test('room filter and message search are case-insensitive and bounded by whitespace', () => {
+  const rooms = ['general', 'ops-alerts', 'Design', 'random'];
+  assert.equal(filterRooms(rooms, ''), rooms);
+  assert.equal(filterRooms(rooms, '   '), rooms);
+  assert.deepEqual(filterRooms(rooms, ' OPS '), ['ops-alerts']);
+  assert.deepEqual(filterRooms(rooms, 'a'), ['general', 'ops-alerts', 'random']);
+  assert.deepEqual(filterRooms(rooms, 'missing'), []);
+
+  const messages = [
+    message({ id: 'm1', body: 'Deploy finished', sender: 'Ada', sentAt: 1000 }),
+    message({ id: 'm2', body: 'Review the rollout plan', sender: 'Rafi', sentAt: 2000 }),
+    message({ id: 'm3', body: 'All green', sender: 'Ada', sentAt: 3000 }),
+  ];
+  assert.equal(searchRelayMessages(messages, ''), messages);
+  assert.deepEqual(searchRelayMessages(messages, '  DEPLOY ').map((m) => m.id), ['m1']);
+  assert.deepEqual(searchRelayMessages(messages, 'rafi').map((m) => m.id), ['m2']);
+  assert.deepEqual(searchRelayMessages(messages, 'ada').map((m) => m.id), ['m1', 'm3']);
+  assert.deepEqual(searchRelayMessages(messages, 'nope'), []);
+});
+
+test('unread badges track background live messages, clear on selection and reset on workspace switch', () => {
+  let state = loadedWorkspace('company', ['general', 'ops'], 'general');
+  assert.equal(unreadCountFor(state, 'company', 'ops'), 0);
+
+  const fromOps = (id, body) => message({ id, roomId: 'ops', body, sentAt: 1000 + Number(id.split('-').pop()) });
+  state = reduce(state,
+    { type: 'live_message', message: fromOps('ops-1', 'first') },
+    { type: 'live_message', message: fromOps('ops-2', 'second') },
+  );
+  assert.equal(unreadCountFor(state, 'company', 'ops'), 2);
+  assert.equal(unreadCountFor(state, 'company', 'general'), 0);
+  assert.equal(unreadCountFor(state, 'personal', 'ops'), 0);
+
+  // A live event in the currently open room does not raise an unread badge.
+  state = reduce(state, { type: 'live_message', message: message({ id: 'gen-1', roomId: 'general', sentAt: 2000 }) });
+  assert.equal(unreadCountFor(state, 'company', 'general'), 0);
+  assert.equal(unreadCountFor(state, 'company', 'ops'), 2);
+
+  state = reduce(state, { type: 'room_selected', room: 'ops' });
+  assert.equal(state.selectedRoom, 'ops');
+  assert.equal(unreadCountFor(state, 'company', 'ops'), 0);
+  assert.deepEqual(state.unreadByWorkspace, {});
+
+  state = reduce(state, { type: 'live_message', message: fromOps('ops-3', 'third') });
+  assert.equal(unreadCountFor(state, 'company', 'ops'), 0);
+  state = reduce(state, { type: 'live_message', message: message({ id: 'gen-2', roomId: 'general', sentAt: 3000 }) });
+  assert.equal(unreadCountFor(state, 'company', 'general'), 1);
+
+  // Other-workspace events stay isolated and badges reset cleanly on switch.
+  state = reduce(state, { type: 'live_message', message: message({ id: 'p1', workspaceId: 'personal', roomId: 'notes', sentAt: 3100 }) });
+  assert.equal(unreadCountFor(state, 'company', 'personal'), 0);
+  assert.equal(unreadCountFor(state, 'personal', 'notes'), 1);
+  state = reduce(state, { type: 'workspace_changed', workspaceId: 'personal' });
+  assert.deepEqual(state.unreadByWorkspace, {});
+  assert.equal(unreadCountFor(state, 'personal', 'notes'), 0);
+  assert.equal(unreadCountFor(state, 'company', 'general'), 0);
+  assert.equal(state.messagesByRoom[relayRoomKey('company', 'ops')].items.length, 3);
+});
+
+test('unread counts cap at RELAY_MAX_UNREAD and explicit clear only touches the target room', () => {
+  let state = loadedWorkspace('company', ['general', 'ops'], 'general');
+  for (let i = 1; i <= RELAY_MAX_UNREAD + 5; i += 1) {
+    state = reduce(state, { type: 'live_message', message: message({ id: `ops-${i}`, roomId: 'ops', sentAt: i }) });
+  }
+  assert.equal(unreadCountFor(state, 'company', 'ops'), RELAY_MAX_UNREAD);
+  state = reduce(state, { type: 'live_message', message: message({ id: 'gen-1', roomId: 'general', sentAt: 2000 }) });
+  assert.equal(unreadCountFor(state, 'company', 'general'), 0);
+
+  const unchanged = reduce(state, { type: 'unread_cleared', workspaceId: 'company', room: 'missing' });
+  assert.equal(unchanged, state);
+  state = reduce(state, { type: 'unread_cleared', workspaceId: 'company', room: 'ops' });
+  assert.equal(unreadCountFor(state, 'company', 'ops'), 0);
+  assert.deepEqual(state.unreadByWorkspace, {});
 });
