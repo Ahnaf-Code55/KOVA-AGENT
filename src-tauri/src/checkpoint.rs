@@ -680,7 +680,10 @@ mod tests {
         }
         #[cfg(not(unix))]
         {
-            // On non-Unix we can't chmod to 0444, content alone is enough.
+            use std::fs::Permissions;
+            let mut perms = ro.metadata().expect("stat").permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&ro, perms).expect("set readonly");
         }
         assert!(ro.metadata().expect("stat").permissions().readonly());
 
@@ -704,6 +707,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // premise is a case-sensitive filesystem; Windows is case-insensitive
     fn checkpoint_restore_preserves_case_only_rename_on_case_sensitive_fs() {
         let dir = init_temp_repo("kova-cp-case-only");
         fs::write(dir.join("foo.txt"), "snap-foo\n").expect("write foo");
