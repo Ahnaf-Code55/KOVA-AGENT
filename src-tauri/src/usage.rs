@@ -408,6 +408,108 @@ pub struct IngestReport {
     pub inserted: usize,
     pub skipped_duplicates: usize,
     pub total_tokens_added: u64,
+    /// Runaway-loop / rate alerts raised while ingesting this batch.
+    pub alerts: Vec<UsageAlert>,
+}
+
+/// Thresholds for runaway-loop detection (#101). `warn` fires first, `tripped`
+/// on sustained abuse; tuned so a normal coding session stays silent.
+pub const WARN_IDENTICAL_RUN: u32 = 3;
+pub const TRIPPED_IDENTICAL_RUN: u32 = 6;
+pub const WARN_TOKENS_PER_MIN: u64 = 100_000;
+pub const TRIPPED_TOKENS_PER_MIN: u64 = 250_000;
+/// A rate is only judged when the batch spans at least this long, so a batch of
+/// records stamped in the same millisecond cannot produce an absurd extrapolation.
+pub const RATE_MIN_SPAN_MS: i64 = 1_000;
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAlert {
+    pub severity: String,
+    pub agent_id: String,
+    pub reason: String,
+    pub tokens_per_min: u64,
+}
+
+/// Detects runaway agent loops from the ingested usage stream (#101).
+///
+/// Heuristics:
+/// - **Repeated identical calls**: a run of identical `(model, tokens)` records
+///   is the strongest signal of a stuck loop (`warn` at 3, `tripped` at 6).
+/// - **Tokens/min spike**: total tokens over the batch's time span, judged only
+///   when the span is >= `RATE_MIN_SPAN_MS`.
+///
+/// Alerts fire once per threshold crossing so a long loop does not spam the bus.
+#[derive(Default)]
+struct RunawayDetector {
+    last_sig: Option<String>,
+    run: u32,
+    identical_warned: bool,
+    identical_tripped: bool,
+    min_ts: Option<i64>,
+    max_ts: i64,
+    total_tokens: u64,
+}
+
+impl RunawayDetector {
+    fn observe(&mut self, agent_id: &str, sig: &str, ts: i64, tokens: u64) -> Vec<UsageAlert> {
+        let mut alerts = Vec::new();
+
+        // Batch time span + token total (for the rate heuristic).
+        self.min_ts = Some(self.min_ts.map_or(ts, |m| m.min(ts)));
+        self.max_ts = self.max_ts.max(ts);
+        self.total_tokens = self.total_tokens.saturating_add(tokens);
+
+        // Repeated identical calls.
+        if self.last_sig.as_deref() == Some(sig) {
+            self.run = self.run.saturating_add(1);
+        } else {
+            self.run = 1;
+            self.last_sig = Some(sig.to_string());
+            self.identical_warned = false;
+            self.identical_tripped = false;
+        }
+        if self.run == WARN_IDENTICAL_RUN && !self.identical_warned {
+            self.identical_warned = true;
+            alerts.push(self.alert(agent_id, "warn", "repeated_identical_calls"));
+        }
+        if self.run == TRIPPED_IDENTICAL_RUN && !self.identical_tripped {
+            self.identical_tripped = true;
+            alerts.push(self.alert(agent_id, "tripped", "repeated_identical_calls"));
+        }
+
+        alerts
+    }
+
+    /// Batch-level tokens/min spike, judged once at the end of ingest.
+    fn finish(&mut self, agent_id: &str) -> Option<UsageAlert> {
+        let min = self.min_ts?;
+        let span = (self.max_ts - min).max(1);
+        if span < RATE_MIN_SPAN_MS {
+            return None;
+        }
+        let tpm = self.total_tokens.saturating_mul(60_000) / span as u64;
+        if tpm >= TRIPPED_TOKENS_PER_MIN {
+            let mut a = self.alert(agent_id, "tripped", "tokens_per_min_spike");
+            a.tokens_per_min = tpm;
+            return Some(a);
+        }
+        if tpm >= WARN_TOKENS_PER_MIN {
+            let mut a = self.alert(agent_id, "warn", "tokens_per_min_spike");
+            a.tokens_per_min = tpm;
+            return Some(a);
+        }
+        None
+    }
+
+    fn alert(&self, agent_id: &str, severity: &str, reason: &str) -> UsageAlert {
+        UsageAlert {
+            severity: severity.to_string(),
+            agent_id: agent_id.to_string(),
+            reason: reason.to_string(),
+            tokens_per_min: 0,
+        }
+    }
 }
 
 fn fnv1a_str(s: &str) -> u64 {
@@ -514,6 +616,8 @@ fn ingest_jsonl_into(
     let mut inserted = 0usize;
     let mut skipped = 0usize;
     let mut tokens_added = 0u64;
+    let mut detector = RunawayDetector::default();
+    let mut alerts: Vec<UsageAlert> = Vec::new();
 
     loop {
         line_buf.clear();
@@ -568,6 +672,16 @@ fn ingest_jsonl_into(
         // Deterministic ID uses only redacted metadata, a stable path/line
         // position and an explicit timestamp when available. Prompt text never
         // participates in the persisted identity.
+        // Runaway-loop detection over the parsed stream (#101).
+        let tokens = input + output + cache_read;
+        let sig = format!("{model}|{input}|{output}|{cache_read}");
+        for alert in detector.observe(agent_id, &sig, ts, tokens) {
+            if let Ok(v) = serde_json::to_value(&alert) {
+                crate::events::publish("usage_alert", agent_id, v);
+            }
+            alerts.push(alert);
+        }
+
         let dedupe_ts = if has_explicit_ts { ts } else { 0 };
         let det_id = format!(
             "ing-{:016x}",
@@ -601,12 +715,21 @@ fn ingest_jsonl_into(
         }
     }
 
+    // Batch-level tokens/min spike (#101).
+    if let Some(alert) = detector.finish(agent_id) {
+        if let Ok(v) = serde_json::to_value(&alert) {
+            crate::events::publish("usage_alert", agent_id, v);
+        }
+        alerts.push(alert);
+    }
+
     Ok(IngestReport {
         path: path.to_string(),
         scanned_lines: scanned,
         inserted,
         skipped_duplicates: skipped,
         total_tokens_added: tokens_added,
+        alerts,
     })
 }
 
@@ -916,5 +1039,63 @@ mod tests {
         assert_eq!(again.skipped_duplicates, 2);
         let _ = fs::remove_file(path);
     }
-}
 
+    #[test]
+    fn runaway_detector_silent_on_normal_trace() {
+        let mut d = RunawayDetector::default();
+        let mut alerts = Vec::new();
+        // Normal coding session: varied signatures, spread over ~10 minutes.
+        for i in 0..60u64 {
+            let ts = 1_000_000 + (i * 10_000) as i64; // every 10s
+            let sig = format!("model-a|{}|{}|0", 100 + i, 50 + i);
+            alerts.extend(d.observe("agent", &sig, ts, 150));
+        }
+        assert!(alerts.is_empty(), "normal trace raised alerts: {alerts:?}");
+        assert!(d.finish("agent").is_none(), "normal trace raised a rate alert");
+    }
+
+    #[test]
+    fn runaway_detector_warns_then_trips_on_identical_run() {
+        let mut d = RunawayDetector::default();
+        let mut alerts = Vec::new();
+        for i in 0..8u64 {
+            let ts = 2_000_000 + (i * 500) as i64;
+            alerts.extend(d.observe("agent", "model-a|10|10|0", ts, 20));
+        }
+        let severities: Vec<&str> = alerts.iter().map(|a| a.severity.as_str()).collect();
+        assert_eq!(severities, vec!["warn", "tripped"], "alerts: {alerts:?}");
+        assert!(alerts.iter().all(|a| a.reason == "repeated_identical_calls"));
+        assert!(alerts.iter().all(|a| a.agent_id == "agent"));
+        assert!(d.finish("agent").is_none(), "identical run should not also trip rate");
+    }
+
+    #[test]
+    fn runaway_detector_flags_tokens_per_min_spike() {
+        let mut d = RunawayDetector::default();
+        // 300k tokens over ~9s => ~2M tokens/min => tripped.
+        for i in 0..10u64 {
+            let ts = 3_000_000 + (i * 1_000) as i64;
+            let sig = format!("m|{}|0|0", i); // varied: identical-run must not fire
+            d.observe("agent", &sig, ts, 30_000);
+        }
+        let alert = d.finish("agent").expect("rate alert");
+        assert_eq!(alert.severity, "tripped");
+        assert_eq!(alert.reason, "tokens_per_min_spike");
+        assert!(alert.tokens_per_min >= TRIPPED_TOKENS_PER_MIN);
+    }
+
+    #[test]
+    fn ingest_emits_runaway_alerts_for_loop_trace() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let line = r#"{"model":"loop-model","usage":{"input_tokens":10,"output_tokens":10},"timestamp_ms":1000000}"#;
+        let body: String = (0..6).map(|_| format!("{line}\n")).collect();
+        let path = temp_ingest_path("runaway");
+        fs::write(&path, &body).unwrap();
+        let report =
+            ingest_jsonl_into(&conn, "ws", "agent", path.to_str().unwrap(), "fallback").unwrap();
+        let severities: Vec<&str> = report.alerts.iter().map(|a| a.severity.as_str()).collect();
+        assert_eq!(severities, vec!["warn", "tripped"], "alerts: {:?}", report.alerts);
+        let _ = fs::remove_file(path);
+    }
+}

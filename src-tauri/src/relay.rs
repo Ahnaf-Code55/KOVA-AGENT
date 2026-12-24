@@ -1333,7 +1333,12 @@ mod fuzz_and_concurrency_tests {
             let ws = if t % 2 == 0 { "company" } else { "personal" };
             handles.push(std::thread::spawn(move || {
                 let conn = Connection::open(&p).unwrap();
-                init_schema(&conn).unwrap();
+                // Schema already exists (created before spawning). Re-running
+                // init_schema here raced on `PRAGMA journal_mode` and returned
+                // SQLITE_BUSY on Windows; only the per-connection busy timeout
+                // and the inserts are needed.
+                conn.busy_timeout(std::time::Duration::from_secs(10))
+                    .expect("busy timeout");
                 for i in 0..PER {
                     conn.execute(
                         "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
