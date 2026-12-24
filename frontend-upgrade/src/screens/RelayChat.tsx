@@ -24,6 +24,7 @@ import type { RelayStatus } from '../relayChat';
 import { personInitials } from '../comms';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
+import { safeGetItem, safeSetItem } from '../storage';
 import './diagnostics.css';
 import './relay.css';
 import './relay-v1.css';
@@ -32,11 +33,7 @@ const SENDER_KEY = 'kova-relay-sender';
 const ROOM_ID_HELP = 'Room IDs must be 1–64 characters using letters, numbers, hyphens or underscores.';
 
 function readSavedSender(): string {
-  try {
-    return localStorage.getItem(SENDER_KEY)?.slice(0, RELAY_MAX_SENDER) ?? '';
-  } catch {
-    return '';
-  }
+  return (safeGetItem(SENDER_KEY) ?? '').slice(0, RELAY_MAX_SENDER);
 }
 
 type StatusAction = 'start' | 'stop';
@@ -282,7 +279,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
         throw new Error('The relay returned a malformed message.');
       }
       dispatch({ type: 'send_succeeded', workspaceId: workspace, roomId, message: result, sentRawBody: rawBody });
-      try { localStorage.setItem(SENDER_KEY, cleanSender); } catch { /* storage unavailable */ }
+      safeSetItem(SENDER_KEY, cleanSender);
     } catch (reason) {
       dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: String(reason) });
     } finally {

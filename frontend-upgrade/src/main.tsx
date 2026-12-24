@@ -20,6 +20,7 @@ import EmployeeOverview from './screens/EmployeeOverview';
 import MeetingRoom from './screens/MeetingRoom';
 import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
+import { safeGetItem, safeSetItem } from './storage';
 
 type Workspace = 'company' | 'personal';
 type Message = { author: string; text: string };
@@ -35,7 +36,7 @@ function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
   const available = isTauri();
-  const [theme,setTheme] = useState<'light'|'dark'>(() => localStorage.getItem('office-x-theme') === 'dark' ? 'dark' : 'light');
+  const [theme,setTheme] = useState<'light'|'dark'>(() => safeGetItem('office-x-theme') === 'dark' ? 'dark' : 'light');
   const [section,setSection] = useState('Workspaces');
   const [department,setDepartment] = useState('Engineering');
   const workspaceKey = workspaceId ?? workspace;
@@ -68,6 +69,12 @@ function App() {
   const setDraft = (value: string) => setDrafts(current => ({...current,[draftKey]:value}));
   const [messages,setMessages] = useState<Record<string, Channels>>(initial);
   const [notice,setNotice] = useState('');
+  function toggleTheme() {
+    const next = theme === 'light' ? 'dark' : 'light';
+    setTheme(next);
+    safeSetItem('office-x-theme', next);
+    setMenu(false);
+  }
   function send(e: React.FormEvent) {
     e.preventDefault();
     if (!draft.trim()) return;
@@ -81,7 +88,7 @@ function App() {
       <nav className="topnav" aria-label="Main navigation">{sections.map((item,i)=><button className={section===item?'selected':''} aria-current={section===item?'page':undefined} onClick={()=>setSection(item)} key={item}><span aria-hidden="true">{sectionIcons[i]}</span> {item}</button>)}</nav>
       <button className="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}><span aria-hidden="true">⌕</span> Search pages <kbd>⌘/Ctrl K</kbd></button>
       <button className="icon" aria-label="Notifications" onClick={()=>setNotice('No new demo notifications.')}>♧</button>
-      <div className="profile"><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong>{available ? <button role="menuitem" onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button> : <><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button></>}<button role="menuitem" onClick={()=>{setTheme(theme==='light'?'dark':'light');localStorage.setItem('office-x-theme',theme==='light'?'dark':'light');setMenu(false)}}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
+      <div className="profile"><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong>{available ? <button role="menuitem" onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button> : <><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button></>}<button role="menuitem" onClick={toggleTheme}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
     </header>
     {notice && <div className="notice" role="status">{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}>×</button></div>}
     <div className="screen-container" id="kova-main-content" tabIndex={-1}>
