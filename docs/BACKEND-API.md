@@ -103,7 +103,8 @@ Workspace-isolated local Shared Office room relay (`127.0.0.1:48120`, emits `rel
 - `relay_status()` → `{ running, host, port, url, authEnabled, rooms, totalMessages }`
 - `relay_start({ port?, bindHost? })` → `RelayStatus` (defaults to `127.0.0.1`; non-loopback binds fail closed unless vault secret `relay_token` is set, requiring `Authorization: Bearer <token>`)
 - `relay_stop()` → `RelayStatus`
-- `relay_list_rooms({ workspaceId })` → `string[]` (sorted room IDs created in that workspace)
+- `relay_list_rooms({ workspaceId })` → `string[]` (sorted room IDs persisted in that workspace, including empty rooms; relay rooms and messages live in SQLite and survive app restarts)
+- `relay_create_room({ workspaceId, roomId })` → `string` (persists an empty room without a message; validates both IDs and enforces the global `MAX_ROOMS` limit)
 - `relay_list_messages({ workspaceId, roomId, limit? })` → `RelayMessage[]` (validates `workspaceId` and `roomId`; returns up to `limit.clamp(1, 200)` most recent messages in chronological order)
 - `relay_send_message({ workspaceId, roomId, sender, body })` → `RelayMessage` (validates `workspaceId` and `roomId`, trims and rejects empty body, truncates `sender` to 64 chars and `body` to 8192 chars, caps at `MAX_ROOMS` 64 total rooms and `MAX_MESSAGES_PER_ROOM` 200 per room; emits scoped event `relay:message:<workspaceId>` plus `relay:message` carrying `workspaceId` in the payload)
 - `RelayMessage` shape: `{ id, workspaceId, roomId, sender, body, sentAt }`; `workspaceId` has `#[serde(default)]`, so older JSON without it stays readable.

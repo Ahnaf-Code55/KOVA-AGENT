@@ -373,19 +373,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
               <span>Could not load rooms. {workspaceRooms?.error}</span>
               <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry rooms</button>
             </div>
-              : roomsStatus === 'loaded' && rooms.length ? filteredRooms.length ? <ul className="relay-rooms">
-                {filteredRooms.map(room => {
-                  const unread = unreadCountFor(chat, workspaceId, room);
-                  return <li key={room}>
-                    <button type="button" aria-current={selectedRoom === room ? 'true' : undefined} onClick={() => selectRoom(room)}>
-                      <span aria-hidden="true">#</span> {room}
-                      {unread > 0 && <span className="relay-unread" aria-label={`${unread} unread`}>
-                        {unread > 99 ? '99+' : unread}
-                      </span>}
-                    </button>
-                  </li>;
-                })}
-              </ul> : <p className="relay-meta" role="status">No rooms match “{roomFilter.trim()}”.</p>
+
               : roomsStatus === 'loaded' ? <EmptyState
                 className="relay-empty-state"
                 title="No rooms yet"
@@ -453,19 +441,7 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                     </div>
                   </article>)}
                 </div>
-                : messageQuery.trim() && (roomMessages?.items.length ?? 0) > 0
-                  ? <EmptyState
-                    className="relay-empty-state"
-                    title="No matching messages"
-                    description={`Nothing in #${selectedRoom} matches “${messageQuery.trim()}”.`}
-                    icon={<Icon name="search" size={20} />}
-                  />
-                  : <EmptyState
-                    className="relay-empty-state"
-                    title={`No messages in #${selectedRoom} yet`}
-                    description={`Start the conversation below. Messages stay scoped to workspace ${workspaceId}.`}
-                    icon={<Icon name="message" size={20} />}
-                  />}
+
               <form className="relay-composer" onSubmit={sendMessage} noValidate>
                 <label htmlFor="relay-sender-input">Sender</label>
                 <div className="relay-inline">

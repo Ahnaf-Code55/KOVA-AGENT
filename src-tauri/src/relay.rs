@@ -101,6 +101,13 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         "PRAGMA journal_mode = WAL;
          PRAGMA busy_timeout = 5000;
 
+         CREATE TABLE IF NOT EXISTS relay_rooms (
+           workspace_id TEXT NOT NULL,
+           room_id      TEXT NOT NULL,
+           created_at   INTEGER NOT NULL,
+           PRIMARY KEY (workspace_id, room_id)
+         );
+
          CREATE TABLE IF NOT EXISTS relay_messages (
            seq          INTEGER PRIMARY KEY AUTOINCREMENT,
            id           TEXT NOT NULL UNIQUE,
@@ -112,7 +119,12 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
          );
 
          CREATE INDEX IF NOT EXISTS idx_relay_room_seq
-           ON relay_messages (workspace_id, room_id, seq DESC);",
+           ON relay_messages (workspace_id, room_id, seq DESC);
+
+         INSERT OR IGNORE INTO relay_rooms (workspace_id, room_id, created_at)
+           SELECT workspace_id, room_id, MIN(sent_at)
+           FROM relay_messages
+           GROUP BY workspace_id, room_id;",
     )
 }
 
@@ -141,6 +153,49 @@ fn valid_workspace_id(id: &str) -> bool {
 
 fn db_err(e: impl std::fmt::Display) -> String {
     format!("relay db error: {e}")
+}
+
+fn ensure_room(conn: &Connection, workspace_id: &str, room_id: &str) -> Result<(), String> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM relay_rooms WHERE workspace_id = ?1 AND room_id = ?2",
+            params![workspace_id, room_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if exists > 0 {
+        return Ok(());
+    }
+    let room_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM relay_rooms", [], |r| r.get(0))
+        .map_err(db_err)?;
+    if room_count >= MAX_ROOMS as i64 {
+        return Err("room limit".to_string());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO relay_rooms (workspace_id, room_id, created_at)
+         VALUES (?1, ?2, ?3)",
+        params![workspace_id, room_id, now_epoch_ms() as i64],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+fn create_room(
+    db: &Mutex<Connection>,
+    workspace_id: &str,
+    room_id: &str,
+) -> Result<(), String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace id".to_string());
+    }
+    if !valid_room_id(room_id) {
+        return Err("invalid room id".to_string());
+    }
+    let conn = db
+        .lock()
+        .map_err(|_| "relay db lock poisoned".to_string())?;
+    ensure_room(&conn, workspace_id, room_id)
 }
 
 fn push_room_message(
@@ -173,25 +228,7 @@ fn push_room_message(
     let conn = db
         .lock()
         .map_err(|_| "relay db lock poisoned".to_string())?;
-    let room_rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = ?1 AND room_id = ?2",
-            params![workspace_id, room_id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
-    if room_rows == 0 {
-        let room_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM (SELECT DISTINCT workspace_id, room_id FROM relay_messages)",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
-        if room_count >= MAX_ROOMS as i64 {
-            return Err("room limit".to_string());
-        }
-    }
+    ensure_room(&conn, workspace_id, room_id)?;
     conn.execute(
         "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -268,7 +305,7 @@ fn list_workspace_rooms(db: &Mutex<Connection>, workspace_id: &str) -> Result<Ve
         .map_err(|_| "relay db lock poisoned".to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT DISTINCT room_id FROM relay_messages
+            "SELECT room_id FROM relay_rooms
              WHERE workspace_id = ?1 ORDER BY room_id ASC",
         )
         .map_err(db_err)?;
@@ -279,11 +316,7 @@ fn list_workspace_rooms(db: &Mutex<Connection>, workspace_id: &str) -> Result<Ve
 }
 
 fn status_counts(conn: &Connection) -> Result<(usize, usize), rusqlite::Error> {
-    let rooms: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM (SELECT DISTINCT workspace_id, room_id FROM relay_messages)",
-        [],
-        |r| r.get(0),
-    )?;
+    let rooms: i64 = conn.query_row("SELECT COUNT(*) FROM relay_rooms", [], |r| r.get(0))?;
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))?;
     Ok((rooms.max(0) as usize, total.max(0) as usize))
 }
@@ -452,6 +485,16 @@ pub fn relay_list_rooms(
     workspace_id: String,
 ) -> Result<Vec<String>, String> {
     list_workspace_rooms(&state.db, &workspace_id)
+}
+
+#[tauri::command]
+pub fn relay_create_room(
+    state: State<'_, RelayState>,
+    workspace_id: String,
+    room_id: String,
+) -> Result<String, String> {
+    create_room(&state.db, &workspace_id, &room_id)?;
+    Ok(room_id)
 }
 
 #[tauri::command]
@@ -883,6 +926,108 @@ mod tests {
             assert_eq!(msgs.len(), 200);
             assert_eq!(msgs[0].body, "m5");
             assert_eq!(msgs[199].body, "m204");
+        }
+        cleanup_db(&path);
+    }
+
+    #[test]
+    fn empty_room_persists_across_reopen_and_is_workspace_scoped() {
+        let path = temp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            create_room(&db, "ws-1", "empty-room").unwrap();
+            create_room(&db, "ws-2", "empty-other").unwrap();
+            // Creating an existing room is idempotent.
+            create_room(&db, "ws-1", "empty-room").unwrap();
+            // Invalid ids are rejected.
+            assert!(create_room(&db, "../evil", "room").is_err());
+            assert!(create_room(&db, "ws-1", "../evil").is_err());
+            assert!(create_room(&db, "", "room").is_err());
+            assert!(create_room(&db, "ws-1", "").is_err());
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-1").unwrap(),
+                vec!["empty-room".to_string()]
+            );
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-2").unwrap(),
+                vec!["empty-other".to_string()]
+            );
+            assert!(list_workspace_rooms(&db, "ws-3").unwrap().is_empty());
+            assert!(read_room_messages(&db, "ws-1", "empty-room", 10)
+                .unwrap()
+                .is_empty());
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (2, 0));
+
+            // Sending into a persisted empty room keeps exactly one room row.
+            push_room_message(&db, "ws-1", "empty-room", "alice", "hello").unwrap();
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-1").unwrap(),
+                vec!["empty-room".to_string()]
+            );
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (2, 1));
+        }
+        cleanup_db(&path);
+    }
+
+    #[test]
+    fn create_room_enforces_global_limit() {
+        let db = test_db();
+        for i in 0..MAX_ROOMS {
+            create_room(&db, "ws-1", &format!("empty-{i}")).unwrap();
+        }
+        assert_eq!(
+            create_room(&db, "ws-1", "over-limit").unwrap_err(),
+            "room limit"
+        );
+        assert_eq!(
+            push_room_message(&db, "ws-2", "new-room", "alice", "hi").unwrap_err(),
+            "room limit"
+        );
+        // Existing room remains usable at capacity.
+        create_room(&db, "ws-1", "empty-0").unwrap();
+        push_room_message(&db, "ws-1", "empty-0", "alice", "hi").unwrap();
+    }
+
+    #[test]
+    fn schema_migration_backfills_rooms_from_existing_messages() {
+        let path = temp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE relay_messages (
+                   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+                   id           TEXT NOT NULL UNIQUE,
+                   workspace_id TEXT NOT NULL,
+                   room_id      TEXT NOT NULL,
+                   sender       TEXT NOT NULL,
+                   body         TEXT NOT NULL,
+                   sent_at      INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
+                 VALUES ('legacy-1', 'ws-1', 'legacy-room', 'alice', 'old', 1234)",
+                [],
+            )
+            .unwrap();
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            assert_eq!(
+                list_workspace_rooms(&db, "ws-1").unwrap(),
+                vec!["legacy-room".to_string()]
+            );
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (1, 1));
         }
         cleanup_db(&path);
     }
