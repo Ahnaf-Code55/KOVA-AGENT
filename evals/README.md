@@ -2,6 +2,8 @@
 
 Owner: `@hsaif2208-a11y` (`evals/` lane, [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4)).
 
+> Issue #4 closeout index (deliverables, merged PRs, evidence, follow-ups): [`../skills/ISSUE-4-CLOSEOUT.md`](../skills/ISSUE-4-CLOSEOUT.md).
+
 This folder contains two complementary evaluation layers:
 
 1. **Built-in context benchmarks (Rust backend):** `evals_run`, `evals_benchmark_context`, `evals_history`, and `evals_compare` in `src-tauri/src/evals.rs`, surfaced in the **Evals** screen. `evals_run` executes a fixed 3-case suite (`repo_map`, `trim_output`, `symbol_search`) and persists runs to `<hive>/eval-history.json`; `evals_benchmark_context` measures cold vs cached `ox_repo_map` latency and `ox_trim_output` byte savings. The latest recorded baseline lives in [`baselines/context-baseline.md`](baselines/context-baseline.md).
@@ -17,6 +19,17 @@ evals/
 ├── run_evals.py               ← task runner: list / self-check / prepare / verify
 ├── run_scoreboard.py          ← weekly automated model sweep via OpenCode CLI
 ├── cost_efficiency.py         ← builds/updates cost-per-task tracker from run JSON
+├── run_grounded_benchmark.py  ← grounded prompt-quality/hallucination benchmark runner
+├── run_ox_ctx_eval.py         ← regression evals for ox_repo_map / ox_symbol_search / ox_trim_output
+├── ox-ctx/
+│   ├── README.md              ← thresholds and usage (issue #79)
+│   ├── baseline.json          ← latest measured baseline (real run)
+│   └── baseline.md            ← human-readable baseline summary
+├── grounded/
+│   ├── benchmark.json         ← 18 grounded Q&A/coding cases with rubric patterns
+│   ├── README.md              ← benchmark protocol and metrics
+│   ├── SCORING.md             ← cross-model scoring sheet + baseline summary
+│   └── baseline-2026-12-25.json ← first recorded baseline pass
 ├── SCOREBOARD.md              ← weekly model scoreboard + rules
 ├── COST-EFFICIENCY.md         ← cost-per-task tracker template, real sample, weekly recommendations
 ├── scoreboard/
@@ -99,6 +112,16 @@ Notes:
 
 No literal Codex CLI / GPT-5-Codex model is present on this machine; the Codex-family row uses an OpenAI GPT model through the OpenCode CLI and records the exact model ID. Paid tokenharbor models require an active plan or wallet balance; when the account balance cannot cover a model the provider returns HTTP 402 (`provider.quota`) and the scoreboard marks that family **BLOCKED** rather than faking a score. Free OpenCode models still run normally.
 
+### Grounded prompt-quality & hallucination benchmark
+
+```bash
+python3 evals/run_grounded_benchmark.py validate
+python3 evals/run_grounded_benchmark.py run --model <provider/model> \
+  --jobs 4 --out evals/grounded/baseline-<date>.json
+```
+
+18 repo-grounded cases with `any`/`none` rubric patterns catch invented paths, IPC names, ports/limits, and failure behavior. See [`grounded/README.md`](grounded/README.md) and the cross-model scoring sheet in [`grounded/SCORING.md`](grounded/SCORING.md).
+
 ### Cost-per-task efficiency tracker
 
 ```bash
@@ -129,3 +152,7 @@ Reads completed `results` (skips `status: "blocked"` probes), maps each task via
 ## Baseline
 
 See [`baselines/context-baseline.md`](baselines/context-baseline.md) for the recorded cold/cached `ox_repo_map` timings, files scanned, repo-map bytes, and `ox_trim_output` byte savings, plus the raw JSON in [`baselines/context-baseline.json`](baselines/context-baseline.json).
+
+## Contributing
+
+Adding a task, grounded case, or scoring run? See [`CONTRIBUTING.md`](CONTRIBUTING.md). Skills are covered in [`../skills/CONTRIBUTING.md`](../skills/CONTRIBUTING.md).

@@ -118,10 +118,14 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
                 if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
+                    let end = pos + 4;
+                    if end > MAX_HEADER_BYTES {
+                        return ParseOutcome::BadRequest("headers too large");
+                    }
+                    header_end = Some(end);
                     break;
                 }
-                if buf.len() > MAX_HEADER_BYTES {
+                if buf.len() >= MAX_HEADER_BYTES {
                     return ParseOutcome::BadRequest("headers too large");
                 }
             }
@@ -138,7 +142,9 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
     let Some(h_end) = header_end else {
         return ParseOutcome::BadRequest("incomplete headers");
     };
-    let head = String::from_utf8_lossy(&buf[..h_end]);
+    let Ok(head) = std::str::from_utf8(&buf[..h_end]) else {
+        return ParseOutcome::BadRequest("invalid utf-8");
+    };
     let mut lines = head.split("\r\n");
     let Some(req_line) = lines.next() else {
         return ParseOutcome::BadRequest("missing request line");
@@ -150,6 +156,12 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
     let Some(raw_path) = parts.next() else {
         return ParseOutcome::BadRequest("missing path");
     };
+    let Some(version) = parts.next() else {
+        return ParseOutcome::BadRequest("missing http version");
+    };
+    if parts.next().is_some() || !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return ParseOutcome::BadRequest("malformed request line");
+    }
     let method = method.to_ascii_uppercase();
     let path = raw_path.split('?').next().unwrap_or("/").to_string();
 
@@ -161,9 +173,21 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
         if headers.len() >= MAX_HEADERS {
             return ParseOutcome::BadRequest("too many headers");
         }
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        let Some((k, v)) = line.split_once(':') else {
+            return ParseOutcome::BadRequest("malformed header");
+        };
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return ParseOutcome::BadRequest("malformed header");
         }
+        if headers.contains_key(&key) {
+            return ParseOutcome::BadRequest(if key == "host" {
+                "duplicate host"
+            } else {
+                "duplicate header"
+            });
+        }
+        headers.insert(key, v.trim().to_string());
     }
 
     if headers
@@ -198,6 +222,9 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
             }
             Err(_) => return ParseOutcome::BadRequest("body read error"),
         }
+    }
+    if body.len() < content_len {
+        return ParseOutcome::BadRequest("incomplete body");
     }
     body.truncate(content_len);
     ParseOutcome::Ok(
@@ -424,5 +451,151 @@ mod tests {
         assert!(host_allowed(Some("localhost:47821"), 47821));
         assert!(!host_allowed(Some("evil.example.com"), 47821));
         assert!(!host_allowed(None, 47821));
+    }
+
+    fn parse_over_tcp(raw: &[u8]) -> ParseOutcome {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = raw.to_vec();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(&payload);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let result = parse_http_request(&mut server);
+        client.join().unwrap();
+        result
+    }
+
+    fn slow_parse_over_tcp(prefix: &[u8], suffix: &[u8]) -> ParseOutcome {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let prefix = prefix.to_vec();
+        let suffix = suffix.to_vec();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(&prefix);
+            std::thread::sleep(Duration::from_millis(650));
+            let _ = stream.write_all(&suffix);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let result = parse_http_request(&mut server);
+        client.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn http_parser_rejects_malformed_framing_and_headers() {
+        // Malformed request lines.
+        assert!(matches!(parse_over_tcp(b""), ParseOutcome::BadRequest(_)));
+        assert!(matches!(
+            parse_over_tcp(b"POST\r\n\r\n"),
+            ParseOutcome::BadRequest(_)
+        ));
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook/only-two\r\n\r\n"),
+            ParseOutcome::BadRequest(_)
+        ));
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/1.1 extra\r\n\r\n"),
+            ParseOutcome::BadRequest(_)
+        ));
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/2.0\r\n\r\n"),
+            ParseOutcome::BadRequest(_)
+        ));
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/1.1\r\nBrokenHeader\r\n\r\n"),
+            ParseOutcome::BadRequest("malformed header")
+        ));
+
+        // Invalid UTF-8 in the request head.
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/1.1\r\nX-Bad: \xff\r\n\r\n"),
+            ParseOutcome::BadRequest("invalid utf-8")
+        ));
+
+        // Duplicate Host and duplicate Content-Length.
+        assert!(matches!(
+            parse_over_tcp(
+                b"POST /hook HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: evil.example\r\n\r\n"
+            ),
+            ParseOutcome::BadRequest("duplicate host")
+        ));
+        assert!(matches!(
+            parse_over_tcp(
+                b"POST /hook HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"
+            ),
+            ParseOutcome::BadRequest("duplicate header")
+        ));
+
+        // Invalid / unsupported framing.
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/1.1\r\nContent-Length: nope\r\n\r\n"),
+            ParseOutcome::BadRequest("invalid content-length")
+        ));
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"),
+            ParseOutcome::BadRequest("chunked encoding not supported")
+        ));
+        let oversized_body = format!(
+            "POST /hook HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        );
+        assert!(matches!(
+            parse_over_tcp(oversized_body.as_bytes()),
+            ParseOutcome::TooLarge
+        ));
+
+        // Oversized header block.
+        let huge_header = format!(
+            "POST /hook HTTP/1.1\r\nX-Big: {}\r\n\r\n",
+            "a".repeat(MAX_HEADER_BYTES)
+        );
+        assert!(matches!(
+            parse_over_tcp(huge_header.as_bytes()),
+            ParseOutcome::BadRequest("headers too large")
+        ));
+
+        // Partial EOF before headers complete or with a truncated body.
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/1.1\r\nHost: 127.0.0.1"),
+            ParseOutcome::BadRequest("incomplete headers")
+        ));
+        assert!(matches!(
+            parse_over_tcp(b"POST /hook HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc"),
+            ParseOutcome::BadRequest("incomplete body")
+        ));
+    }
+
+    #[test]
+    fn http_parser_handles_missing_content_length_and_slow_reads() {
+        let parsed = parse_over_tcp(
+            b"POST /hook/abc?source=test HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        match parsed {
+            ParseOutcome::Ok(method, path, headers, body) => {
+                assert_eq!(method, "POST");
+                assert_eq!(path, "/hook/abc");
+                assert_eq!(headers.get("host").map(String::as_str), Some("127.0.0.1"));
+                assert_eq!(body, "");
+            }
+            _ => panic!("expected valid request"),
+        }
+
+        let parsed = slow_parse_over_tcp(
+            b"POST /hook/abc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n",
+            b"hello",
+        );
+        match parsed {
+            ParseOutcome::Ok(method, path, _headers, body) => {
+                assert_eq!(method, "POST");
+                assert_eq!(path, "/hook/abc");
+                assert_eq!(body, "hello");
+            }
+            _ => panic!("expected slow request to complete"),
+        }
     }
 }

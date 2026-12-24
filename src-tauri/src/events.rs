@@ -2,19 +2,22 @@ use crate::util::now_epoch_ms;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::State;
 
 pub const DEFAULT_EVENT_PORT: u16 = 48125;
 const MAX_BUFFERED_EVENTS: usize = 64;
 const SUBSCRIBER_QUEUE_CAP: usize = 64;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADER_LINES: usize = 32;
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -123,35 +126,121 @@ fn origin_allowed(origin: &str) -> bool {
     )
 }
 
-fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let Ok(cloned) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(cloned);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
-        return;
-    }
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("");
+struct EventRequest {
+    method: String,
+    path: String,
+    host: String,
+    origin: String,
+}
 
-    let mut host_header = String::new();
-    let mut origin_header = String::new();
-    for line in reader.lines().take(32) {
-        let Ok(line) = line else { break };
-        if line.is_empty() {
-            break;
+fn read_http_head(stream: &mut TcpStream) -> Result<Vec<u8>, &'static str> {
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if Instant::now() >= deadline {
+            return Err("request timeout");
         }
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("host") {
-                host_header = v.trim().to_string();
-            } else if k.trim().eq_ignore_ascii_case("origin") {
-                origin_header = v.trim().to_string();
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err("incomplete headers"),
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    if end > MAX_HEADER_BYTES {
+                        return Err("headers too large");
+                    }
+                    buf.truncate(end);
+                    return Ok(buf);
+                }
+                if buf.len() >= MAX_HEADER_BYTES {
+                    return Err("headers too large");
+                }
             }
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => return Err("read error"),
         }
     }
+}
+
+fn parse_event_request(head: &[u8]) -> Result<EventRequest, &'static str> {
+    let head = std::str::from_utf8(head).map_err(|_| "invalid utf-8")?;
+    let mut lines = head.split("\r\n");
+    let req_line = lines.next().ok_or("missing request line")?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().ok_or("missing method")?;
+    let path = parts.next().ok_or("missing path")?;
+    let version = parts.next().ok_or("missing http version")?;
+    if parts.next().is_some() || !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return Err("malformed request line");
+    }
+    if method.is_empty() || path.is_empty() {
+        return Err("malformed request line");
+    }
+
+    let mut host = String::new();
+    let mut origin = String::new();
+    let mut seen_host = false;
+    let mut seen_origin = false;
+    let mut header_count = 0usize;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_LINES {
+            return Err("too many headers");
+        }
+        let (k, v) = line.split_once(':').ok_or("malformed header")?;
+        let key = k.trim();
+        if key.is_empty() {
+            return Err("malformed header");
+        }
+        if key.eq_ignore_ascii_case("host") {
+            if seen_host {
+                return Err("duplicate host");
+            }
+            seen_host = true;
+            host = v.trim().to_string();
+        } else if key.eq_ignore_ascii_case("origin") {
+            if seen_origin {
+                return Err("duplicate origin");
+            }
+            seen_origin = true;
+            origin = v.trim().to_string();
+        }
+    }
+
+    Ok(EventRequest {
+        method: method.to_ascii_uppercase(),
+        path: path.to_string(),
+        host,
+        origin,
+    })
+}
+
+fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
+    let request = read_http_head(&mut stream).and_then(|head| parse_event_request(&head));
+    let EventRequest {
+        method,
+        path,
+        host: host_header,
+        origin: origin_header,
+    } = match request {
+        Ok(req) => req,
+        Err(_) => {
+            let _ = stream.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
+    };
 
     if !host_header.is_empty() && !host_allowed(&host_header, port) {
         let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -406,5 +495,57 @@ mod tests {
         publish("test_event", "tester", json!({ "ok": true }));
         let recent = snapshot_recent(5);
         assert!(recent.iter().any(|e| e.kind == "test_event" && e.actor == "tester"));
+    }
+
+    fn read_over_tcp(raw: &[u8]) -> Result<EventRequest, &'static str> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = raw.to_vec();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(&payload);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let result = read_http_head(&mut server).and_then(|head| parse_event_request(&head));
+        client.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn event_http_parser_rejects_malformed_inputs() {
+        assert!(read_over_tcp(b"").is_err());
+        assert!(read_over_tcp(b"GET\r\n\r\n").is_err());
+        assert!(read_over_tcp(b"GET /events\r\n\r\n").is_err());
+        assert!(read_over_tcp(b"GET /events HTTP/1.1 extra\r\n\r\n").is_err());
+        assert!(read_over_tcp(b"GET /events HTTP/2.0\r\n\r\n").is_err());
+        assert!(read_over_tcp(b"GET /events HTTP/1.1\r\nBroken\r\n\r\n").is_err());
+        assert!(read_over_tcp(b"GET /events HTTP/1.1\r\nHost: \xff\r\n\r\n").is_err());
+        assert!(read_over_tcp(b"GET /events HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n").is_err());
+        let huge = format!("GET /events HTTP/1.1\r\nX-Big: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES));
+        assert!(read_over_tcp(huge.as_bytes()).is_err());
+        // Partial EOF without header terminator.
+        assert!(read_over_tcp(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1").is_err());
+    }
+
+    #[test]
+    fn event_http_parser_handles_slow_reads() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1:48125\r\n");
+            std::thread::sleep(Duration::from_millis(650));
+            let _ = stream.write_all(b"\r\n");
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let req = read_http_head(&mut server)
+            .and_then(|head| parse_event_request(&head))
+            .expect("slow request should complete before deadline");
+        client.join().unwrap();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/events");
+        assert_eq!(req.host, "127.0.0.1:48125");
     }
 }

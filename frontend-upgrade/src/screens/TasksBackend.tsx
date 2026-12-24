@@ -475,7 +475,10 @@ export default function TasksBackend({
         selectId: taskId,
         notice: `Saved progress for “${label}”.`,
       };
-    }, activeWorkspace).catch(() => {});
+    }, activeWorkspace).catch((reason) => {
+      // commitTasks already sets actionError; surface any rejection it could not.
+      if (workspaceRef.current === activeWorkspace) setActionError(String(reason));
+    });
   }
 
   function moveTask(taskId: string, status: TaskStatus) {
@@ -489,7 +492,9 @@ export default function TasksBackend({
         selectId: taskId,
         notice: `Moved task to ${taskStatusLabel(status)}.`,
       };
-    }, activeWorkspace).catch(() => {});
+    }, activeWorkspace).catch((reason) => {
+      if (workspaceRef.current === activeWorkspace) setActionError(String(reason));
+    });
   }
 
   function duplicateTask(taskId: string) {
@@ -504,7 +509,9 @@ export default function TasksBackend({
         selectId: copy.id,
         notice: `Duplicated “${source.title}”.`,
       };
-    }, activeWorkspace).catch(() => {});
+    }, activeWorkspace).catch((reason) => {
+      if (workspaceRef.current === activeWorkspace) setActionError(String(reason));
+    });
   }
 
   if (!workspaceId) {

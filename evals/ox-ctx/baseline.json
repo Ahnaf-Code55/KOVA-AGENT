@@ -1,0 +1,53 @@
+{
+  "benchmark": "ox-ctx-regression",
+  "date": "2026-12-24",
+  "binary": "/home/ifat/Documents/Documents/OQVIAN/OFFICE-X/src-tauri/target/debug/ox-ctx",
+  "repo": "/home/ifat/Documents/Documents/OQVIAN/OFFICE-X",
+  "os": "Linux 6.18.66-2-cachyos-lts x86_64",
+  "thresholds": {
+    "repo_map_min_files": 50,
+    "repo_map_cache_speedup_min": 1.0,
+    "symbol_min_hits": 1,
+    "symbol_expected_files": {
+      "relay_status": "relay.rs",
+      "checkpoint_restore": "checkpoint.rs",
+      "ox_trim_output": "context.rs"
+    },
+    "trim_min_saved_pct": 50.0,
+    "trim_leaves_diagnostics": "error["
+  },
+  "repo_map": {
+    "cold_ms": 18.05,
+    "cached_ms": 9.5,
+    "cache_speedup": 1.9,
+    "files_scanned": 167,
+    "bytes": 11760,
+    "truncated": true
+  },
+  "symbol_search": {
+    "queries": {
+      "relay_status": {
+        "hits": 1,
+        "ms": 56.02,
+        "has_expected_file": true
+      },
+      "checkpoint_restore": {
+        "hits": 4,
+        "ms": 13.34,
+        "has_expected_file": true
+      },
+      "ox_trim_output": {
+        "hits": 1,
+        "ms": 12.34,
+        "has_expected_file": true
+      }
+    }
+  },
+  "trim_output": {
+    "original_bytes": 2371,
+    "trimmed_bytes": 196,
+    "saved_pct": 91.73,
+    "diagnostics_kept": true
+  },
+  "failures": []
+}

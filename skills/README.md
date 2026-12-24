@@ -2,7 +2,9 @@
 
 Reusable markdown workflows for coding agents working in **KOVA AGENT** (or any repo that installs the `ox-ctx` MCP server). Each skill follows the [Agent Skills](https://agentskills.io) folder layout: a `SKILL.md` file with YAML frontmatter (`name`, `description`) followed by a deterministic workflow.
 
-Owner: `@hsaif2208-a11y` (Skills/Evals Lab & Automations lane — `skills/`, `evals/`, `automations/`, `docs/DESKTOP-CONTROL.md`). See [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4) and the [Team Charter](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/5).
+Owner: `@hsaif2208-a11y` (Skills/Evals Lab & Automations lane - `skills/`, `evals/`, `automations/`, `docs/DESKTOP-CONTROL.md`). See [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4) and the [Team Charter](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/5).
+
+**Issue #4 closeout:** all checklist deliverables are complete and mapped to merged PRs + evidence in [`ISSUE-4-CLOSEOUT.md`](ISSUE-4-CLOSEOUT.md); remaining follow-ups are tracked in Issues #66 and #67.
 
 ## Included skills
 
@@ -12,6 +14,8 @@ Owner: `@hsaif2208-a11y` (Skills/Evals Lab & Automations lane — `skills/`, `ev
 | **Multi-file refactoring** | [`multi-file-refactoring/SKILL.md`](multi-file-refactoring/SKILL.md) | A change spans several files/modules and must preserve behavior while staying reviewable. |
 | **PR review** | [`pr-review/SKILL.md`](pr-review/SKILL.md) | Reviewing a pull request or diff for correctness, security, tests, and lane ownership. |
 | **Release notes** | [`release-notes/SKILL.md`](release-notes/SKILL.md) | Drafting release notes and bumping versions by `+0.0.1` from merged PRs/commits. |
+| **Rust check** | [`rust-check/SKILL.md`](rust-check/SKILL.md) | Verifying `src-tauri/` edits with `cargo test`, clippy (`-D warnings`), and `ox-ctx` build checks. |
+| **Frontend a11y audit** | [`frontend-a11y-audit/SKILL.md`](frontend-a11y-audit/SKILL.md) | Auditing `frontend-upgrade/` screens for keyboard flow, labels, live regions, contrast, and motion. |
 
 ## Install / use
 
@@ -32,3 +36,7 @@ Do not commit secrets, API keys, or machine-specific absolute paths into a skill
 5. **Verify, don't assume.** Rust edits: `cargo test --manifest-path src-tauri/Cargo.toml`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings`, `cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx`. Frontend edits: `npm --prefix frontend-upgrade run build` and `npm --prefix frontend-upgrade test`. Never report a check as passing unless you ran it on the final diff.
 6. **Leave a trail.** Record durable lessons with `ox_reflect` (or `harness_reflection_add`) and hand off with a compact summary: what changed, what was verified, what is still open.
 7. **Never commit secrets.** Secrets belong in the OS keychain / `0o600` vault; redact tokens, keys, and personal data from logs and PR evidence.
+
+## Contributing
+
+Adding or editing a skill? See [`CONTRIBUTING.md`](CONTRIBUTING.md). Eval tasks and benchmark cases are covered in [`../evals/CONTRIBUTING.md`](../evals/CONTRIBUTING.md).
