@@ -1,0 +1,131 @@
+/*
+ * KOVA AGENT v1.0 design tokens — single source of truth for the shell and
+ * every screen. Light is the default; [data-theme="dark"] overrides it.
+ * Screen-scoped v1 CSS layers intentionally keep var(--token, fallback)
+ * declarations so they degrade cleanly during upgrades.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Typography */
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font: var(--font-sans);
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 26px;
+  --text-3xl: 34px;
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+
+  /* Core palette — graphite + teal KOVA identity */
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --line: #d9dedc;
+  --line-soft: color-mix(in srgb, var(--line) 62%, transparent);
+  --text: #202927;
+  --muted: #56635f;
+  --accent: #21675b;
+  --accent-ink: #ffffff;
+  --soft: #dcece7;
+  --hover: #e9eeeb;
+  --focus: #21675b;
+
+  /* Shell surfaces */
+  --rail: #e7eeeb;
+  --sidebar: #eff3f0;
+  --shell-active: #dce7e1;
+  --shell-line: #d4dfd9;
+  --shell-ink: #283832;
+  --shell-muted: #52645b;
+  --shell-mark: #21675b;
+
+  /* Status accents */
+  --success: #157a3b;
+  --success-bg: #e5f5e8;
+  --warning: #8a5a0a;
+  --warning-bg: #fbf0d8;
+  --danger: #b42318;
+  --danger-bg: #fdebe9;
+  --info: #1c4e9c;
+  --info-bg: #e8f0fb;
+
+  /* Elevation */
+  --shadow-xs: 0 1px 2px rgba(11, 12, 14, 0.05);
+  --shadow-sm: 0 1px 3px rgba(11, 12, 14, 0.07), 0 1px 2px rgba(11, 12, 14, 0.04);
+  --shadow-md: 0 8px 24px rgba(11, 12, 14, 0.08), 0 1px 3px rgba(11, 12, 14, 0.05);
+  --shadow-lg: 0 20px 50px rgba(11, 12, 14, 0.14), 0 2px 8px rgba(11, 12, 14, 0.06);
+  --shadow-pop: 0 16px 40px rgba(11, 12, 14, 0.16), 0 2px 6px rgba(11, 12, 14, 0.08);
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 280ms;
+
+  /* Shell geometry */
+  --topbar-height: 58px;
+  --rail-width: 58px;
+  --sidebar-width: 171px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #111416;
+  --surface: #191d20;
+  --line: #303639;
+  --text: #e8ebec;
+  --muted: #a2aaae;
+  --accent: #8fd4c8;
+  --accent-ink: #0b1514;
+  --soft: #243c39;
+  --hover: #252b2e;
+  --focus: #8fd4c8;
+
+  --rail: #181c1f;
+  --sidebar: #101416;
+  --shell-active: #263033;
+  --shell-line: #2b3235;
+  --shell-ink: #d7dddf;
+  --shell-muted: #98a3a7;
+  --shell-mark: #8fd4c8;
+
+  --success: #7de2a4;
+  --success-bg: #123020;
+  --warning: #f4c15d;
+  --warning-bg: #33270f;
+  --danger: #ff9b90;
+  --danger-bg: #3a1715;
+  --info: #94b8ff;
+  --info-bg: #14243d;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.4);
+}
