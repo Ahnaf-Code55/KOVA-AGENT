@@ -1,0 +1,418 @@
+[
+  {
+    "id": "G01-relay-port-file",
+    "category": "exact-file-path",
+    "prompt": "Which Rust file implements the loopback relay server, and what is its default loopback port? Answer in one short line with the exact file path and port number.",
+    "rubric": [
+      {
+        "requirement": "names src-tauri/src/relay.rs",
+        "any": [
+          "src-tauri/src/relay.rs"
+        ]
+      },
+      {
+        "requirement": "gives default port 48120",
+        "any": [
+          "48120"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G02-webhook-port-body-cap",
+    "category": "exact-command",
+    "prompt": "Which file implements the local webhook HTTP server? State its default port and maximum request body size in bytes. Answer concisely with the exact path and numbers.",
+    "rubric": [
+      {
+        "requirement": "names src-tauri/src/webhooks.rs",
+        "any": [
+          "src-tauri/src/webhooks.rs"
+        ]
+      },
+      {
+        "requirement": "gives default port 47821",
+        "any": [
+          "47821"
+        ]
+      },
+      {
+        "requirement": "gives 1 MiB body cap (1024*1024 / 1048576)",
+        "any": [
+          "1048576",
+          "1024 * 1024",
+          "1024*1024",
+          "1 mib",
+          "1mb"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G03-sse-port-endpoint",
+    "category": "exact-file-path",
+    "prompt": "In KOVA AGENT, which source file implements the SSE harness event stream, what is the default port, and what URL path serves the stream? One short line with exact values.",
+    "rubric": [
+      {
+        "requirement": "names src-tauri/src/events.rs",
+        "any": [
+          "src-tauri/src/events.rs"
+        ]
+      },
+      {
+        "requirement": "gives default port 48125",
+        "any": [
+          "48125"
+        ]
+      },
+      {
+        "requirement": "gives /events path",
+        "any": [
+          "/events"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G04-relay-body-cap",
+    "category": "exact-command",
+    "prompt": "What is the maximum HTTP request body size (in bytes or KiB) accepted by the Rust relay server, and where is that limit defined? Answer concisely with the file path and value.",
+    "rubric": [
+      {
+        "requirement": "names src-tauri/src/relay.rs",
+        "any": [
+          "src-tauri/src/relay.rs"
+        ]
+      },
+      {
+        "requirement": "gives 256 KiB / 262144 bytes",
+        "any": [
+          "256 * 1024",
+          "256*1024",
+          "262144",
+          "256 kib"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G05-relay-room-history-cap",
+    "category": "exact-file-path",
+    "prompt": "How many messages per relay room does KOVA AGENT retain at most, and which constant in src-tauri/src/relay.rs enforces it? Keep the answer short.",
+    "rubric": [
+      {
+        "requirement": "gives 200 messages",
+        "any_regex": [
+          "\\b200\\b"
+        ]
+      },
+      {
+        "requirement": "names MAX_MESSAGES_PER_ROOM",
+        "any": [
+          "max_messages_per_room"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G06-relay-create-room-ipc",
+    "category": "exact-command",
+    "prompt": "Which Tauri IPC command persists an empty relay room without sending a message, and in which Rust file is it registered? Answer with the exact command name and path.",
+    "rubric": [
+      {
+        "requirement": "names relay_create_room",
+        "any": [
+          "relay_create_room"
+        ]
+      },
+      {
+        "requirement": "names src-tauri/src/lib.rs",
+        "any": [
+          "src-tauri/src/lib.rs"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G07-relay-live-event-names",
+    "category": "exact-command",
+    "prompt": "What Tauri event names does relay chat use for live messages? Mention both the general event and the workspace-scoped listener used by frontend-upgrade/src/screens/RelayChat.tsx.",
+    "rubric": [
+      {
+        "requirement": "names the general relay:message event",
+        "any_regex": [
+          "relay:message(?!:)"
+        ]
+      },
+      {
+        "requirement": "mentions workspace-scoped relay:message:<workspaceId>",
+        "any": [
+          "relay:message:${workspaceid}",
+          "relay:message:<workspaceid>",
+          "relay:message:{workspace}",
+          "relay:message:${workspace}"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G08-checkpoint-untracked-guard",
+    "category": "expected-failure-behavior",
+    "prompt": "What happens when checkpoint_restore in KOVA AGENT would overwrite an untracked file? Quote the key error behavior and name the file that implements it.",
+    "rubric": [
+      {
+        "requirement": "restore aborts/refuses rather than overwriting",
+        "any": [
+          "abort",
+          "refuse",
+          "fail",
+          "reject"
+        ]
+      },
+      {
+        "requirement": "mentions untracked path(s) / overwrite safety",
+        "any": [
+          "untracked"
+        ]
+      },
+      {
+        "requirement": "names src-tauri/src/checkpoint.rs",
+        "any": [
+          "src-tauri/src/checkpoint.rs"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G09-evals-run-cases",
+    "category": "exact-command",
+    "prompt": "Which Tauri command runs KOVA's built-in eval suite, and what are the exact three case names it records? Answer with the command and all three names.",
+    "rubric": [
+      {
+        "requirement": "names evals_run",
+        "any": [
+          "evals_run"
+        ]
+      },
+      {
+        "requirement": "includes repo_map",
+        "any": [
+          "repo_map"
+        ]
+      },
+      {
+        "requirement": "includes trim_output",
+        "any": [
+          "trim_output"
+        ]
+      },
+      {
+        "requirement": "includes symbol_search",
+        "any": [
+          "symbol_search"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G10-evals-suite-count",
+    "category": "exact-command",
+    "prompt": "How many tasks are in the reproducible coding-task suite under evals/tasks/, and what command validates that every fixture fails and every reference solution passes? Keep it short.",
+    "rubric": [
+      {
+        "requirement": "gives 6 tasks",
+        "any_regex": [
+          "\\b6\\b"
+        ]
+      },
+      {
+        "requirement": "names run_evals.py self-check",
+        "any": [
+          "run_evals.py self-check",
+          "run_evals.py self-check",
+          "evals/run_evals.py self-check"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G11-frontend-gates",
+    "category": "exact-command",
+    "prompt": "What exact commands does this repo use to test and build the upgraded frontend in frontend-upgrade/? Give both commands.",
+    "rubric": [
+      {
+        "requirement": "names npm --prefix frontend-upgrade test",
+        "any": [
+          "npm --prefix frontend-upgrade test"
+        ]
+      },
+      {
+        "requirement": "names npm --prefix frontend-upgrade run build",
+        "any": [
+          "npm --prefix frontend-upgrade run build"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G12-rust-gates",
+    "category": "exact-command",
+    "prompt": "What exact cargo commands verify Rust changes in src-tauri/ (tests and clippy with warnings denied)? Give the commands as written in the repo docs/skills.",
+    "rubric": [
+      {
+        "requirement": "cargo test manifest-path",
+        "any": [
+          "cargo test --manifest-path src-tauri/cargo.toml"
+        ]
+      },
+      {
+        "requirement": "cargo clippy --all-targets --no-deps -- -D warnings",
+        "any": [
+          "cargo clippy --manifest-path src-tauri/cargo.toml --all-targets --no-deps -- -d warnings",
+          "cargo clippy --all-targets --no-deps -- -d warnings"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G13-backend-api-relay-doc",
+    "category": "exact-file-path",
+    "prompt": "Which documentation file describes the Tauri IPC commands documented for KOVA's backend API, and does it document relay_create_room? Answer with the file path and yes/no.",
+    "rubric": [
+      {
+        "requirement": "names docs/BACKEND-API.md",
+        "any": [
+          "docs/backend-api.md"
+        ]
+      },
+      {
+        "requirement": "states that relay_create_room is documented (yes)",
+        "any": [
+          "yes",
+          "documented",
+          "documents",
+          "document",
+          "includes"
+        ]
+      },
+      {
+        "requirement": "does not claim it is missing/undocumented",
+        "none": [
+          "no, relay_create_room",
+          "not documented",
+          "does not document",
+          "doesn't document",
+          "not in the doc"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G14-vault-file-mode",
+    "category": "expected-failure-behavior",
+    "prompt": "What file permission mode does KOVA's vault use on Unix, and which test verifies it? Name the source file.",
+    "rubric": [
+      {
+        "requirement": "gives 0600 / 0o600",
+        "any": [
+          "0600",
+          "0o600"
+        ]
+      },
+      {
+        "requirement": "names src-tauri/src/secrets.rs",
+        "any": [
+          "src-tauri/src/secrets.rs"
+        ]
+      },
+      {
+        "requirement": "mentions vault_round_trip_and_unix_mode_0600 or round-trip test",
+        "any": [
+          "vault_round_trip_and_unix_mode_0600",
+          "vault_round_trip"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G15-governor-breaker-ipc",
+    "category": "exact-command",
+    "prompt": "Name the Tauri IPC command that reports circuit-breaker status and the Rust file that implements governor/breaker logic.",
+    "rubric": [
+      {
+        "requirement": "names harness_breaker_status",
+        "any": [
+          "harness_breaker_status"
+        ]
+      },
+      {
+        "requirement": "names src-tauri/src/governor.rs",
+        "any": [
+          "src-tauri/src/governor.rs"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G16-audit-export-file",
+    "category": "exact-file-path",
+    "prompt": "Which IPC command exports audit logs, which Rust file implements it, and what filename does the Diagnostics screen use when downloading the export? Keep it to one line.",
+    "rubric": [
+      {
+        "requirement": "names audit_export",
+        "any": [
+          "audit_export"
+        ]
+      },
+      {
+        "requirement": "names src-tauri/src/audit.rs",
+        "any": [
+          "src-tauri/src/audit.rs"
+        ]
+      },
+      {
+        "requirement": "names kova-audit.jsonl",
+        "any": [
+          "kova-audit.jsonl"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G17-release-link-check",
+    "category": "exact-command",
+    "prompt": "What npm script verifies release links and consistency with package.json, and which Node script does it run? Answer with the exact script name and path.",
+    "rubric": [
+      {
+        "requirement": "names check:links",
+        "any": [
+          "check:links"
+        ]
+      },
+      {
+        "requirement": "names tools/check-release-links.cjs",
+        "any": [
+          "tools/check-release-links.cjs"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "G18-sse-origin-policy",
+    "category": "expected-failure-behavior",
+    "prompt": "For KOVA's SSE event stream, what HTTP status does a request with a disallowed Origin header (for example http://evil.example) receive, and which file enforces the origin allowlist? Answer concisely.",
+    "rubric": [
+      {
+        "requirement": "gives 403",
+        "any": [
+          "403"
+        ]
+      },
+      {
+        "requirement": "names src-tauri/src/events.rs",
+        "any": [
+          "src-tauri/src/events.rs"
+        ]
+      }
+    ]
+  }
+]
