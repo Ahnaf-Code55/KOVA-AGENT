@@ -35,7 +35,7 @@
   position: relative;
   display: grid;
   width: 100%;
-  height: calc(100vh - 66px);
+  height: calc(100vh - var(--topbar-height, 58px));
   min-height: 620px;
   overflow: hidden;
   background: var(--ox-bg);
@@ -2357,7 +2357,7 @@
 @media (max-width: 1180px) {
   .ox-screen {
     height: auto;
-    min-height: calc(100vh - 66px);
+    min-height: calc(100vh - var(--topbar-height, 58px));
     overflow: visible;
   }
 
@@ -2376,7 +2376,7 @@
 
   .ox-tasks-main,
   .ox-ai-main {
-    height: min(760px, calc(100vh - 66px));
+    height: min(760px, calc(100vh - var(--topbar-height, 58px)));
     min-height: 580px;
   }
 

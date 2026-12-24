@@ -11,6 +11,7 @@ import Governor from './screens/Governor';
 import Evals from './screens/Evals';
 import { isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
+import './tokens.css';
 import './style.css';
 import './shell.css';
 import './polish.css';
@@ -19,6 +20,7 @@ import FloatingAgent from './FloatingAgent';
 import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
+import kovaLogo from './assets/kova-logo.png';
 import './screens/settings.css';
 import People from './screens/People';
 import Report from './screens/Report';
@@ -42,6 +44,8 @@ const paths: Record<string, string> = {
   activity: 'M3 12h4l3-8 4 16 3-8h4',
   settings: 'M12 3l3 2 4 1 1 4 2 2-2 3-1 4-4 1-3 2-3-2-4-1-1-4-2-3 2-2 1-4 4-1z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
   search: 'M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
+  sun: 'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10 M12 1v3 M12 20v3 M4.2 4.2l2.1 2.1 M17.7 17.7l2.1 2.1 M19.8 4.2l-2.1 2.1 M6.3 17.7l-2.1 2.1',
+  moon: 'M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5 8.5 8.5 0 1 0 20.5 14.6Z',
 };
 function Icon({ name }: { name: string }) {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] ?? paths.grid} /></svg>;
@@ -62,6 +66,12 @@ function App() {
   const [sidebarHidden,setSidebarHidden] = useState(() => safeGetItem('kova-sidebar-hidden') === 'true');
   const [paletteOpen,setPaletteOpen] = useState(false);
   const [shortcutsOpen,setShortcutsOpen] = useState(false);
+  function toggleTheme() {
+    const next = theme === 'light' ? 'dark' : 'light';
+    setTheme(next);
+    safeSetItem('office-x-theme', next);
+    setMenu(false);
+  }
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isShortcutsHelpTrigger(e)) { e.preventDefault(); if (!e.repeat) setShortcutsOpen(true); return; }
@@ -78,11 +88,11 @@ function App() {
   return <div className="app" data-theme={theme} data-sidebar-hidden={sidebarHidden}>
     <a className="skip-link" href="#kova-main-content">Skip to content</a>
     <nav className="app-rail" aria-label="Workspace areas">
-      <button className="rail-logo" aria-label="KOVA home" onClick={()=>setSection('KOVA Agent')}>K</button>
+      <button className="rail-logo" aria-label="KOVA home" title="KOVA home" onClick={()=>setSection('KOVA Agent')}><img src={kovaLogo} alt="" width={30} height={30}/></button>
       {sidebarHidden && <button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>}
       {groups.map(group=><button key={group.name} title={group.name} aria-label={group.name} aria-pressed={group.pages.includes(section)} onClick={()=>setSection(group.pages[0])}><Icon name={group.icon}/></button>)}
       <div className="rail-bottom"><button title="Search pages" aria-label="Search pages" onClick={()=>setPaletteOpen(true)}><Icon name="search"/></button>
-      <div className="profile rail-profile"><button title="Profile and theme" aria-label="Profile and theme" aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="rail-avatar"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span></button>{menu && <div className="menu"><strong>KOVA Agent</strong><button onClick={()=>{changeBot(!botEnabled);setMenu(false);}}>{botEnabled ? 'Hide agent bot' : 'Show agent bot'}</button><button onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button><button onClick={()=>{setTheme(theme==='light'?'dark':'light');safeSetItem('office-x-theme',theme==='light'?'dark':'light');setMenu(false)}}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div></div>
+      <div className="profile rail-profile"><button title="Profile and theme" aria-label="Profile and theme" aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="rail-avatar"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span></button>{menu && <div className="menu"><strong>KOVA Agent</strong><button onClick={()=>{changeBot(!botEnabled);setMenu(false);}}>{botEnabled ? 'Hide agent bot' : 'Show agent bot'}</button><button onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button><button onClick={toggleTheme}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div></div>
     </nav>
     <aside className="app-sidebar" id="kova-sidebar" hidden={sidebarHidden}>
       <div className="sidebar-brand"><div><strong>KOVA</strong><span>Agent workspace</span></div><button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
@@ -92,7 +102,17 @@ function App() {
       </div>
     </aside>
     <div className="shell-content">
-
+    <header className="shell-top">
+      <div className="shell-breadcrumb"><span>{groups.find(g=>g.pages.includes(section))?.name ?? 'Workspace'}</span><span aria-hidden="true">/</span><strong>{section}</strong></div>
+      <div className="shell-top-actions">
+        <button type="button" className="shell-search-trigger" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}>
+          <Icon name="search"/><span>Search pages</span><kbd>Ctrl K</kbd>
+        </button>
+        <button type="button" className="shell-icon-btn" aria-label={`Switch to ${theme==='light'?'dark':'light'} mode`} title={`Switch to ${theme==='light'?'dark':'light'} mode`} onClick={toggleTheme}>
+          <Icon name={theme==='light'?'moon':'sun'}/>
+        </button>
+      </div>
+    </header>
     <div className="screen-container" id="kova-main-content" tabIndex={-1}>
       <div hidden={section !== 'Workspace settings'} className="kova-diagnostics kova-settings">
         <header className="settings-heading"><div><h1>Workspace settings</h1><p>Choose the workspace used by KOVA’s connected screens</p></div></header>
@@ -121,7 +141,7 @@ function App() {
     </div>
     {section==='KOVA Agent' && <main className="agent-home chat-home">
       <div className="chat-home-inner">
-        <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent">K</span></div>
+        <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span></div>
         <HomeComposer draft={homeDraft} setDraft={setHomeDraft} onNavigate={setSection} onHideBot={()=>changeBot(false)} />
       </div>
     </main>}

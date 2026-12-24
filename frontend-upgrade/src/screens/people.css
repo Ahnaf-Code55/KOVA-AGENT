@@ -19,7 +19,7 @@
   --people-card-shadow: 0 1px 2px rgba(9, 17, 38, 0.04);
 
   display: grid;
-  min-height: calc(100vh - 66px);
+  min-height: calc(100vh - var(--topbar-height, 58px));
   width: 100%;
   background: var(--bg);
   color: var(--text);
