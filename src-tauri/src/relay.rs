@@ -182,11 +182,7 @@ fn ensure_room(conn: &Connection, workspace_id: &str, room_id: &str) -> Result<(
     Ok(())
 }
 
-fn create_room(
-    db: &Mutex<Connection>,
-    workspace_id: &str,
-    room_id: &str,
-) -> Result<(), String> {
+fn create_room(db: &Mutex<Connection>, workspace_id: &str, room_id: &str) -> Result<(), String> {
     if !valid_workspace_id(workspace_id) {
         return Err("invalid workspace id".to_string());
     }
@@ -568,12 +564,13 @@ pub fn relay_send_message(
     sender: String,
     body: String,
 ) -> Result<RelayMessage, String> {
-let msg = push_room_message(&state.db, &workspace_id, &room_id, &sender, &body)?;
-let _ = app.emit(
-    format!("relay:message:{workspace_id}").as_str(),
-    msg.clone(),
-);
-Ok(msg)
+    let msg = push_room_message(&state.db, &workspace_id, &room_id, &sender, &body)?;
+    let _ = app.emit(
+        format!("relay:message:{workspace_id}").as_str(),
+        msg.clone(),
+    );
+    let _ = app.emit("relay:message", msg.clone());
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -688,6 +685,7 @@ pub fn relay_start(
                                         format!("relay:message:{workspace}").as_str(),
                                         msg.clone(),
                                     );
+                                    let _ = app.emit("relay:message", msg.clone());
                                     send_json(
                                         &mut stream,
                                         "202 Accepted",
@@ -1146,20 +1144,14 @@ mod tests {
         assert!(request_over_tcp(b"GET / HTTP/1.1\r\nX-Bad: \xff\r\n\r\n").is_none());
 
         // Duplicate Host and duplicate Content-Length are rejected.
-        assert!(request_over_tcp(
-            b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"
-        )
-        .is_none());
+        assert!(request_over_tcp(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n").is_none());
         assert!(request_over_tcp(
             b"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"
         )
         .is_none());
 
         // Invalid / oversized Content-Length.
-        assert!(request_over_tcp(
-            b"POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n"
-        )
-        .is_none());
+        assert!(request_over_tcp(b"POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n").is_none());
         let oversized = format!(
             "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
             MAX_BODY_BYTES + 1
@@ -1167,19 +1159,18 @@ mod tests {
         assert!(request_over_tcp(oversized.as_bytes()).is_none());
 
         // Unsupported transfer encoding / oversized headers.
-        assert!(request_over_tcp(
-            b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
-        )
-        .is_some());
-        let huge_header = format!("GET / HTTP/1.1\r\nX-Big: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES));
+        assert!(
+            request_over_tcp(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").is_some()
+        );
+        let huge_header = format!(
+            "GET / HTTP/1.1\r\nX-Big: {}\r\n\r\n",
+            "a".repeat(MAX_HEADER_BYTES)
+        );
         assert!(request_over_tcp(huge_header.as_bytes()).is_none());
 
         // Partial EOF before headers complete or with a truncated body.
         assert!(request_over_tcp(b"GET / HTTP/1.1\r\nHost: 127.0.0.1").is_none());
-        assert!(request_over_tcp(
-            b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc"
-        )
-        .is_none());
+        assert!(request_over_tcp(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc").is_none());
     }
 
     #[test]
@@ -1310,7 +1301,10 @@ mod fuzz_and_concurrency_tests {
             if id == "CON" {
                 continue;
             }
-            assert!(!valid_workspace_id(id), "workspace should be invalid: {id:?}");
+            assert!(
+                !valid_workspace_id(id),
+                "workspace should be invalid: {id:?}"
+            );
             assert!(!valid_room_id(id), "room should be invalid: {id:?}");
         }
         // Reserved names are accepted but harmless (no path/scope meaning):
@@ -1365,7 +1359,9 @@ mod fuzz_and_concurrency_tests {
             .query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))
             .unwrap();
         let unique: i64 = conn
-            .query_row("SELECT COUNT(DISTINCT id) FROM relay_messages", [], |r| r.get(0))
+            .query_row("SELECT COUNT(DISTINCT id) FROM relay_messages", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(total, (THREADS * PER) as i64, "message dropped");
         assert_eq!(unique, total, "duplicate message ids");
