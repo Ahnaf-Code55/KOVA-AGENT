@@ -786,8 +786,8 @@ function TasksDemo({ workspace }: TasksScreenProps) {
     <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace}>
       <aside className="ox-tasks-side" aria-label={isCompany ? 'Company departments' : 'Personal lists'}>
         <div className="ox-side-head">
-          <h1>{isCompany ? 'Company operations' : 'Personal workspace'}</h1>
-          <p>{isCompany ? 'OQVIAN operations' : 'Private tasks and reminders'}</p>
+          <h1>Tasks</h1>
+          <p>Task filters</p>
         </div>
         <hr className="ox-rule" />
         <h2 className="ox-side-label">{areaHeading}</h2>

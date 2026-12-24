@@ -38,7 +38,7 @@ function readSavedSender(): string {
 
 type StatusAction = 'start' | 'stop';
 
-export default function RelayChat({ workspaceId }: { workspaceId: string | null }) {
+export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImported }: { workspaceId: string | null; incomingDraft?: string; onDraftImported?: () => void }) {
   const available = isTauri();
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [statusLoadError, setStatusLoadError] = useState('');
@@ -73,6 +73,11 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
   const sending = roomKey ? !!chat.sending[roomKey] : false;
   const sendError = roomKey ? chat.sendErrors[roomKey] ?? '' : '';
   const body = roomKey ? chat.drafts[roomKey] ?? '' : '';
+  useEffect(() => {
+    if (!incomingDraft || !workspaceId || !selectedRoom || chat.workspaceId !== workspaceId || body) return;
+    dispatch({ type: 'draft_changed', workspaceId, roomId: selectedRoom, value: incomingDraft });
+    onDraftImported?.();
+  }, [incomingDraft, workspaceId, selectedRoom, chat.workspaceId, body, onDraftImported]);
 
   // UI-only state resets when the active workspace changes; per-room caches and
   // drafts stay keyed by (workspace, room) inside the reducer.
