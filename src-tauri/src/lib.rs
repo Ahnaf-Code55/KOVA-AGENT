@@ -173,6 +173,7 @@ pub fn run() {
             relay::relay_start,
             relay::relay_stop,
             relay::relay_list_rooms,
+            relay::relay_create_room,
             relay::relay_list_messages,
             relay::relay_send_message,
         ])
