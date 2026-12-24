@@ -67,7 +67,20 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
            participants TEXT NOT NULL DEFAULT '[]',
            notes        TEXT NOT NULL DEFAULT '',
            created_at   INTEGER NOT NULL
-         );",
+         );
+
+         CREATE TABLE IF NOT EXISTS groups (
+           workspace_id TEXT NOT NULL,
+           id           TEXT NOT NULL,
+           name         TEXT NOT NULL,
+           room_id      TEXT NOT NULL,
+           members      TEXT NOT NULL DEFAULT '[]',
+           created_at   INTEGER NOT NULL,
+           updated_at   INTEGER NOT NULL,
+           PRIMARY KEY (workspace_id, id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_groups_workspace
+           ON groups(workspace_id, updated_at DESC);",
     )
 }
 
@@ -566,9 +579,465 @@ pub fn meetings_add_note(
     Ok(updated > 0)
 }
 
+// ---------------------------------------------------------------------------
+// Shared groups (Issue #161)
+//
+// A group is a named roster tied to one relay room: group name + room id +
+// typed (person | agent) member ids, all scoped to a workspace.
+//
+// Contract decision: membership is INFORMATIONAL. It records who belongs to the
+// group and which room they meet in; it does NOT gate relay access, and rooms
+// stay workspace-visible exactly as before. Agents "join" by being listed as an
+// `agent` member of the group whose `roomId` they answer in; agents respond in
+// that room through the normal relay path. Enforcing access (only members may
+// post/read) is deliberately deferred until the frontend integrates this
+// contract and the team agrees to flip it on — see docs/BACKEND-API.md §7.
+// ---------------------------------------------------------------------------
+
+const MAX_GROUP_MEMBERS: usize = 64;
+const MAX_GROUP_NAME_CHARS: usize = 120;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupMember {
+    pub kind: String, // "person" | "agent"
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRecord {
+    pub workspace_id: String,
+    pub id: String,
+    pub name: String,
+    pub room_id: String,
+    pub members: Vec<GroupMember>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn clean_group_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > MAX_GROUP_NAME_CHARS {
+        return Err(format!("group name must be 1-{MAX_GROUP_NAME_CHARS} chars"));
+    }
+    Ok(n.to_string())
+}
+
+/// Validates members against records that actually exist **in this workspace**:
+/// people are checked on the comms connection, agents against the AI-team roster
+/// already resolved by the caller, so a member from another workspace is
+/// reported as unknown rather than silently accepted.
+fn validate_group_members(
+    conn: &Connection,
+    workspace_id: &str,
+    members: &[GroupMember],
+    known_agents: &[String],
+) -> Result<Vec<GroupMember>, String> {
+    if members.len() > MAX_GROUP_MEMBERS {
+        return Err(format!("at most {MAX_GROUP_MEMBERS} members per group"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut clean = Vec::with_capacity(members.len());
+    for m in members {
+        let kind = m.kind.trim().to_ascii_lowercase();
+        if kind != "person" && kind != "agent" {
+            return Err(format!("unsupported member kind: {}", m.kind.trim()));
+        }
+        let id = m.id.trim();
+        if !valid_id(id) {
+            return Err(format!("invalid member id: {id}"));
+        }
+        let key = format!("{kind}/{id}");
+        if !seen.insert(key.clone()) {
+            return Err(format!("duplicate member: {key}"));
+        }
+        match kind.as_str() {
+            "person" => {
+                let found: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM people WHERE workspace_id = ?1 AND id = ?2",
+                        params![workspace_id, id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if found == 0 {
+                    return Err(format!("unknown person member: {id}"));
+                }
+            }
+            _ => {
+                if !known_agents.iter().any(|a| a == id) {
+                    return Err(format!("unknown agent member: {id}"));
+                }
+            }
+        }
+        clean.push(GroupMember {
+            kind,
+            id: id.to_string(),
+        });
+    }
+    Ok(clean)
+}
+
+fn validate_group_room(known_rooms: &[String], room_id: &str) -> Result<(), String> {
+    if !valid_id(room_id) {
+        return Err(format!("invalid room_id: {room_id}"));
+    }
+    if !known_rooms.iter().any(|r| r == room_id) {
+        return Err(format!("room not found in workspace: {room_id}"));
+    }
+    Ok(())
+}
+
+fn get_group(
+    conn: &Connection,
+    workspace_id: &str,
+    id: &str,
+) -> Result<Option<GroupRecord>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT workspace_id, id, name, room_id, members, created_at, updated_at
+             FROM groups WHERE workspace_id = ?1 AND id = ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query_map(params![workspace_id, id], row_to_group)
+        .map_err(|e| e.to_string())?;
+    match rows.next() {
+        Some(row) => Ok(Some(row.map_err(|e| e.to_string())?)),
+        None => Ok(None),
+    }
+}
+
+fn row_to_group(r: &rusqlite::Row<'_>) -> rusqlite::Result<GroupRecord> {
+    let members_json: String = r.get(4)?;
+    Ok(GroupRecord {
+        workspace_id: r.get(0)?,
+        id: r.get(1)?,
+        name: r.get(2)?,
+        room_id: r.get(3)?,
+        members: serde_json::from_str(&members_json).unwrap_or_default(),
+        created_at: r.get(5)?,
+        updated_at: r.get(6)?,
+    })
+}
+
+fn list_groups(conn: &Connection, workspace_id: &str) -> Result<Vec<GroupRecord>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT workspace_id, id, name, room_id, members, created_at, updated_at
+             FROM groups WHERE workspace_id = ?1 ORDER BY updated_at DESC LIMIT 200",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![workspace_id], row_to_group)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn insert_group(
+    conn: &Connection,
+    workspace_id: &str,
+    name: &str,
+    room_id: &str,
+    members: &[GroupMember],
+) -> Result<GroupRecord, String> {
+    let ts = now_epoch_ms();
+    let seq = COMMS_SEQ.fetch_add(1, Ordering::Relaxed);
+    let rec = GroupRecord {
+        workspace_id: workspace_id.to_string(),
+        id: format!("grp-{ts}-{seq}"),
+        name: name.to_string(),
+        room_id: room_id.to_string(),
+        members: members.to_vec(),
+        created_at: ts,
+        updated_at: ts,
+    };
+    let members_json = serde_json::to_string(&rec.members).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO groups (workspace_id, id, name, room_id, members, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            rec.workspace_id,
+            rec.id,
+            rec.name,
+            rec.room_id,
+            members_json,
+            rec.created_at,
+            rec.updated_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(rec)
+}
+
+fn update_group(
+    conn: &Connection,
+    workspace_id: &str,
+    id: &str,
+    name: &str,
+    room_id: &str,
+    members: &[GroupMember],
+) -> Result<GroupRecord, String> {
+    let mut rec = get_group(conn, workspace_id, id)?
+        .ok_or_else(|| format!("group not found: {id}"))?;
+    rec.name = name.to_string();
+    rec.room_id = room_id.to_string();
+    rec.members = members.to_vec();
+    rec.updated_at = now_epoch_ms();
+    let members_json = serde_json::to_string(&rec.members).map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE groups SET name = ?1, room_id = ?2, members = ?3, updated_at = ?4
+         WHERE workspace_id = ?5 AND id = ?6",
+        params![
+            rec.name,
+            rec.room_id,
+            members_json,
+            rec.updated_at,
+            workspace_id,
+            id
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(rec)
+}
+
+/// Resolves the workspace's relay rooms and AI-team agent ids. Called before
+/// taking the comms lock so no two database locks are ever held at once.
+fn resolve_group_refs(
+    db: State<'_, crate::db::DbState>,
+    relay: State<'_, crate::relay::RelayState>,
+    workspace_id: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let rooms = crate::relay::relay_list_rooms(relay, workspace_id.to_string())?;
+    let agents = crate::db::ai_team_list(db, workspace_id.to_string())?
+        .into_iter()
+        .map(|a| a.id)
+        .collect::<Vec<_>>();
+    Ok((rooms, agents))
+}
+
+#[tauri::command]
+pub fn groups_list(
+    state: State<'_, CommsDbState>,
+    workspace_id: String,
+) -> Result<Vec<GroupRecord>, String> {
+    if !valid_id(&workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let conn = state.conn.lock().map_err(|_| "comms db lock poisoned")?;
+    list_groups(&conn, &workspace_id)
+}
+
+#[tauri::command]
+pub fn groups_create(
+    comms: State<'_, CommsDbState>,
+    db: State<'_, crate::db::DbState>,
+    relay: State<'_, crate::relay::RelayState>,
+    workspace_id: String,
+    name: String,
+    room_id: String,
+    members: Vec<GroupMember>,
+) -> Result<GroupRecord, String> {
+    if !valid_id(&workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let name = clean_group_name(&name)?;
+    let (rooms, agents) = resolve_group_refs(db, relay, &workspace_id)?;
+    validate_group_room(&rooms, &room_id)?;
+
+    let conn = comms.conn.lock().map_err(|_| "comms db lock poisoned")?;
+    let members = validate_group_members(&conn, &workspace_id, &members, &agents)?;
+    insert_group(&conn, &workspace_id, &name, &room_id, &members)
+}
+
+// Flat argument list mirrors the flat `invoke('groups_update', { ... })` payload
+// the other comms commands use; a patch struct would break that consistency.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn groups_update(
+    comms: State<'_, CommsDbState>,
+    db: State<'_, crate::db::DbState>,
+    relay: State<'_, crate::relay::RelayState>,
+    workspace_id: String,
+    id: String,
+    name: Option<String>,
+    room_id: Option<String>,
+    members: Option<Vec<GroupMember>>,
+) -> Result<GroupRecord, String> {
+    if !valid_id(&workspace_id) || !valid_id(&id) {
+        return Err("invalid workspace_id or group id".to_string());
+    }
+    let (rooms, agents) = resolve_group_refs(db, relay, &workspace_id)?;
+
+    let conn = comms.conn.lock().map_err(|_| "comms db lock poisoned")?;
+    let existing = get_group(&conn, &workspace_id, &id)?
+        .ok_or_else(|| format!("group not found: {id}"))?;
+    let name = match name {
+        Some(v) => clean_group_name(&v)?,
+        None => existing.name,
+    };
+    let room_id = room_id.unwrap_or(existing.room_id);
+    validate_group_room(&rooms, &room_id)?;
+    let members = match members {
+        Some(v) => validate_group_members(&conn, &workspace_id, &v, &agents)?,
+        None => existing.members,
+    };
+    update_group(&conn, &workspace_id, &id, &name, &room_id, &members)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seed_person(conn: &Connection, workspace: &str, id: &str) {
+        conn.execute(
+            "INSERT INTO people (workspace_id, id, name, role, email, channel, updated_at)
+             VALUES (?1, ?2, ?3, 'role', '', 'internal', 1)",
+            params![workspace, id, id],
+        )
+        .expect("seed person");
+    }
+
+    fn person(id: &str) -> GroupMember {
+        GroupMember {
+            kind: "person".into(),
+            id: id.into(),
+        }
+    }
+
+    fn agent(id: &str) -> GroupMember {
+        GroupMember {
+            kind: "agent".into(),
+            id: id.into(),
+        }
+    }
+
+    #[test]
+    fn groups_round_trip_and_workspace_isolation() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        init_schema(&conn).expect("schema");
+        seed_person(&conn, "company", "ada");
+
+        let members = validate_group_members(
+            &conn,
+            "company",
+            &[person("ada"), agent("atlas")],
+            &["atlas".to_string()],
+        )
+        .expect("valid members");
+        let rec = insert_group(&conn, "company", "Core Team", "room-a", &members).expect("insert");
+
+        let in_company = list_groups(&conn, "company").expect("list company");
+        assert_eq!(in_company.len(), 1);
+        assert_eq!(in_company[0].id, rec.id);
+        assert_eq!(in_company[0].name, "Core Team");
+        assert_eq!(in_company[0].room_id, "room-a");
+        assert_eq!(in_company[0].members.len(), 2);
+        assert_eq!(in_company[0].members[0].kind, "person");
+
+        // Personal workspace must not see company's groups.
+        assert!(
+            list_groups(&conn, "personal").expect("list personal").is_empty(),
+            "cross-workspace leak"
+        );
+        assert!(
+            get_group(&conn, "personal", &rec.id)
+                .expect("lookup")
+                .is_none(),
+            "group must not be readable from another workspace"
+        );
+    }
+
+    #[test]
+    fn groups_reject_invalid_members_and_rooms() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        init_schema(&conn).expect("schema");
+        seed_person(&conn, "company", "ada");
+        seed_person(&conn, "personal", "mallory"); // exists, but other workspace
+        let agents = vec!["atlas".to_string()];
+
+        let err = validate_group_members(&conn, "company", &[person("ghost")], &agents)
+            .expect_err("unknown person");
+        assert!(err.contains("unknown person member: ghost"), "{err}");
+
+        // A member that exists only in another workspace is not valid here.
+        let err = validate_group_members(&conn, "company", &[person("mallory")], &agents)
+            .expect_err("cross-workspace person");
+        assert!(err.contains("unknown person member: mallory"), "{err}");
+
+        let err =
+            validate_group_members(&conn, "company", &[agent("nobody")], &agents).expect_err("agent");
+        assert!(err.contains("unknown agent member: nobody"), "{err}");
+
+        let err = validate_group_members(
+            &conn,
+            "company",
+            &[GroupMember {
+                kind: "robot".into(),
+                id: "x1".into(),
+            }],
+            &agents,
+        )
+        .expect_err("kind");
+        assert!(err.contains("unsupported member kind"), "{err}");
+
+        let err = validate_group_members(&conn, "company", &[person("ada"), person("ada")], &agents)
+            .expect_err("duplicate");
+        assert!(err.contains("duplicate member: person/ada"), "{err}");
+
+        let too_many = (0..MAX_GROUP_MEMBERS + 1)
+            .map(|i| person(&format!("p{i}")))
+            .collect::<Vec<_>>();
+        let err = validate_group_members(&conn, "company", &too_many, &agents).expect_err("cap");
+        assert!(err.contains("at most 64 members"), "{err}");
+
+        // Room must exist in the workspace.
+        validate_group_room(&["room-a".to_string()], "room-a").expect("known room");
+        let err = validate_group_room(&["room-a".to_string()], "room-b").expect_err("unknown room");
+        assert!(err.contains("room not found in workspace: room-b"), "{err}");
+        let err = validate_group_room(&["room-a".to_string()], "../escape").expect_err("bad id");
+        assert!(err.contains("invalid room_id"), "{err}");
+
+        // A valid member set still round-trips.
+        let clean = validate_group_members(&conn, "company", &[person("ada"), agent("atlas")], &agents)
+            .expect("valid");
+        assert_eq!(clean.len(), 2);
+    }
+
+    #[test]
+    fn groups_update_rewrites_fields_and_stays_scoped() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        init_schema(&conn).expect("schema");
+        seed_person(&conn, "company", "ada");
+        seed_person(&conn, "company", "bob");
+
+        let members = validate_group_members(&conn, "company", &[person("ada")], &[]).expect("m");
+        let rec = insert_group(&conn, "company", "Old", "room-a", &members).expect("insert");
+
+        let updated_members =
+            validate_group_members(&conn, "company", &[person("bob")], &[]).expect("m2");
+        let updated =
+            update_group(&conn, "company", &rec.id, "New", "room-b", &updated_members).expect("update");
+        assert_eq!(updated.name, "New");
+        assert_eq!(updated.room_id, "room-b");
+        assert_eq!(updated.members.len(), 1);
+        assert_eq!(updated.members[0].id, "bob");
+
+        // Update from another workspace must not find the group.
+        let err = update_group(&conn, "personal", &rec.id, "X", "room-a", &[])
+            .expect_err("cross-workspace update");
+        assert!(err.contains("group not found"), "{err}");
+
+        let err = update_group(&conn, "company", "grp-missing", "X", "room-a", &[])
+            .expect_err("missing");
+        assert!(err.contains("group not found"), "{err}");
+
+        // Unchanged rows stay put for other workspaces.
+        let company = list_groups(&conn, "company").expect("list");
+        assert_eq!(company.len(), 1);
+        assert!(list_groups(&conn, "personal").expect("personal").is_empty());
+    }
 
     #[test]
     fn workspace_queries_stay_isolated() {

@@ -77,6 +77,19 @@ All queries are strictly scoped by `workspaceId` so **Company** and **Personal**
 - `meetings_create({ workspaceId, title, participants? })` → `MeetingRecord`
 - `meetings_add_note({ workspaceId, meetingId, note })` → `boolean`
 
+### Shared groups (Issue #161) — contract for the frontend
+A group is a named roster bound to **one existing relay room**: `name` + `roomId` + typed members, persisted per workspace in `comms.db` (`groups` table).
+- `groups_list({ workspaceId })` → `[{ workspaceId, id, name, roomId, members: [{ kind, id }], createdAt, updatedAt }]` (newest first, max 200)
+- `groups_create({ workspaceId, name, roomId, members })` → `GroupRecord` (`id` is generated as `grp-<ts>-<seq>`)
+- `groups_update({ workspaceId, id, name?, roomId?, members? })` → `GroupRecord` — omitted fields keep their current value; unknown `id` in that workspace → `group not found: <id>`
+
+Validation (all errors are explicit strings, never silent drops):
+- `roomId` must already exist in the **same workspace**, else `room not found in workspace: <id>`; malformed ids → `invalid room_id: <id>`.
+- Members are typed `kind: "person" | "agent"` and must exist **in the same workspace** (people checked against `people`, agents against `ai_team_agents`), else `unknown person member: <id>` / `unknown agent member: <id>` — this is what makes a member from the other workspace fail instead of leaking in.
+- Also rejected: `duplicate member: person/<id>`, `unsupported member kind: <kind>`, `invalid member id: <id>`, `at most 64 members per group`, `group name must be 1-120 chars`.
+
+**Semantics: membership is informational, not access control.** It exists so the Groups screen can stop storing rosters on the local device. Rooms stay workspace-visible exactly as before — being listed (or not) does not currently gate who can read or post in a room. Agents "join" simply by being listed as an `agent` member of the group whose `roomId` they answer in, and respond through the normal relay path (`relay_send_message` in that room); there is no separate join handshake. Enabling enforcement (only listed members may post/read) is deliberately deferred until the frontend integrates this contract and the team agrees to flip it on.
+
 ## 8. Eval & Benchmark Runner (`src-tauri/src/evals.rs`)
 - `evals_run({ repoCwd?, label? })` → `{ id, label, passed, total, passRatePct, durationMs, repoMapBytes, trimSavedPct, cases }`  
   Runs built-in context/token-savings benchmarks (`repo_map`, `trim_output`, `symbol_search`) and persists up to 50 runs to `hive/eval-history.json`.
