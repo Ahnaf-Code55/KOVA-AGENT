@@ -529,7 +529,8 @@ export default function AiTeamBackend({
       setActionError(String(reason));
       return;
     }
-    void saveAgentRecord(next, successNotice).catch(() => {});
+    // saveAgentRecord sets actionError itself; still surface any rejection it could not.
+    void saveAgentRecord(next, successNotice).catch((reason) => setActionError(String(reason)));
   }
 
   function clearMemory() {
