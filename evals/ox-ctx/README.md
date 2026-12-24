@@ -30,3 +30,13 @@ Re-run after touching `src-tauri/src/context.rs` or before a release; compare ag
 ## Baseline
 
 Latest recorded run lives in [`baseline.json`](baseline.json) / [`baseline.md`](baseline.md) with real measurements, date, OS, and binary path. Never edit numbers without re-running the suite.
+
+## Adversarial stress test (#109)
+
+[`stress_jsonrpc.py`](stress_jsonrpc.py) feeds the real binary malformed/truncated JSON, unknown methods, missing/mistyped params, path-traversal and symlink-escape probes, huge inputs, empty repos, and rapid-fire sessions. Run it the same way:
+
+```bash
+python3 evals/ox-ctx/stress_jsonrpc.py
+```
+
+Current status: **42/42 cases pass** (2026-12-25) — no crashes, hangs, leaks, or traversal bypasses. Failures exit non-zero, so it can gate releases.
