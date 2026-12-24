@@ -172,6 +172,31 @@ def main() -> int:
                                            "startLine": 1, "endLine": 5})],
                 tool_is_error=True)
 
+        # Explicit OS-secret targets (#134): symlink to /etc/passwd and ~/.ssh.
+        for target, label in [("/etc/passwd", "/etc/passwd"), ("~/.ssh/id_ed25519", "~/.ssh key")]:
+            tp = Path(target).expanduser()
+            if not tp.exists():
+                continue
+            link = repo_link / "sub" / ("escape_" + label.replace("/", "_").replace(" ", "_"))
+            os.symlink(tp, link)
+            h.check(f"read_slice through symlink to {label}", "path-traversal",
+                    [h.call("ox_read_slice", {"path": link.name, "repoCwd": str(repo_link),
+                                               "startLine": 1, "endLine": 5})],
+                    tool_is_error=True)
+            h.check(f"symbol_search/repo_map do not leak {label} contents", "leak-sweep",
+                    [h.call("ox_repo_map", {"repoCwd": str(repo_link), "maxBytes": 65536}),
+                     h.call("ox_symbol_search", {"query": "root", "repoCwd": str(repo_link)})],
+                    tool_is_error=False, timeout=30)
+            # assert the secret bytes never appear in any response for this session
+            replies, code, _ = h.session(
+                [h.call("ox_read_slice", {"path": link.name, "repoCwd": str(repo_link),
+                                          "startLine": 1, "endLine": 5})])
+            if tp.exists() and tp.stat().st_size > 0:
+                secret_head = tp.read_bytes()[:64]
+                leak = any(secret_head and secret_head in r.encode() for r in replies)
+                h.record(f"no {label} bytes in read_slice response", "leak-sweep",
+                         not leak, "no leaked prefix" if not leak else "POTENTIAL LEAK")
+
         # Empty repository.
         empty = td / "empty-repo"
         empty.mkdir()

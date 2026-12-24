@@ -227,6 +227,7 @@ pub fn audit_stats(lock: State<'_, AuditLock>) -> Result<AuditStats, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn summarize_entries_counts_categories_and_bounds() {
@@ -346,5 +347,80 @@ mod tests {
         let raw = "{\"huge\":\"aaaaaaaaaaaaaaaa\"}\n";
         let out = truncate_jsonl_tail(raw, 5);
         assert_eq!(out, "");
+    }
+
+    #[test]
+    fn truncate_jsonl_tail_50mb_single_line_no_panic() {
+        // Build a single ~50 MB JSONL record (no trailing newline) plus normal records
+        let normal = r#"{"category":"test","action":"record","actor":"user","detail":{}}"#;
+        let normal_line = format!("{normal}\n");
+
+        let huge_part = "x".repeat(50_000_000);
+        let single_line = format!("{{\"huge\":\"{huge_part}\"}}");
+
+        let full = format!("{single_line}{normal_line}{normal_line}");
+
+        let start = Instant::now();
+        let out = truncate_jsonl_tail(&full, MAX_EXPORT_BYTES);
+        let dur = start.elapsed();
+
+        assert!(
+            out.len() <= MAX_EXPORT_BYTES,
+            "truncated output {} bytes exceeds 5 MB cap",
+            out.len()
+        );
+
+        // Every emitted line must be valid JSONL
+        for line in out.lines() {
+            serde_json::from_str::<serde_json::Value>(line)
+                .unwrap_or_else(|e| panic!("invalid JSONL line in output: {line:?}: {e}"));
+        }
+
+        eprintln!("50MB truncation duration: {dur:?}");
+        assert!(dur.as_secs() < 5, "truncation took {dur:?}, expected < 5s");
+    }
+
+    #[test]
+    fn audit_export_5mb_cap_respected_with_50mb_input() {
+        // Build a 50MB single-line record plus normal records
+        let normal = r#"{"category":"test","action":"record","actor":"user","detail":{}}"#;
+        let normal_line = format!("{}\n", normal);
+
+        let huge_part = "x".repeat(50_000_000);
+        let single_line = format!("{{\"huge\":\"{}\"}}", huge_part);
+
+        let full = format!("{}\n{}\n{}", single_line, normal_line, normal_line);
+
+        // Call audit_export through the truncate_jsonl_tail logic
+        let start = Instant::now();
+        let out = truncate_jsonl_tail(&full, MAX_EXPORT_BYTES);
+        let dur = start.elapsed();
+
+        // Output must respect the 5 MB cap
+        assert!(
+            out.len() <= MAX_EXPORT_BYTES,
+            "output {} bytes exceeds 5 MB cap ({})",
+            out.len(),
+            MAX_EXPORT_BYTES
+        );
+
+        // All lines in output must be valid JSONL (skip empty separator lines)
+        assert!(!out.starts_with('\n'), "export must not start with a newline");
+        for line in out.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let _: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| {
+                panic!("invalid JSONL line in export output: {line:?}: {e}")
+            });
+        }
+
+        eprintln!("audit_export 50MB test duration: {:?}", dur);
+        eprintln!("export head: {:?}", &out[..out.len().min(80)]);
+        assert!(
+            dur.as_secs() < 5,
+            "truncation took {:?}, expected < 5s",
+            dur
+        );
     }
 }

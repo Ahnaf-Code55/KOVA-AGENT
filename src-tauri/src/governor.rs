@@ -92,6 +92,13 @@ fn apply_outcome(
 
     let eff = eval_effective_state(&b, now);
     if ok {
+        // A success before the cooldown elapsed must not clear a tripped breaker
+        // (otherwise an agent can flip fail->ok during cooldown and bypass it).
+        let pre_cooldown_open = matches!(b.state, BreakerState::Open)
+            && b.opened_at_ms.is_some_and(|t| now < t.saturating_add(b.cooldown_ms));
+        if pre_cooldown_open {
+            return (b, None);
+        }
         let recovered = matches!(eff, BreakerState::Open | BreakerState::HalfOpen);
         b.state = BreakerState::Closed;
         b.consecutive_failures = 0;
@@ -616,5 +623,71 @@ mod tests {
         let over = evaluate_budget(40, 30.0, 5.0, 40, 5.0, 1.0);
         assert!(!over.allowed);
         assert_eq!(over.status, "exceeded");
+    }
+}
+
+#[cfg(test)]
+mod spam_tests {
+    use super::*;
+
+    #[test]
+    fn breaker_spam_cannot_skip_cooldown_or_get_stuck() {
+        // Trip the breaker with 3 consecutive failures.
+        let (b0, _) = apply_outcome(None, "spam", false, 3, 5_000, 1_000);
+        let (b1, _) = apply_outcome(Some(b0), "spam", false, 3, 5_000, 2_000);
+        let (b2, ev2) = apply_outcome(Some(b1), "spam", false, 3, 5_000, 3_000);
+        assert_eq!(b2.state, BreakerState::Open);
+        assert_eq!(ev2, Some("breaker_tripped"));
+        let opened = b2.opened_at_ms.unwrap();
+
+        // Spam alternating successes/failures during the cooldown window:
+        // a pre-cooldown success must NOT recover the breaker.
+        let mut b = b2;
+        for i in 0..1_000u64 {
+            let now = 4_000 + i; // still < opened + cooldown (8_000)
+            let (next, ev) = apply_outcome(Some(b), "spam", i % 2 == 0, 3, 5_000, now);
+            assert!(matches!(
+                next.state,
+                BreakerState::Closed | BreakerState::Open | BreakerState::HalfOpen
+            ));
+            assert_eq!(
+                next.opened_at_ms.is_some(),
+                matches!(next.state, BreakerState::Open),
+                "opened_at_ms must be Some iff Open"
+            );
+            if i % 2 == 0 {
+                assert_eq!(next.state, BreakerState::Open, "pre-cooldown success closed breaker");
+                assert_eq!(ev, None, "pre-cooldown success emitted recovery");
+            }
+            b = next;
+        }
+
+        // Failures during cooldown re-stamp opened_at (cooldown restarts on each
+        // failure), so recover against the *latest* stamp.
+        let last_opened = b.opened_at_ms.expect("still open before recovery");
+        assert!(last_opened >= opened, "opened_at moved backwards");
+        let (b3, ev3) = apply_outcome(Some(b), "spam", true, 3, 5_000, last_opened + 5_000);
+        assert_eq!(b3.state, BreakerState::Closed);
+        assert_eq!(b3.consecutive_failures, 0);
+        assert_eq!(ev3, Some("breaker_recovered"));
+        assert_eq!(b3.opened_at_ms, None);
+
+        // Long alternating spam: invariants hold every step, never stuck Open.
+        let mut b = b3;
+        for i in 0..10_000u64 {
+            let now = 100_000 + i * 2;
+            let (next, _) = apply_outcome(Some(b), "spam", i % 2 == 0, 3, 5_000, now);
+            assert!(matches!(
+                next.state,
+                BreakerState::Closed | BreakerState::Open | BreakerState::HalfOpen
+            ));
+            assert!(next.consecutive_failures <= 3, "failures leaked: {}", next.consecutive_failures);
+            assert_eq!(
+                next.opened_at_ms.is_some(),
+                matches!(next.state, BreakerState::Open)
+            );
+            b = next;
+        }
+        assert_ne!(b.state, BreakerState::Open, "stuck open after cooldown + success");
     }
 }
