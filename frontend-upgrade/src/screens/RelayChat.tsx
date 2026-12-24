@@ -73,11 +73,6 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   const sending = roomKey ? !!chat.sending[roomKey] : false;
   const sendError = roomKey ? chat.sendErrors[roomKey] ?? '' : '';
   const body = roomKey ? chat.drafts[roomKey] ?? '' : '';
-  useEffect(() => {
-    if (!incomingDraft || !workspaceId || !selectedRoom || chat.workspaceId !== workspaceId || body) return;
-    dispatch({ type: 'draft_changed', workspaceId, roomId: selectedRoom, value: incomingDraft });
-    onDraftImported?.();
-  }, [incomingDraft, workspaceId, selectedRoom, chat.workspaceId, body, onDraftImported]);
 
   // UI-only state resets when the active workspace changes; per-room caches and
   // drafts stay keyed by (workspace, room) inside the reducer.
@@ -469,6 +464,15 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                     icon={<Icon name="message" size={20} />}
                   />}
               <form className="relay-composer" onSubmit={sendMessage} noValidate>
+                {incomingDraft && <div className="relay-toolbar">
+                  <button type="button" className="relay-btn" disabled={!!body}
+                    onClick={() => {
+                      if (!workspaceId || !selectedRoom || chat.workspaceId !== workspaceId || body) return;
+                      updateDraft(incomingDraft);
+                      onDraftImported?.();
+                    }}>Copy KOVA draft to #{selectedRoom}</button>
+                  {!!body && <span className="relay-hint">Clear the room draft first to copy the KOVA draft.</span>}
+                </div>}
                 <label htmlFor="relay-sender-input">Sender</label>
                 <div className="relay-inline">
                   <input id="relay-sender-input" value={sender} maxLength={RELAY_MAX_SENDER} placeholder="Your name"
