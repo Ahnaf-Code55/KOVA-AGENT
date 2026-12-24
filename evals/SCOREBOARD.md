@@ -57,6 +57,14 @@ Full baseline details: [`baselines/context-baseline.md`](baselines/context-basel
 - **Tokens saved (%)** = `(1 − totalTokens ÷ referenceTokens) × 100`, where `referenceTokens` is the recorded per-task total of `--reference-model` (this week `opencode/deepseek-v4.1-flash-free`, because Claude was blocked). Negative means more tokens than the baseline; it is a relative efficiency metric only.
 - **Cost (USD)** = summed `step_finish.part.cost` reported by OpenCode (all completed runs are free models → $0.0000).
 
+## Reproducibility verification — 2026-12-25 (Linux, v0.8.13)
+
+The recorded 2026-12-24 runs above were produced on Windows with OpenCode CLI. A Linux reproduction check confirmed the suite/runner contract on the current repo layout without inventing new scores:
+
+- `python3 evals/run_evals.py self-check` → `self-check: 6/6 task(s) valid` (all fixtures fail, all reference solutions pass).
+- `python3 evals/run_grounded_benchmark.py validate` → 18 grounded benchmark cases valid ([`grounded/`](grounded/README.md)).
+- Claude/Codex/Gemini remain **BLOCKED** on this account until provider keys/plan balance are added; rerun `python3 evals/run_scoreboard.py` with real credentials to replace those rows. OpenCode free rows remain the only scored rows in the weekly table.
+
 ## Rules
 
 1. **One change at a time:** same task set, same prompts, same token accounting within a week.

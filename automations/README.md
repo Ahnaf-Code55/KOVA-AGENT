@@ -8,6 +8,7 @@ This folder holds ready-to-use templates for KOVA's local automation surfaces:
 
 | Pack | Path | What it is |
 | --- | --- | --- |
+| **Read-only Triage / PR / Branch Templates** | [`templates/README.md`](templates/README.md) | Daily issue triage summary, PR review digest grouped by lane/CI, and stale/merged branch report. All read-only; safe to schedule locally. |
 | **Webhook Trigger Pack** | [`webhooks/`](webhooks/README.md) | Trigger metadata, sample payloads, and cross-platform send scripts for the local Rust webhook server (`127.0.0.1:47821`). |
 | **Scheduled Routines Pack** | [`routines.example.json`](routines.example.json) · [`ROUTINES.md`](ROUTINES.md) | Declarative recurring routines (daily repo health, cache stats, eval run, weekly scoreboard) for `<hive>/routines.json`. |
 | **End-to-End Smoke Checklist** | [[`E2E-SMOKE-CHECKLIST.md`](E2E-SMOKE-CHECKLIST.md) · [`smoke-check.mjs`](smoke-check.mjs) · [`e2e-cdp-driver.mjs`](e2e-cdp-driver.mjs) · [`e2e-relay-auth-restart.mjs`](e2e-relay-auth-restart.mjs) · [`evidence/e2e-smoke-2026-12-24-issue68.json`](evidence/e2e-smoke-2026-12-24-issue68.json)] | Release verification for `ox-ctx`, SSE stream, relay (health/isolation + `relay_token` auth + SQLite restart persistence), webhooks, checkpoint save/restore, and evals; includes live CDP drivers and the recorded **PASS** run (6/6 smoke checks, live IPC; Issue #68 auth/persistence verified). |
