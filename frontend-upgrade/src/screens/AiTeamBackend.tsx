@@ -261,10 +261,12 @@ export default function AiTeamBackend({
   workspace,
   workspaceId,
   onOpenTasks,
+  conversationsOnly = false,
 }: {
   workspace: Workspace;
   workspaceId: string | null;
   onOpenTasks?: (workspace: Workspace) => void;
+  conversationsOnly?: boolean;
 }) {
   const isCompany = workspace === 'company';
   const [agents, setAgents] = useState<AiAgentRecord[] | null>(null);
@@ -738,7 +740,7 @@ export default function AiTeamBackend({
               </div>
             </header>
 
-            <div
+            {!conversationsOnly && <div
               className="ox-tabs"
               role="tablist"
               aria-label={`${selected.name} views`}
@@ -764,13 +766,14 @@ export default function AiTeamBackend({
                   </button>
                 );
               })}
-            </div>
+            </div>}
 
             <div
               className={`ox-tab-panel ${activeTab === 'conversation' ? 'ox-tab-panel--conversation' : ''}`}
               id={`ox-backend-panel-${activeTab}`}
-              role="tabpanel"
-              aria-labelledby={`ox-backend-tab-${activeTab}`}
+              role={conversationsOnly ? 'region' : 'tabpanel'}
+              aria-label={conversationsOnly ? 'Agent conversation' : undefined}
+              aria-labelledby={conversationsOnly ? undefined : `ox-backend-tab-${activeTab}`}
             >
               {activeTab === 'conversation' && (
                 <div className="ox-thread">
