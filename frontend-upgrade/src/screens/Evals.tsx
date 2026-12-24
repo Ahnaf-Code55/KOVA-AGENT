@@ -11,6 +11,7 @@ import {
   isEvalRun,
 } from '../governorEvals';
 import type { ContextBenchmark, EvalComparison, EvalRun } from '../governorEvals';
+import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
@@ -258,15 +259,8 @@ export default function Evals() {
           <span>Could not load eval history. {historyError}</span>
           <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadHistory()} disabled={loading}>Retry history</button>
         </div>}
-        {loading && !runs.length ? <div className="ops-loading" role="status">
-          <p className="ops-loading-label">Loading eval history…</p>
-          <div className="ops-skeleton-stack" aria-hidden="true">
-            <span className="ops-skeleton ops-skeleton--row" />
-            <span className="ops-skeleton ops-skeleton--row" />
-            <span className="ops-skeleton ops-skeleton--row" />
-          </div>
-        </div>
-          : runs.length === 0 ? <p className="kova-ops-meta">No eval runs recorded yet.</p>
+        {loading && !runs.length ? <LoadingSkeleton label="Loading eval history…" count={3} variant="row" />
+          : runs.length === 0 ? <EmptyState title="No eval runs recorded yet." description="Run a benchmark above to populate the history." />
           : <div className="kova-ops-table-wrap"><table>
             <thead>
               <tr><th>Label</th><th>Pass rate</th><th>Duration</th><th>Repo map</th><th>Trim saved</th><th>Ran at</th></tr>

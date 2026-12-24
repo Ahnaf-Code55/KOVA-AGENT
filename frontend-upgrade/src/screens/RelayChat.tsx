@@ -19,6 +19,7 @@ import {
 } from '../relayChat';
 import type { RelayStatus } from '../relayChat';
 import { personInitials } from '../comms';
+import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './relay.css';
@@ -314,13 +315,9 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
           <span>Could not load relay status. {statusLoadError}</span>
           <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry status</button>
         </div>}
-        {!status && !statusLoadError && <div className="relay-status-skeleton" role="status">
-          <span className="relay-loading-label">Checking relay status…</span>
-          <div className="relay-skeleton-stack" aria-hidden="true">
-            <span className="relay-skeleton relay-skeleton--line" />
-            <span className="relay-skeleton relay-skeleton--line" />
-          </div>
-        </div>}
+        {!status && !statusLoadError && <LoadingSkeleton
+          className="relay-status-skeleton" label="Checking relay status…" count={2} variant="line"
+        />}
         {status && <div className="relay-stats">
           <div className="relay-stat"><span>Endpoint</span><strong>{status.url}</strong></div>
           <div className="relay-stat"><span>Rooms</span><strong>{status.rooms} {status.rooms === 1 ? 'room' : 'rooms'}</strong></div>
@@ -341,11 +338,12 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
 
       {!workspaceId
         ? <div className="relay-panel">
-          <div className="relay-empty-state" role="status">
-            <span className="relay-empty-icon" aria-hidden="true"><Icon name="laptop" size={20} /></span>
-            <strong>Connect a workspace</strong>
-            <p>Connect a workspace in Workspace settings to load relay rooms and messages.</p>
-          </div>
+          <EmptyState
+            className="relay-empty-state"
+            title="Connect a workspace"
+            description="Connect a workspace in Workspace settings to load relay rooms and messages."
+            icon={<Icon name="laptop" size={20} />}
+          />
         </div>
         : <div className="relay-grid">
           <section className="relay-panel relay-rooms-panel" aria-labelledby="relay-rooms-heading">
@@ -365,15 +363,12 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                   <span aria-hidden="true">#</span> {room}
                 </button>
               </li>)}</ul>
-              : roomsStatus === 'loaded' ? <p className="relay-empty-state-text">No rooms in this workspace yet. Send the first message or open a room by ID.</p>
-              : <div role="status">
-                <span className="relay-loading-label">Loading rooms…</span>
-                <div className="relay-skeleton-stack" aria-hidden="true">
-                  <span className="relay-skeleton relay-skeleton--row" />
-                  <span className="relay-skeleton relay-skeleton--row" />
-                  <span className="relay-skeleton relay-skeleton--row" />
-                </div>
-              </div>}
+              : roomsStatus === 'loaded' ? <EmptyState
+                className="relay-empty-state"
+                title="No rooms yet"
+                description="Send the first message or open a room by ID."
+              />
+              : <LoadingSkeleton label="Loading rooms…" count={3} variant="row" />}
             <form className="relay-open-room" onSubmit={openRoom} noValidate>
               <label htmlFor="relay-room-input">Open room</label>
               <div className="relay-inline">
@@ -401,23 +396,19 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
             {listenerError && <div className="relay-alert" role="alert">
               <span>Live updates unavailable. {listenerError}</span>
             </div>}
-            {!selectedRoom ? <div className="relay-empty-state">
-              <span className="relay-empty-icon" aria-hidden="true"><Icon name="message" size={20} /></span>
-              <strong>Choose a room</strong>
-              <p>Select a room from the list or open one by ID to load its message history.</p>
-            </div> : <>
+            {!selectedRoom ? <EmptyState
+              className="relay-empty-state"
+              title="Choose a room"
+              description="Select a room from the list or open one by ID to load its message history."
+              icon={<Icon name="message" size={20} />}
+            /> : <>
               {messagesPhase === 'error' ? <div className="relay-alert" role="alert">
                 <span>Could not load messages. {roomMessages?.error}</span>
                 <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry messages</button>
               </div>
-                : !messagesLoaded ? <div className="relay-log relay-log--loading" role="status">
-                  <span className="relay-loading-label">Loading messages…</span>
-                  <div className="relay-skeleton-stack" aria-hidden="true">
-                    <span className="relay-skeleton relay-skeleton--bubble" />
-                    <span className="relay-skeleton relay-skeleton--bubble relay-skeleton--short" />
-                    <span className="relay-skeleton relay-skeleton--bubble" />
-                  </div>
-                </div>
+                : !messagesLoaded ? <LoadingSkeleton
+                  className="relay-log relay-log--loading" label="Loading messages…" count={3} variant="bubble"
+                />
                 : visibleMessages.length ? <div className="relay-log" ref={logRef} role="log" aria-live="polite"
                   aria-label={`Messages in ${selectedRoom}`} onScroll={handleLogScroll}>
                   {visibleMessages.map(message => <article key={message.id} className="relay-message">
@@ -431,11 +422,12 @@ export default function RelayChat({ workspaceId }: { workspaceId: string | null 
                     </div>
                   </article>)}
                 </div>
-                : <div className="relay-empty-state">
-                  <span className="relay-empty-icon" aria-hidden="true"><Icon name="message" size={20} /></span>
-                  <strong>No messages in #{selectedRoom} yet</strong>
-                  <p>Start the conversation below. Messages stay scoped to workspace {workspaceId}.</p>
-                </div>}
+                : <EmptyState
+                  className="relay-empty-state"
+                  title={`No messages in #${selectedRoom} yet`}
+                  description={`Start the conversation below. Messages stay scoped to workspace ${workspaceId}.`}
+                  icon={<Icon name="message" size={20} />}
+                />}
               <form className="relay-composer" onSubmit={sendMessage} noValidate>
                 <label htmlFor="relay-sender-input">Sender</label>
                 <div className="relay-inline">

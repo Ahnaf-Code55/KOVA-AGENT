@@ -17,6 +17,7 @@ import type {
   CliStatus,
   ReflectionEntry,
 } from '../governorEvals';
+import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
@@ -307,13 +308,11 @@ export default function Governor() {
           <span>{breakersError}</span>
           <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadBreakers()} disabled={breakersLoading}>Retry breakers</button>
         </div>}
-        {breakersLoading && !breakers.length ? <div className="ops-loading" role="status">
-          <p className="ops-loading-label">Loading circuit breakers…</p>
-          <div className="kova-ops-grid" aria-hidden="true">
-            {[0, 1, 2].map(item => <span className="ops-skeleton ops-skeleton--card" key={item} />)}
-          </div>
-        </div>
-          : breakers.length === 0 ? <p className="kova-ops-meta">No breaker state recorded yet. Breakers trip automatically when an agent hits consecutive failures.</p>
+        {breakersLoading && !breakers.length ? <LoadingSkeleton label="Loading circuit breakers…" count={3} variant="card" />
+          : breakers.length === 0 ? <EmptyState
+            title="No breaker state recorded yet"
+            description="Breakers trip automatically when an agent hits consecutive failures."
+          />
           : <div className="kova-ops-grid">{breakers.map(b => <article className="kova-ops-card" key={b.agentId}>
             <div className="kova-ops-card-head">
               <strong>{b.agentId}</strong>
@@ -339,13 +338,8 @@ export default function Governor() {
           <span>{cliError}</span>
           <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadClis()} disabled={cliLoading}>Retry CLIs</button>
         </div>}
-        {cliLoading && !clis.length ? <div className="ops-loading" role="status">
-          <p className="ops-loading-label">Checking local CLIs…</p>
-          <div className="kova-ops-grid" aria-hidden="true">
-            {[0, 1, 2, 3].map(item => <span className="ops-skeleton ops-skeleton--card" key={item} />)}
-          </div>
-        </div>
-          : clis.length === 0 ? <p className="kova-ops-meta">No local CLI status reported.</p>
+        {cliLoading && !clis.length ? <LoadingSkeleton label="Checking local CLIs…" count={4} variant="card" />
+          : clis.length === 0 ? <EmptyState title="No local CLI status reported" />
           : <div className="kova-ops-grid">{clis.map(c => <article className="kova-ops-card" key={c.name}>
             <div className="kova-ops-card-head">
               <strong>{c.name}</strong>
@@ -489,15 +483,9 @@ export default function Governor() {
         </form>
 
         {reflectionsLoading && !reflections.length
-          ? <div className="ops-loading" role="status" style={{ marginTop: 12 }}>
-            <p className="ops-loading-label">Loading reflections…</p>
-            <div className="ops-skeleton-stack" aria-hidden="true">
-              <span className="ops-skeleton ops-skeleton--row" />
-              <span className="ops-skeleton ops-skeleton--row" />
-            </div>
-          </div>
+          ? <LoadingSkeleton className="ui-skeleton-group--spaced" label="Loading reflections…" count={2} variant="row" />
           : reflections.length === 0
-            ? <p className="kova-ops-meta" style={{ marginTop: 12 }}>No reflections match this filter yet.</p>
+            ? <EmptyState className="ui-empty-state--spaced" title="No reflections match this filter yet." />
             : <ul className="kova-ops-list">{reflections.map(r => <li key={r.id}>
               <div className="kova-ops-card-head">
                 <strong>{r.domain} · {r.taskId}</strong>
