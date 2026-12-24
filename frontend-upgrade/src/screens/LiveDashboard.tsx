@@ -7,6 +7,7 @@ import {
   parseLeaseList,
 } from '../liveDashboard';
 import type { Conflict, Handoff, Lease } from '../liveDashboard';
+import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
@@ -205,13 +206,11 @@ export default function LiveDashboard() {
           </div>
           <p className="kova-ops-meta"><span>Actor: {task.actor}</span><span>{new Date(task.ts).toLocaleString()}</span></p>
         </article>)}</div>
-          : <div className="ops-empty">
-            <Icon name="activity" size={20} />
-            <div>
-              <strong>No active tasks in the recent event buffer.</strong>
-              <p>The dashboard updates as harness events arrive.</p>
-            </div>
-          </div>}
+          : <EmptyState
+            title="No active tasks in the recent event buffer."
+            description="The dashboard updates as harness events arrive."
+            icon={<Icon name="activity" size={20} />}
+          />}
       </section>
 
       <section className="kova-ops-panel" aria-labelledby="live-leases-heading">
@@ -219,12 +218,7 @@ export default function LiveDashboard() {
           <h2 id="live-leases-heading">File leases</h2>
           <span className="kova-ops-meta">{leases.length} active</span>
         </div>
-        {loading ? <div className="ops-loading" role="status">
-          <p className="ops-loading-label">Loading harness data…</p>
-          <div className="kova-ops-grid" aria-hidden="true">
-            {[0, 1, 2].map((item) => <span className="ops-skeleton ops-skeleton--card" key={item} />)}
-          </div>
-        </div>
+        {loading ? <LoadingSkeleton label="Loading harness data…" count={3} variant="card" />
           : leases.length ? <div className="kova-ops-grid">{leases.map(lease => <article className="kova-ops-card" key={lease.taskId}>
             <div className="kova-ops-card-head">
               <strong>{lease.taskId}</strong>
@@ -232,7 +226,7 @@ export default function LiveDashboard() {
             </div>
             <p className="kova-ops-meta">{lease.patterns.map(pattern => <span className="ops-code-chip" key={pattern}>{pattern}</span>)}</p>
           </article>)}</div>
-            : <p className="kova-ops-meta">No active leases.</p>}
+            : <EmptyState title="No active leases" description="File leases appear here while agents hold workspace paths." />}
         <form className="kova-ops-form ops-lease-check" onSubmit={checkLeases}>
           <div className="kova-ops-field">
             <label htmlFor="live-patterns">Patterns to check, one per line</label>
@@ -268,12 +262,7 @@ export default function LiveDashboard() {
           <h2 id="live-handoffs-heading">Handoffs</h2>
           <span className="kova-ops-meta">{handoffs.length} recorded</span>
         </div>
-        {loading ? <div className="ops-loading" role="status">
-          <p className="ops-loading-label">Loading handoffs…</p>
-          <div className="kova-ops-grid" aria-hidden="true">
-            {[0, 1].map((item) => <span className="ops-skeleton ops-skeleton--card" key={item} />)}
-          </div>
-        </div>
+        {loading ? <LoadingSkeleton label="Loading handoffs…" count={2} variant="card" />
           : handoffs.length ? <div className="kova-ops-grid">{handoffs.map((handoff, index) => <article className="kova-ops-card" key={index}>
             <div className="kova-ops-card-head">
               <strong>{handoff.taskId}</strong>
@@ -281,7 +270,7 @@ export default function LiveDashboard() {
             </div>
             <p className="kova-ops-meta">{handoff.fromAgent} → {handoff.toAgent}</p>
           </article>)}</div>
-            : <p className="kova-ops-meta">No handoffs.</p>}
+            : <EmptyState title="No handoffs" description="Completed agent handoffs will show up here." />}
       </section>
 
       <section className="kova-ops-panel" aria-labelledby="live-events-heading">
@@ -294,7 +283,7 @@ export default function LiveDashboard() {
             <strong>{event.kind.replaceAll('_', ' ')}</strong>
             <span className="kova-ops-meta">{event.actor} · {new Date(event.ts).toLocaleString()}</span>
           </div>
-        </li>)}</ul> : <p className="kova-ops-meta">No events received yet.</p>}
+        </li>)}</ul> : <EmptyState title="No events received yet" description="The live SSE stream populates this list as harness activity arrives." />}
       </section>
     </>}
   </main>;
