@@ -31,7 +31,7 @@
 
 ## Core Capabilities (`v0.8.13`)
 
-- **Token-Saving `ox-ctx` MCP Server** — one-click install for **Claude Code, Codex, Cursor, and Gemini CLI** (`ox-ctx --install <host>`, creates `.ox-bak` backup).
+- **Token-Saving `ox-ctx` MCP Server** — one-click install for **Claude Code, Codex, Cursor, Gemini CLI, and OpenCode** (`ox-ctx --install <host>`, creates `.ox-bak` backup).
 - **Closed-Loop Agent Harness** — git worktree isolation (`.ox-worktrees/<task>`), trusted-repo verification gates (60s timeout), normalized file-ownership leases, loop/thrashing detector, turn/cost budgets, typed handoff packets, checkpoints & instant rollback (`checkpoint.rs`), and auto-runner (`runner.rs`).
 - **Isolated Workspaces** — strict `Company` vs `Personal` separation across Hive, People, Messaging (with Vault-backed SMTP email), Meetings, and live token/cache-hit/cost tracking (`usage.db`).
 - **Built-in Native Services** — fail-closed local HTTP webhook server (`127.0.0.1:47821`), write-only `0o600` Secret Vault with OS keychain support, append-only `audit.jsonl`, Eval/Benchmark runner, and SQLite-persisted local Shared Office relay (`127.0.0.1:48120`).
@@ -48,7 +48,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D 
 cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx
 
 # 2. Register ox-ctx in your AI CLI (preserves existing servers)
-./src-tauri/target/debug/ox-ctx --install claude   # or: codex | cursor | gemini
+./src-tauri/target/debug/ox-ctx --install claude   # or: codex | cursor | gemini | opencode
 
 # 3. Preview the upgraded React UI
 cd frontend-upgrade && npm ci && npm run dev

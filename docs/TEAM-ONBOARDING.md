@@ -40,6 +40,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
 cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx
 ./src-tauri/target/debug/ox-ctx --doctor
+./src-tauri/target/debug/ox-ctx --install opencode   # or: claude | codex | cursor | gemini
 
 # 2. Run the upgraded React UI
 cd frontend-upgrade && npm ci && npm run dev

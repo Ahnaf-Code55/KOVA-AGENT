@@ -40,7 +40,7 @@ Windows note: use `curl.exe` (not the `curl` alias for `Invoke-WebRequest`), or 
   ```
   PowerShell equivalent: pipe those three JSON strings via a here-string (`@' ... '@ | .\src-tauri\target\debug\ox-ctx.exe`).
 - [ ] Response 1 has `serverInfo.name = "ox-ctx"`; response 2 lists **8** tools (`ox_repo_map`, `ox_trim_output`, `ox_read_slice`, `ox_symbol_search`, `ox_lease_check`, `ox_budget_status`, `ox_reflect`, `ox_reflections`); response 3 returns `isError: false` with `filesScanned`, `bytes`, `truncated`, `map`.
-- [ ] Optional host install check: `./src-tauri/target/debug/ox-ctx --install <claude|codex|cursor|gemini>` (or register via `opencode mcp add ox-ctx --global -- <absolute path to ox-ctx>`) and confirm `--doctor` reports that host as `installed` (OpenCode is not checked by `--doctor` at v0.8.11).
+- [ ] Optional host install check: `./src-tauri/target/debug/ox-ctx --install <claude|codex|cursor|gemini|opencode>` (creates an `.ox-bak` backup and preserves existing servers) and confirm `--doctor` reports that host as `installed`. OpenCode uses `~/.config/opencode/opencode.json` and its `mcp.ox-ctx` local entry is checked by `--doctor`.
 
 ## 2. SSE event stream (`127.0.0.1:48125`)
 
@@ -189,6 +189,6 @@ Full raw evidence: [`automations/evidence/e2e-smoke-2026-12-24-issue68.json`](ev
 
 - ~~`src-tauri/icons/icon.ico` is not tracked~~ **Resolved by PR #53 (v0.8.12):** the desktop icon set (`icon.ico`, `icon.icns`, 32/128/256 PNGs) is now tracked and `tauri.conf.json` bundles it. Remaining Windows-GNU build caveat: linking the `cdylib` with MinGW ld can fail with `export ordinal too large`; the local smoke build used a temporary `crate-type = ["rlib"]` (reverted, not committed). Also stop running `ox-ctx.exe` MCP servers in `target/debug` before rebuilding — they lock `WebView2Loader.dll` that `tauri-build` copies. A debug desktop binary expects the Vite dev server on `127.0.0.1:5173` (used by the recorded run above).
 - The legacy Capabilities toggle / `src/shared/mcpCatalog.ts` no longer exists after the Electron cleanup; `docs/DESKTOP-CONTROL.md` was updated to describe the actual `desktop_control_status` IPC and host MCP registration.
-- `ox-ctx --doctor` checks only Claude, Cursor, Gemini, and Codex configs; it does not detect OpenCode MCP registration.
+- ~~`ox-ctx --doctor` checks only Claude, Cursor, Gemini, and Codex configs; it does not detect OpenCode MCP registration.~~ **Resolved (issue #57):** `ox-ctx --install opencode` and `--doctor` now handle `~/.config/opencode/opencode.json` (`mcp.ox-ctx`), with `.ox-bak` backups and unit coverage.
 - The **Webhook server** screen in `frontend-upgrade` now covers start/stop, hook secrets, and inbound event/payload inspection; the live HTTP checks in section 4 still require a running Tauri app (the renderer cannot probe `127.0.0.1:47821` directly under the CSP).
 - The routine scheduler emits a global `routine:tick` every 60s when any routine is enabled; it does not execute `steps` itself.

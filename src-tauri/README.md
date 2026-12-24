@@ -22,7 +22,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx
 ```bash
 cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx
 ./src-tauri/target/debug/ox-ctx --print-config
-./src-tauri/target/debug/ox-ctx --install claude   # or: codex | cursor | gemini
+./src-tauri/target/debug/ox-ctx --install claude   # or: codex | cursor | gemini | opencode
 ```
 
 ## Build release installers

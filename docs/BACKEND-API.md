@@ -7,7 +7,7 @@ All commands are invoked via `window.__TAURI_INTERNALS__.invoke(cmd, args)` (or 
 
 ## 1. Context Engine (`src-tauri/src/context.rs` + `ox-ctx` MCP binary) — Token Savings
 Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx`
-- One-click setup: `ox-ctx --install claude | codex | cursor | gemini` (creates `.ox-bak` backup, preserves existing servers)
+- One-click setup: `ox-ctx --install claude | codex | cursor | gemini | opencode` (creates `.ox-bak` backup, preserves existing servers)
 - Print snippets: `ox-ctx --print-config`
 - `ox_repo_map({ repoCwd?, maxBytes? })` → `{ filesScanned, bytes, truncated, map }`  
   Deterministic, byte-stable repo map (files + top-level symbols) sorted for prompt caching.
