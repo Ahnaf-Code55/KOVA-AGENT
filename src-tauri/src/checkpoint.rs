@@ -609,6 +609,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // std::os::unix::symlink does not exist on Windows
     fn checkpoint_restore_aborts_untracked_symlink_pointing_outside_repo() {
         use std::os::unix::fs::symlink;
 
