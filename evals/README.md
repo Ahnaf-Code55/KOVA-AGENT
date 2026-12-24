@@ -2,6 +2,8 @@
 
 Owner: `@hsaif2208-a11y` (`evals/` lane, [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4)).
 
+> Issue #4 closeout index (deliverables, merged PRs, evidence, follow-ups): [`../skills/ISSUE-4-CLOSEOUT.md`](../skills/ISSUE-4-CLOSEOUT.md).
+
 This folder contains two complementary evaluation layers:
 
 1. **Built-in context benchmarks (Rust backend):** `evals_run`, `evals_benchmark_context`, `evals_history`, and `evals_compare` in `src-tauri/src/evals.rs`, surfaced in the **Evals** screen. `evals_run` executes a fixed 3-case suite (`repo_map`, `trim_output`, `symbol_search`) and persists runs to `<hive>/eval-history.json`; `evals_benchmark_context` measures cold vs cached `ox_repo_map` latency and `ox_trim_output` byte savings. The latest recorded baseline lives in [`baselines/context-baseline.md`](baselines/context-baseline.md).
