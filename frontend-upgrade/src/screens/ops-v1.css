@@ -75,7 +75,7 @@
   border: 0;
 }
 
-/* ── Headers ─────────────────────────────────────────────── */
+/* â”€â”€ Headers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .kova-diagnostics.ops-v1 > header {
   display: flex;
@@ -101,7 +101,7 @@
   line-height: 1.4;
 }
 
-/* ── Buttons, chips, badges ──────────────────────────────── */
+/* â”€â”€ Buttons, chips, badges â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .ops-v1 .ops-btn,
 .ops-v1.kova-ops button {
@@ -204,7 +204,7 @@
   color: var(--ops-danger);
 }
 
-/* ── Panels, cards, meta ─────────────────────────────────── */
+/* â”€â”€ Panels, cards, meta â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .kova-diagnostics.ops-v1 .kova-ops-panel {
   display: grid;
@@ -293,7 +293,7 @@
   overflow-wrap: anywhere;
 }
 
-/* ── Forms ───────────────────────────────────────────────── */
+/* â”€â”€ Forms â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .ops-v1 .kova-ops-form {
   display: grid;
@@ -360,7 +360,7 @@
   background: var(--ops-bg);
 }
 
-/* ── Meter, lists, tables ────────────────────────────────── */
+/* â”€â”€ Meter, lists, tables â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .ops-v1 .kova-ops-meter {
   height: 6px;
@@ -485,7 +485,7 @@
   overflow-wrap: anywhere;
 }
 
-/* ── Metrics blocks (benchmarks and comparisons) ─────────── */
+/* â”€â”€ Metrics blocks (benchmarks and comparisons) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .ops-v1 .ops-metrics-block {
   display: grid;
@@ -541,7 +541,7 @@
   overflow-wrap: anywhere;
 }
 
-/* ── Feedback: alerts, empty, loading, skeletons ─────────── */
+/* â”€â”€ Feedback: alerts, empty, loading, skeletons â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .ops-v1 .ops-alert {
   display: flex;
@@ -651,7 +651,7 @@
   100% { background-position: 0 0; }
 }
 
-/* ── Live dashboard status strip & budget layout ─────────── */
+/* â”€â”€ Live dashboard status strip & budget layout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .ops-v1 .ops-status-strip {
   display: grid;
@@ -734,7 +734,7 @@
   background: var(--ops-bg);
 }
 
-/* ── Responsive ──────────────────────────────────────────── */
+/* â”€â”€ Responsive â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 @media (max-width: 1180px) {
   .kova-diagnostics.ops-v1 {
@@ -789,3 +789,130 @@
     transition: none;
   }
 }
+/* ── Responsive (768 / 1024 / 1280) ─────────────────────────────── */
+
+@media (max-width: 1280px) {
+  .kova-diagnostics.ops-v1 {
+    padding: 22px 20px 36px;
+  }
+
+  .ops-v1 .ops-status-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ops-v1 .kova-ops-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ops-v1 .ops-metrics-block .kova-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1024px) {
+  .kova-diagnostics.ops-v1 {
+    padding: 20px 18px 34px;
+  }
+
+  .ops-v1 .ops-status-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ops-v1 .kova-ops-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ops-v1 .ops-budget-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ops-v1 .ops-event-controls {
+    flex-wrap: wrap;
+  }
+
+  .ops-v1 .ops-event-controls select {
+    min-width: 0;
+    flex: 1 1 160px;
+  }
+
+  .ops-v1 .kova-ops-table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ops-v1 table {
+    min-width: 600px;
+  }
+
+  .ops-v1 .kova-ops-card-head {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .ops-v1 .ops-alert {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 768px) {
+  .kova-diagnostics.ops-v1 {
+    padding: 16px 14px 30px;
+  }
+
+  .kova-diagnostics.ops-v1 > header h1 {
+    font-size: 22px;
+  }
+
+  .kova-diagnostics.ops-v1 .kova-ops-panel {
+    padding: 14px;
+  }
+
+  .ops-v1 .ops-status-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ops-v1 .kova-ops-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ops-v1 .ops-metrics-block .kova-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ops-v1 .ops-search-row > * {
+    flex: 1 1 100% !important;
+  }
+
+  .ops-v1 .ops-event-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ops-v1 .ops-event-controls select,
+  .ops-v1 .ops-event-controls button {
+    width: 100%;
+  }
+
+  .ops-v1 .kova-ops-table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ops-v1 table {
+    min-width: 500px;
+  }
+
+  .ops-v1 .kova-ops-meta {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .ops-v1 .ops-code-chip {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
