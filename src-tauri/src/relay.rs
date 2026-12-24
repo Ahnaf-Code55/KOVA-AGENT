@@ -1178,3 +1178,146 @@ mod tests {
         cleanup_db(&path);
     }
 }
+
+#[cfg(test)]
+mod fuzz_and_concurrency_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicU64;
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn tmp_db_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "kova-relay-fuzz-{}-{}-{}.db",
+            std::process::id(),
+            now_epoch_ms(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn tmp_cleanup(path: &Path) {
+        let _ = fs::remove_file(path);
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+
+    #[test]
+    fn id_validators_fuzz_matrix() {
+        let valid: Vec<String> = vec![
+            "company".into(),
+            "personal-work_1".into(),
+            "a".into(),
+            "0".into(),
+            "A-Z".into(),
+            "a".repeat(64),
+            "-".into(),
+            "_".into(),
+        ];
+        let invalid: Vec<String> = vec![
+            String::new(),
+            " ".into(),
+            "..".into(),
+            "../admin".into(),
+            "a/b".into(),
+            "a\\b".into(),
+            "a:b".into(),
+            "a\0b".into(),
+            "a.".into(),
+            "a ".into(),
+            ".a".into(),
+            "a b".into(),
+            "a\tb".into(),
+            "😀_room".into(),
+            "a".repeat(65),
+            "a".repeat(10_000),
+            "CON".into(), // valid ASCII here; see note below
+        ];
+        // Note: this validator is ASCII alnum/-/_ only; Windows reserved names
+        // (CON/NUL/AUX) are accepted as ordinary IDs — they cannot traverse or
+        // escape scope, which is the actual security property.
+        for id in &valid {
+            assert!(valid_workspace_id(id), "workspace should be valid: {id:?}");
+            assert!(valid_room_id(id), "room should be valid: {id:?}");
+        }
+        for id in &invalid {
+            if id == "CON" {
+                continue;
+            }
+            assert!(!valid_workspace_id(id), "workspace should be invalid: {id:?}");
+            assert!(!valid_room_id(id), "room should be invalid: {id:?}");
+        }
+        // Reserved names are accepted but harmless (no path/scope meaning):
+        assert!(valid_workspace_id("CON") && valid_room_id("CON"));
+    }
+
+    #[test]
+    fn concurrent_writers_no_drops_or_duplicates() {
+        let path = tmp_db_path();
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+        }
+
+        const THREADS: usize = 8;
+        const PER: usize = 50;
+        let mut handles = Vec::new();
+        for t in 0..THREADS {
+            let p = path.clone();
+            let ws = if t % 2 == 0 { "company" } else { "personal" };
+            handles.push(std::thread::spawn(move || {
+                let conn = Connection::open(&p).unwrap();
+                init_schema(&conn).unwrap();
+                for i in 0..PER {
+                    conn.execute(
+                        "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            format!("rel-{t}-{i}"),
+                            ws,
+                            "room-a",
+                            "alice",
+                            "hello",
+                            now_epoch_ms()
+                        ],
+                    )
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let conn = Connection::open(&path).unwrap();
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))
+            .unwrap();
+        let unique: i64 = conn
+            .query_row("SELECT COUNT(DISTINCT id) FROM relay_messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, (THREADS * PER) as i64, "message dropped");
+        assert_eq!(unique, total, "duplicate message ids");
+
+        let comp: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'company'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let pers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'personal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(comp, (THREADS / 2 * PER) as i64);
+        assert_eq!(pers, (THREADS / 2 * PER) as i64);
+        tmp_cleanup(&path);
+    }
+}

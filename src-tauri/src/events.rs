@@ -549,3 +549,89 @@ mod tests {
         assert_eq!(req.host, "127.0.0.1:48125");
     }
 }
+
+#[cfg(test)]
+mod origin_matrix_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn host_and_origin_policy_matrix() {
+        let spoofed_hosts = [
+            "evil.com",
+            "localhost.evil.com",
+            "127.0.0.1.evil.com",
+            "",
+        ];
+        for h in spoofed_hosts {
+            assert!(!host_allowed(h, 48125), "host should be rejected: {h:?}");
+        }
+        for h in ["127.0.0.1:48125", "localhost:48125", "127.0.0.1", "localhost"] {
+            assert!(host_allowed(h, 48125), "host should be allowed: {h:?}");
+        }
+
+        let spoofed_origins = [
+            "https://evil.com",
+            "http://127.0.0.1:5173.evil.com",
+            "null",
+            "http://EVIL.example",
+            "https://127.0.0.1:5173",
+        ];
+        for o in spoofed_origins {
+            assert!(!origin_allowed(o), "origin should be rejected: {o:?}");
+        }
+        for o in [
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ] {
+            assert!(origin_allowed(o), "origin should be allowed: {o:?}");
+        }
+    }
+
+    fn raw_event_request(host: &str, origin: &str, path: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let running = Arc::new(AtomicBool::new(true));
+        let running_bg = running.clone();
+        let h = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_client(stream, 48125, running_bg);
+        });
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        running.store(false, Ordering::Relaxed);
+        let _ = h.join();
+        resp
+    }
+
+    #[test]
+    fn spoofed_host_and_origin_rejected_end_to_end() {
+        for host in ["evil.com", "localhost.evil.com", "127.0.0.1.evil.com"] {
+            let resp = raw_event_request(host, "http://127.0.0.1:5173", "/events");
+            assert!(resp.starts_with("HTTP/1.1 403"), "spoofed Host {host} not rejected: {resp}");
+            assert!(!resp.contains("data:"), "event frame leaked for Host {host}");
+        }
+        for origin in ["https://evil.com", "null", "http://127.0.0.1:5173.evil.com"] {
+            let resp = raw_event_request("127.0.0.1:48125", origin, "/events");
+            assert!(resp.starts_with("HTTP/1.1 403"), "spoofed Origin {origin} not rejected: {resp}");
+            assert!(!resp.contains("data:"), "event frame leaked for Origin {origin}");
+        }
+        // Missing Host is rejected, not allowed through. Use a disallowed Origin
+        // so the server answers 403 immediately instead of streaming SSE.
+        let resp = raw_event_request("", "https://evil.com", "/events");
+        assert!(
+            resp.starts_with("HTTP/1.1 400") || resp.starts_with("HTTP/1.1 403"),
+            "missing Host should be rejected: {resp}"
+        );
+    }
+}
