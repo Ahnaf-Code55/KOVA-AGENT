@@ -11,6 +11,10 @@ const peopleBackendSource = readFileSync(
   new URL('../src/screens/PeopleBackend.tsx', import.meta.url),
   'utf8',
 );
+const peopleControllerSource = readFileSync(
+  new URL('../src/peopleController.ts', import.meta.url),
+  'utf8',
+);
 
 test('retrying a message thread only bumps the messages revision', () => {
   const start = initialPeopleRevisions;
@@ -33,21 +37,25 @@ test('refreshing contacts only bumps the contacts revision', () => {
   assert.notEqual(refreshed, start);
 });
 
-test('PeopleBackend wires Retry messages to a thread-only retry and scopes effect dependencies', () => {
+test('PeopleBackend wires Retry messages to a thread-only controller retry', () => {
   const retryButton = peopleBackendSource.match(
     /<button[^>]*onClick=\{([^}]+)\}[^>]*>\s*Retry messages\s*<\/button>/s,
   );
   assert.ok(retryButton, 'Retry messages button not found');
-  assert.match(retryButton[1], /retryThreadMessages/);
+  assert.match(retryButton[1], /controller\.retryThreadMessages\(\)/);
   assert.doesNotMatch(retryButton[1], /\brefresh\b/);
 
   assert.match(
-    peopleBackendSource,
-    /function retryThreadMessages\(\)\s*\{\s*setRevisions\(bumpMessagesRevision\);\s*\}/,
+    peopleControllerSource,
+    /async function retryThreadMessages\(\): Promise<void> \{[\s\S]*?revisions = bumpMessagesRevision\(revisions\);[\s\S]*?return loadMessagesFor\(workspaceId, person\);/,
   );
-  assert.match(peopleBackendSource, /function refresh\(\)\s*\{\s*setNotice\(''\);\s*setRevisions\(bumpContactsRevision\);\s*\}/);
-  assert.match(peopleBackendSource, /\}, \[workspaceId, revisions\.contacts\]\);/);
-  assert.match(peopleBackendSource, /\}, \[workspaceId, activeKey, active, revisions\.messages\]\);/);
+  assert.match(
+    peopleControllerSource,
+    /async function refreshContacts\(\): Promise<void> \{[\s\S]*?revisions = bumpContactsRevision\(revisions\);[\s\S]*?return loadPeople\(\);/,
+  );
+  assert.match(
+    peopleControllerSource,
+    /revisions = bumpContactsRevision\(revisions\);\n\s*reload = loadPeople\(\);/,
+  );
   assert.doesNotMatch(peopleBackendSource, /\bsetRevision\(/);
-  assert.doesNotMatch(peopleBackendSource, /\[workspaceId, revision\]/);
 });

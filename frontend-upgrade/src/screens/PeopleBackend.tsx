@@ -1,45 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   COMMS_CHANNELS,
   COMMS_MAX_BODY,
   channelLabel,
-  contactIdFromName,
   deliveryLabel,
   formatCommsTime,
   isCommsChannel,
-  isMessageRecord,
-  isPersonRecord,
-  mergePersonMessages,
-  messageUtf8Bytes,
   personInitials,
 } from '../comms';
-import type { CommsChannel, MessageRecord, PersonRecord } from '../comms';
-import { createRequestGate } from '../governorEvals';
-import {
-  bumpContactsRevision,
-  bumpMessagesRevision,
-  initialPeopleRevisions,
-} from '../peopleRevisions';
-import type { PeopleRevisions } from '../peopleRevisions';
+import type { CommsChannel } from '../comms';
+import { createPeopleController, recordKey } from '../peopleController';
 import './people.css';
 import './people-v1.css';
 
 type Workspace = 'company' | 'personal';
-type Drafts = Record<string, string>;
-type MessageState = {
-  key: string;
-  items: MessageRecord[] | null;
-  loading: boolean;
-  error: string;
-};
-type SendStatus = { sending: boolean; error: string };
-const HISTORY_LIMIT = 200;
-
-function recordKey(workspaceId: string, personId: string): string {
-  return `${workspaceId}:${personId}`;
-}
 
 /** Tauri-backed People & Messages screen. Browser preview uses the demo screen. */
 export default function PeopleBackend({
@@ -49,35 +25,38 @@ export default function PeopleBackend({
   workspace: Workspace;
   workspaceId: string | null;
 }) {
-  const [people, setPeople] = useState<PersonRecord[] | null>(null);
-  const [peopleLoading, setPeopleLoading] = useState(false);
-  const [peopleError, setPeopleError] = useState('');
-  const [revisions, setRevisions] = useState<PeopleRevisions>(initialPeopleRevisions);
-  const [selectedId, setSelectedId] = useState('');
-  const [query, setQuery] = useState('');
-  const [notice, setNotice] = useState('');
+  const controllerRef = useRef<ReturnType<typeof createPeopleController> | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createPeopleController({
+      invoke: (command, args) => invoke<unknown>(command, args),
+    });
+  }
+  const controller = controllerRef.current;
+  const state = useSyncExternalStore(controller.subscribe, controller.getState);
 
-  const [adding, setAdding] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newRole, setNewRole] = useState('');
-  const [newEmail, setNewEmail] = useState('');
-  const [newChannel, setNewChannel] = useState<CommsChannel>('internal');
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState('');
+  useEffect(() => {
+    void controller.setWorkspace(workspaceId);
+    return () => { controller.cancelPending(); };
+  }, [controller, workspaceId]);
 
-  const [messageState, setMessageState] = useState<MessageState>({
-    key: '',
-    items: null,
-    loading: false,
-    error: '',
-  });
-  const [drafts, setDrafts] = useState<Drafts>({});
-  const [sendStates, setSendStates] = useState<Record<string, SendStatus>>({});
-
-  const peopleGate = useRef(createRequestGate());
-  const messageGate = useRef(createRequestGate());
-  const addGate = useRef(createRequestGate());
-  const selectAfterLoadRef = useRef<{ workspaceId: string; id: string } | null>(null);
+  const {
+    people,
+    peopleLoading,
+    peopleError,
+    selectedId,
+    query,
+    notice,
+    adding,
+    newName,
+    newRole,
+    newEmail,
+    newChannel,
+    addBusy,
+    addError,
+    messageState,
+    drafts,
+    sendStates,
+  } = state;
 
   // Scope every record to the active workspace even before the next effect runs.
   const scopedPeople = useMemo(
@@ -98,17 +77,6 @@ export default function PeopleBackend({
   const sendStatus = activeKey ? sendStates[activeKey] : undefined;
   const sending = !!sendStatus?.sending;
   const sendError = sendStatus?.error ?? '';
-  function setSendStatus(key: string, status: SendStatus | null) {
-    setSendStates((current) => {
-      if (status === null) {
-        if (!(key in current)) return current;
-        const next = { ...current };
-        delete next[key];
-        return next;
-      }
-      return { ...current, [key]: status };
-    });
-  }
   const filtered = useMemo(() => {
     const list = scopedPeople ?? [];
     const term = query.trim().toLowerCase();
@@ -121,192 +89,14 @@ export default function PeopleBackend({
       person.id.toLowerCase().includes(term));
   }, [scopedPeople, query]);
 
-  useEffect(() => {
-    addGate.current.invalidate();
-    selectAfterLoadRef.current = null;
-    setAdding(false);
-    setAddBusy(false);
-    setAddError('');
-    setNewName('');
-    setNewRole('');
-    setNewEmail('');
-    setNewChannel('internal');
-    setNotice('');
-  }, [workspaceId]);
-
-  useEffect(() => {
-    if (!workspaceId) {
-      setPeople(null);
-      setPeopleError('');
-      setPeopleLoading(false);
-      return;
-    }
-    const gate = peopleGate.current;
-    const token = gate.next();
-    const preferred = selectAfterLoadRef.current;
-    selectAfterLoadRef.current = null;
-    setPeople(null);
-    setPeopleLoading(true);
-    setPeopleError('');
-    setSelectedId('');
-    setAddError('');
-    invoke<unknown>('people_list', { workspaceId }).then((result) => {
-      if (!gate.isCurrent(token)) return;
-      if (!Array.isArray(result)) throw new Error('The backend returned a malformed contact list.');
-      const valid = result
-        .filter(isPersonRecord)
-        .filter((person) => person.workspaceId === workspaceId)
-        .sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
-      setPeople(valid);
-      setSelectedId(preferred?.workspaceId === workspaceId && valid.some((person) => person.id === preferred.id)
-        ? preferred.id
-        : valid[0]?.id ?? '');
-    }).catch((reason) => {
-      if (!gate.isCurrent(token)) return;
-      setPeople([]);
-      setPeopleError(String(reason));
-    }).finally(() => {
-      if (gate.isCurrent(token)) setPeopleLoading(false);
-    });
-    return () => { gate.invalidate(); };
-  }, [workspaceId, revisions.contacts]);
-
-  useEffect(() => {
-    if (!workspaceId || !activeKey || !active) {
-      setMessageState({ key: '', items: null, loading: false, error: '' });
-      return;
-    }
-    const gate = messageGate.current;
-    const token = gate.next();
-    const personId = active.id;
-    setMessageState({ key: activeKey, items: null, loading: true, error: '' });
-    invoke<unknown>('messages_list', {
-      workspaceId,
-      personId,
-      limit: HISTORY_LIMIT,
-    }).then((result) => {
-      if (!gate.isCurrent(token)) return;
-      if (!Array.isArray(result)) throw new Error('The backend returned malformed message history.');
-      const valid = result
-        .filter(isMessageRecord)
-        .filter((message) =>
-          message.workspaceId === workspaceId && message.personId === personId);
-      setMessageState((current) => current.key === activeKey
-        ? { key: activeKey, items: mergePersonMessages(valid, [], HISTORY_LIMIT), loading: false, error: '' }
-        : current);
-    }).catch((reason) => {
-      if (!gate.isCurrent(token)) return;
-      setMessageState((current) => current.key === activeKey
-        ? { ...current, items: null, loading: false, error: String(reason) }
-        : current);
-    });
-    return () => { gate.invalidate(); };
-  }, [workspaceId, activeKey, active, revisions.messages]);
-
-  useEffect(() => () => {
-    peopleGate.current.invalidate();
-    messageGate.current.invalidate();
-    addGate.current.invalidate();
-  }, []);
-
-  function refresh() {
-    setNotice('');
-    setRevisions(bumpContactsRevision);
-  }
-
-  function retryThreadMessages() {
-    setRevisions(bumpMessagesRevision);
-  }
-
-  async function addPerson(event: FormEvent<HTMLFormElement>) {
+  function handleAddPerson(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!workspaceId || addBusy) return;
-    const name = newName.trim();
-    if (!name) {
-      setAddError('Enter a contact name.');
-      return;
-    }
-    if (name.length > 256) {
-      setAddError('Contact name must be 256 characters or fewer.');
-      return;
-    }
-    const id = contactIdFromName(name, (scopedPeople ?? []).map((person) => person.id));
-    const args: Record<string, unknown> = {
-      workspaceId,
-      id,
-      name,
-      role: newRole.trim(),
-      email: newEmail.trim(),
-      channel: newChannel,
-    };
-    const gate = addGate.current;
-    const token = gate.next();
-    setAddBusy(true);
-    setAddError('');
-    setNotice('');
-    try {
-      const result = await invoke<unknown>('people_upsert', args);
-      if (!gate.isCurrent(token)) return;
-      if (!isPersonRecord(result) || result.workspaceId !== workspaceId) {
-        throw new Error('The backend returned a malformed contact.');
-      }
-      // Ignore any already-pending people_list response: it predates this
-      // upsert and must not erase the new contact or move selection back.
-      peopleGate.current.invalidate();
-      selectAfterLoadRef.current = { workspaceId, id: result.id };
-      setPeople((current) => {
-        const rest = (current ?? []).filter((person) => person.id !== result.id);
-        return [result, ...rest].sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
-      });
-      setSelectedId(result.id);
-      setPeopleError('');
-      setAdding(false);
-      setNewName('');
-      setNewRole('');
-      setNewEmail('');
-      setNewChannel('internal');
-      setNotice(`Added ${result.name}.`);
-      setRevisions(bumpContactsRevision);
-    } catch (reason) {
-      if (gate.isCurrent(token)) setAddError(String(reason));
-    } finally {
-      if (gate.isCurrent(token)) setAddBusy(false);
-    }
+    void controller.addPerson();
   }
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+  function handleSendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!workspaceId || !active || !activeKey || sending || messages === null) return;
-    const key = activeKey;
-    const body = draft.trim();
-    if (!body) return;
-    if (messageUtf8Bytes(body) > COMMS_MAX_BODY) {
-      setSendStatus(key, { sending: false, error: 'Message must be 16384 bytes or fewer.' });
-      return;
-    }
-    const rawDraft = drafts[key] ?? '';
-    const personId = active.id;
-    const channel = isCommsChannel(active.channel) ? active.channel : 'internal';
-    setSendStatus(key, { sending: true, error: '' });
-    setNotice('');
-    try {
-      const result = await invoke<unknown>('messages_send', {
-        workspaceId,
-        personId,
-        channel,
-        body,
-      });
-      if (!isMessageRecord(result) || result.workspaceId !== workspaceId || result.personId !== personId) {
-        throw new Error('The backend returned a malformed message.');
-      }
-      setMessageState((current) => current.key === key && current.items
-        ? { ...current, items: mergePersonMessages(current.items, [result], HISTORY_LIMIT) }
-        : current);
-      setDrafts((current) => current[key] === rawDraft ? { ...current, [key]: '' } : current);
-      setSendStatus(key, null);
-    } catch (reason) {
-      setSendStatus(key, { sending: false, error: String(reason) });
-    }
+    void controller.sendMessage();
   }
 
   if (!workspaceId) {
@@ -330,7 +120,7 @@ export default function PeopleBackend({
         <input
           type="search"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => controller.setQuery(event.target.value)}
           placeholder="Search contacts…"
           aria-label="Search contacts"
         />
@@ -339,7 +129,7 @@ export default function PeopleBackend({
       {peopleError && (
         <div className="pv-error" role="alert">
           <span>Could not load contacts. {peopleError}</span>
-          <button type="button" className="people-btn full" onClick={refresh} disabled={peopleLoading}>Retry contacts</button>
+          <button type="button" className="people-btn full" onClick={() => void controller.refreshContacts()} disabled={peopleLoading}>Retry contacts</button>
         </div>
       )}
       <div className="people-conv-list" role="list">
@@ -362,7 +152,7 @@ export default function PeopleBackend({
           type="button"
           key={person.id}
           className={`people-conv-item ${selected?.id === person.id ? 'active' : ''}`}
-          onClick={() => { setSelectedId(person.id); setNotice(''); }}
+          onClick={() => { void controller.selectPerson(person.id); }}
           aria-current={selected?.id === person.id ? 'true' : undefined}
         >
           <span className="people-avatar" aria-hidden="true">{personInitials(person.name)}</span>
@@ -378,14 +168,14 @@ export default function PeopleBackend({
         </button>)}
       </div>
 
-      <button type="button" className="people-btn" onClick={() => { setAdding((value) => !value); setAddError(''); }}>
+      <button type="button" className="people-btn" onClick={() => controller.toggleAdding()}>
         {adding ? 'Cancel add person' : 'Add person'}
       </button>
-      {adding && <form className="people-backend-form" onSubmit={addPerson}>
-        <label>Name <input required maxLength={256} value={newName} onChange={(event) => setNewName(event.target.value)} /></label>
-        <label>Role <input maxLength={256} value={newRole} onChange={(event) => setNewRole(event.target.value)} /></label>
-        <label>Email <input type="email" maxLength={256} value={newEmail} onChange={(event) => setNewEmail(event.target.value)} /></label>
-        <label>Channel <select value={newChannel} onChange={(event) => setNewChannel(event.target.value as CommsChannel)}>
+      {adding && <form className="people-backend-form" onSubmit={handleAddPerson}>
+        <label>Name <input required maxLength={256} value={newName} onChange={(event) => controller.updateAddForm({ newName: event.target.value })} /></label>
+        <label>Role <input maxLength={256} value={newRole} onChange={(event) => controller.updateAddForm({ newRole: event.target.value })} /></label>
+        <label>Email <input type="email" maxLength={256} value={newEmail} onChange={(event) => controller.updateAddForm({ newEmail: event.target.value })} /></label>
+        <label>Channel <select value={newChannel} onChange={(event) => controller.updateAddForm({ newChannel: event.target.value as CommsChannel })}>
           {COMMS_CHANNELS.map((channel) => <option key={channel} value={channel}>{channelLabel(channel)}</option>)}
         </select></label>
         <button type="submit" className="people-btn primary" disabled={addBusy || !newName.trim()}>
@@ -402,7 +192,7 @@ export default function PeopleBackend({
     <section className="people-chat-main" aria-label={selected ? `Conversation with ${selected.name}` : 'Conversation'}>
       {notice && <div className="people-demo-banner" role="status">
         <span>{notice}</span>
-        <button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')}>×</button>
+        <button type="button" aria-label="Dismiss notice" onClick={() => controller.dismissNotice()}>×</button>
       </div>}
       {selected ? <>
         <header className="people-chat-head">
@@ -418,7 +208,7 @@ export default function PeopleBackend({
             </div>
           </div>
           <div className="people-chat-actions">
-            <button type="button" className="people-btn" onClick={refresh} disabled={peopleLoading}>Refresh</button>
+            <button type="button" className="people-btn" onClick={() => void controller.refreshContacts()} disabled={peopleLoading}>Refresh</button>
           </div>
         </header>
 
@@ -426,7 +216,7 @@ export default function PeopleBackend({
           <div className="people-day-pill">{selected.email || selected.id}</div>
           {messagesError ? <div className="pv-error" role="alert">
             <span>Could not load messages. {messagesError}</span>
-            <button type="button" className="people-btn primary" onClick={retryThreadMessages} disabled={peopleLoading}>Retry messages</button>
+            <button type="button" className="people-btn primary" onClick={() => void controller.retryThreadMessages()} disabled={peopleLoading}>Retry messages</button>
           </div>
             : messagesLoading || messages === null ? <div className="pv-thread-loading" role="status">
               <span className="pv-loading-label">Loading messages…</span>
@@ -455,18 +245,13 @@ export default function PeopleBackend({
         </div>
 
         <div className="people-composer-wrap">
-          <form className="people-composer" onSubmit={sendMessage}>
+          <form className="people-composer" onSubmit={handleSendMessage}>
             <input
               type="text"
               value={draft}
               maxLength={COMMS_MAX_BODY}
               disabled={sending}
-              onChange={(event) => {
-                const value = event.target.value;
-                const key = activeKey;
-                setDrafts((current) => ({ ...current, [key]: value }));
-                if (sendError) setSendStatus(key, null);
-              }}
+              onChange={(event) => controller.updateDraft(event.target.value)}
               placeholder={`Message ${selected.name}…`}
               aria-label={`Message ${selected.name}`}
             />
