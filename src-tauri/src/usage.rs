@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -13,6 +13,9 @@ use tauri::State;
 
 const MAX_INGEST_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_INGEST_LINES: usize = 5000;
+/// Per-line read bound: prompts can make JSONL lines arbitrarily large, but this
+/// ingestion path only needs the small usage metadata near the JSON structure.
+const MAX_INGEST_LINE_BYTES: usize = 512 * 1024;
 
 static USAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -26,6 +29,93 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+
+
+/// Redacts secret-like tokens before a label (model/task hint) is persisted or
+/// returned over IPC. This is intentionally applied even to allowlisted fields
+/// because logs can supply arbitrary model strings.
+fn redact_sensitive_text(value: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-",
+    ];
+    const KEY_VALUE_KEYS: &[&str] = &[
+        "password=", "passwd=", "token=", "api_key=", "apikey=", "secret=", "authorization=",
+    ];
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &value[i..];
+        let lower = rest.to_ascii_lowercase();
+        let mut redacted_prefix = PREFIXES
+            .iter()
+            .find(|prefix| lower.starts_with(**prefix))
+            .map(|prefix| prefix.len());
+        if redacted_prefix.is_none()
+            && bytes.len().saturating_sub(i) >= 20
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"akia")
+            && bytes[i + 4..i + 20]
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            redacted_prefix = Some(4);
+        }
+        if let Some(prefix_len) = redacted_prefix {
+            out.push_str("[redacted]");
+            i += prefix_len;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.'))
+            {
+                i += 1;
+            }
+            continue;
+        }
+        if lower.starts_with("bearer ") {
+            out.push_str("Bearer [redacted]");
+            i += 7;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(key) = KEY_VALUE_KEYS.iter().find(|key| lower.starts_with(**key)) {
+            out.push_str(key);
+            out.push_str("[redacted]");
+            i += key.len();
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b',' | b';' | b'&')
+            {
+                i += 1;
+            }
+            continue;
+        }
+        let ch = rest.chars().next().unwrap_or_default();
+        if ch.is_control() {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Bounds, strips control characters and redacts a persisted display label.
+fn sanitize_label(raw: &str, max_chars: usize) -> String {
+    let bounded: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars.saturating_mul(2))
+        .collect();
+    redact_sensitive_text(&bounded)
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -188,7 +278,7 @@ pub fn usage_record(
     if !valid_id(&workspace_id) || !valid_id(&agent_id) {
         return Err("invalid workspace_id or agent_id".to_string());
     }
-    let clean_model: String = model.trim().chars().take(96).collect();
+    let clean_model = sanitize_label(&model, 96);
     if clean_model.is_empty() {
         return Err("model is required".to_string());
     }
@@ -203,7 +293,7 @@ pub fn usage_record(
         workspace_id,
         agent_id,
         model: clean_model,
-        task_id: task_id.unwrap_or_default().chars().take(64).collect(),
+        task_id: sanitize_label(&task_id.unwrap_or_default(), 64),
         input_tokens,
         output_tokens,
         cache_read_tokens: cache_read_tokens.unwrap_or(0),
@@ -331,7 +421,7 @@ fn fnv1a_str(s: &str) -> u64 {
 
 /// Extracts `(model, input_tokens, output_tokens, cache_read_tokens, cost_usd, ts_ms)`
 /// from a Claude Code, Codex, or generic session JSONL line.
-fn parse_usage_jsonl_line(line: &str, model_hint: &str) -> Option<(String, u64, u64, u64, f64, i64)> {
+fn parse_usage_jsonl_line(line: &str, model_hint: &str) -> Option<(String, u64, u64, u64, f64, i64, bool)> {
     let v: Value = serde_json::from_str(line).ok()?;
     let usage = v
         .get("usage")
@@ -359,17 +449,20 @@ fn parse_usage_jsonl_line(line: &str, model_hint: &str) -> Option<(String, u64, 
         return None;
     }
 
-    let model = v
+    let raw_model = v
         .get("model")
         .or_else(|| v.pointer("/message/model"))
         .or_else(|| v.pointer("/response/model"))
         .and_then(|x| x.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(model_hint)
-        .trim()
-        .chars()
-        .take(96)
-        .collect::<String>();
+        .unwrap_or(model_hint);
+    let mut model = sanitize_label(raw_model, 96);
+    if model.is_empty() {
+        model = sanitize_label(model_hint, 96);
+    }
+    if model.is_empty() {
+        model = "unknown".to_string();
+    }
 
     let cost = v
         .get("cost_usd")
@@ -379,61 +472,108 @@ fn parse_usage_jsonl_line(line: &str, model_hint: &str) -> Option<(String, u64, 
         .filter(|c| c.is_finite() && *c >= 0.0)
         .unwrap_or(0.0);
 
-    let ts = v
+    let explicit_ts = v
         .get("timestamp_ms")
         .or_else(|| v.get("ts"))
-        .and_then(|x| x.as_i64())
-        .unwrap_or_else(now_epoch_ms);
+        .and_then(|x| x.as_i64());
+    let has_explicit_ts = explicit_ts.is_some();
+    let ts = explicit_ts.unwrap_or_else(now_epoch_ms);
 
-    Some((model, input, output, cache_read, cost, ts))
+    Some((model, input, output, cache_read, cost, ts, has_explicit_ts))
 }
 
-/// Auto-ingests token/cost records from a local JSONL session log file into `usage.db`.
-/// Deduplicates deterministically via `INSERT OR IGNORE` so re-ingesting the same file is safe.
-#[tauri::command]
-pub fn usage_ingest_jsonl(
-    state: State<'_, UsageDbState>,
-    workspace_id: String,
-    agent_id: String,
-    path: String,
-    model_hint: Option<String>,
+/// Ingests allowlisted usage metadata from a JSONL file into `usage.db`.
+///
+/// Security/privacy boundaries:
+/// - only token counts, model label, cost and timestamp are extracted; prompt,
+///   message, tool-output and credential fields are never persisted or emitted
+/// - model/task labels are bounded and secret-like values are redacted
+/// - file size, line count, per-line size and reader bytes are bounded so a
+///   hostile/oversized log cannot exhaust renderer or backend memory
+/// - deterministic IDs are derived from the extracted metadata only, not from
+///   raw prompt text
+fn ingest_jsonl_into(
+    conn: &Connection,
+    workspace_id: &str,
+    agent_id: &str,
+    path: &str,
+    model_hint: &str,
 ) -> Result<IngestReport, String> {
-    if !valid_id(&workspace_id) || !valid_id(&agent_id) {
-        return Err("invalid workspace_id or agent_id".to_string());
-    }
-    let meta = fs::metadata(&path).map_err(|e| format!("failed reading log file: {e}"))?;
+    let meta = fs::metadata(path).map_err(|e| format!("failed reading log file: {e}"))?;
     if !meta.is_file() {
         return Err("path is not a regular file".to_string());
     }
     if meta.len() > MAX_INGEST_BYTES {
         return Err("JSONL log exceeds 16 MB limit".to_string());
     }
-    let file = File::open(&path).map_err(|e| format!("failed opening log file: {e}"))?;
-    let hint = model_hint
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("unknown");
-
-    let conn = state.conn.lock().map_err(|_| "usage db lock poisoned")?;
+    let file = File::open(path).map_err(|e| format!("failed opening log file: {e}"))?;
+    let hint = if model_hint.trim().is_empty() { "unknown" } else { model_hint };
+    let mut reader = BufReader::new(file.take(MAX_INGEST_BYTES));
+    let mut line_buf: Vec<u8> = Vec::with_capacity(8192);
     let mut scanned = 0usize;
     let mut inserted = 0usize;
     let mut skipped = 0usize;
     let mut tokens_added = 0u64;
 
-    for line_res in BufReader::new(file).lines().take(MAX_INGEST_LINES) {
-        let Ok(line) = line_res else { break };
+    loop {
+        line_buf.clear();
+        let mut read_any = false;
+        let mut too_long = false;
+        loop {
+            let chunk = reader
+                .fill_buf()
+                .map_err(|e| format!("failed reading log file: {e}"))?;
+            if chunk.is_empty() {
+                break;
+            }
+            read_any = true;
+            let newline = chunk.iter().position(|&b| b == b'\n');
+            let take = newline.map(|i| i + 1).unwrap_or(chunk.len());
+            if line_buf.len().saturating_add(take) > MAX_INGEST_LINE_BYTES {
+                too_long = true;
+            } else if !too_long {
+                line_buf.extend_from_slice(&chunk[..take]);
+            }
+            reader.consume(take);
+            if newline.is_some() {
+                break;
+            }
+        }
+        if !read_any {
+            break;
+        }
+        if too_long {
+            scanned = scanned.saturating_add(1);
+            if scanned >= MAX_INGEST_LINES {
+                break;
+            }
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&line_buf) else {
+            continue;
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
+        if scanned >= MAX_INGEST_LINES {
+            break;
+        }
         scanned += 1;
-        let Some((model, input, output, cache_read, cost, ts)) = parse_usage_jsonl_line(trimmed, hint)
+        let Some((model, input, output, cache_read, cost, ts, has_explicit_ts)) =
+            parse_usage_jsonl_line(trimmed, hint)
         else {
             continue;
         };
+        // Deterministic ID uses only redacted metadata, a stable path/line
+        // position and an explicit timestamp when available. Prompt text never
+        // participates in the persisted identity.
+        let dedupe_ts = if has_explicit_ts { ts } else { 0 };
         let det_id = format!(
             "ing-{:016x}",
-            fnv1a_str(&format!("{workspace_id}|{agent_id}|{ts}|{input}|{output}|{cache_read}|{trimmed}"))
+            fnv1a_str(&format!(
+                "{workspace_id}|{agent_id}|{path}|{scanned}|{model}|{dedupe_ts}|{input}|{output}|{cache_read}|{cost:.12}"
+            ))
         );
         let changed = conn
             .execute(
@@ -461,21 +601,47 @@ pub fn usage_ingest_jsonl(
         }
     }
 
-    if inserted > 0 {
-        crate::events::publish(
-            "usage_ingested",
-            &agent_id,
-            json!({ "workspaceId": workspace_id, "inserted": inserted, "tokensAdded": tokens_added }),
-        );
-    }
-
     Ok(IngestReport {
-        path,
+        path: path.to_string(),
         scanned_lines: scanned,
         inserted,
         skipped_duplicates: skipped,
         total_tokens_added: tokens_added,
     })
+}
+
+/// Auto-ingests token/cost records from a local JSONL session log file into `usage.db`.
+/// Deduplicates deterministically via `INSERT OR IGNORE` so re-ingesting the same file is safe.
+/// Prompts and credential fields are never stored; labels are redacted and memory use is bounded.
+#[tauri::command]
+pub fn usage_ingest_jsonl(
+    state: State<'_, UsageDbState>,
+    workspace_id: String,
+    agent_id: String,
+    path: String,
+    model_hint: Option<String>,
+) -> Result<IngestReport, String> {
+    if !valid_id(&workspace_id) || !valid_id(&agent_id) {
+        return Err("invalid workspace_id or agent_id".to_string());
+    }
+    let hint = model_hint
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("unknown");
+    let conn = state.conn.lock().map_err(|_| "usage db lock poisoned")?;
+    let report = ingest_jsonl_into(&conn, &workspace_id, &agent_id, &path, hint)?;
+    if report.inserted > 0 {
+        crate::events::publish(
+            "usage_ingested",
+            &agent_id,
+            json!({
+                "workspaceId": workspace_id,
+                "inserted": report.inserted,
+                "tokensAdded": report.total_tokens_added
+            }),
+        );
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -537,5 +703,85 @@ mod tests {
         assert!((s.total_cost_usd - 0.06).abs() < 1e-6);
         assert_eq!(s.by_agent.len(), 2);
         assert_eq!(s.by_model.len(), 2);
+    }
+
+    fn temp_ingest_path(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "kova-usage-{label}-{}-{nanos}.jsonl",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn sanitizes_and_redacts_secret_like_labels() {
+        assert_eq!(sanitize_label("sk-abcdef1234567890", 96), "[redacted]");
+        assert_eq!(sanitize_label("ghp_abcdef1234567890", 96), "[redacted]");
+        assert_eq!(sanitize_label("Bearer abc.def-123", 96), "Bearer [redacted]");
+        assert_eq!(sanitize_label("token=abc123 next", 96), "token=[redacted] next");
+        assert_eq!(sanitize_label("gpt-5\u{0000}\u{0007}", 96), "gpt-5");
+        assert_eq!(sanitize_label("  gpt-5  ", 96), "gpt-5");
+        assert_eq!(sanitize_label("AKIAABCDEFGHIJKLMNOP", 96), "[redacted]");
+        assert!(sanitize_label(&"x".repeat(500), 96).chars().count() <= 96);
+    }
+
+    #[test]
+    fn ingest_discards_prompts_and_redacts_secrets_while_deduping() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        init_schema(&conn).expect("schema");
+        let path = temp_ingest_path("redaction");
+        let huge_prompt = "x".repeat(MAX_INGEST_LINE_BYTES + 64);
+        let huge_line = format!(
+            r#"{{"model":"gpt-5","usage":{{"prompt_tokens":99,"completion_tokens":1}},"prompt":"{}"}}"#,
+            huge_prompt
+        );
+        let log = format!(
+            "{}\n{}\n{}",
+            r#"{"model":"sk-supersecret1234567890","message":{"usage":{"prompt_tokens":10,"completion_tokens":5}},"prompt":"TOP_SECRET_PROMPT","api_key":"ghp_abcdefghijklmnopqrstuvwxyz"}"#,
+            huge_line,
+            r#"{"model":"gpt-5","usage":{"prompt_tokens":20,"completion_tokens":10},"prompt":"another private prompt"}"#
+        );
+        fs::write(&path, log).expect("write fixture");
+
+        let report = ingest_jsonl_into(&conn, "company", "atlas", path.to_str().unwrap(), "fallback")
+            .expect("ingest");
+        assert_eq!(report.inserted, 2);
+        assert_eq!(report.scanned_lines, 3);
+        assert_eq!(report.total_tokens_added, 45);
+
+        let models: Vec<String> = conn
+            .prepare("SELECT model FROM usage_events ORDER BY model")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(models, vec!["[redacted]".to_string(), "gpt-5".to_string()]);
+
+        let stored: String = conn
+            .query_row(
+                "SELECT COALESCE(group_concat(id || '|' || model || '|' || task_id, ';'), '') FROM usage_events",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        for secret in [
+            "supersecret",
+            "TOP_SECRET_PROMPT",
+            "ghp_",
+            "another private prompt",
+            &"x".repeat(128),
+        ] {
+            assert!(!stored.contains(secret), "stored payload leaked {secret}");
+        }
+
+        let again = ingest_jsonl_into(&conn, "company", "atlas", path.to_str().unwrap(), "fallback")
+            .expect("repeat ingest");
+        assert_eq!(again.inserted, 0);
+        assert_eq!(again.skipped_duplicates, 2);
+        let _ = fs::remove_file(path);
     }
 }
