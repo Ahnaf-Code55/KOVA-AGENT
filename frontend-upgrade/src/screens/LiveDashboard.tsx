@@ -5,24 +5,39 @@ import {
   parseConflictList,
   parseHandoffList,
   parseLeaseList,
+  filterEventsByKind,
+  uniqueEventKinds,
+  mergeBufferedEvents,
 } from '../liveDashboard';
 import type { Conflict, Handoff, Lease } from '../liveDashboard';
+import type { HarnessEvent } from '../liveEvents';
+import {
+  createLiveEventBuffer,
+  eventKindLabel,
+  filterLiveEvents,
+  isHarnessEvent,
+  LIVE_EVENT_KINDS,
+  mergeLiveEvents,
+} from '../liveEvents';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
 
-type HarnessEvent = { id: number; kind: string; actor: string; ts: number; payload: Record<string, unknown> };
 type StreamStatus = { running: boolean; url: string };
-const kinds = ['task_started', 'task_finished', 'lease_claimed', 'lease_released', 'verify_finished',
-  'handoff_write', 'usage_ingested', 'breaker_tripped', 'breaker_recovered'];
+const kinds = LIVE_EVENT_KINDS;
 
 export default function LiveDashboard() {
   const available = isTauri();
   const [connection, setConnection] = useState('Connecting');
   const [streamError, setStreamError] = useState('');
   const [events, setEvents] = useState<HarnessEvent[]>([]);
+  const [paused, setPaused] = useState(false);
+  const [bufferedCount, setBufferedCount] = useState(0);
+  const [kindFilter, setKindFilter] = useState('all');
+  const eventBuffer = useRef(createLiveEventBuffer());
+  const pausedRef = useRef(false);
   const [leases, setLeases] = useState<Lease[]>([]);
   const [handoffs, setHandoffs] = useState<Handoff[]>([]);
   const [dataError, setDataError] = useState('');
@@ -43,6 +58,10 @@ export default function LiveDashboard() {
     setConnection('Connecting');
     setStreamError('');
     setEvents([]);
+    setPaused(false);
+    pausedRef.current = false;
+    setBufferedCount(0);
+    eventBuffer.current.clear();
     invoke<StreamStatus>('event_stream_start').then(status => {
       if (!active) return;
       if (!status.running || status.url !== 'http://127.0.0.1:48125/events') {
@@ -59,10 +78,15 @@ export default function LiveDashboard() {
       for (const kind of kinds) source.addEventListener(kind, (message: MessageEvent<string>) => {
         if (!active) return;
         try {
-          const event = JSON.parse(message.data) as HarnessEvent;
-          if (!Number.isSafeInteger(event.id) || event.kind !== kind || typeof event.ts !== 'number' ||
-            typeof event.actor !== 'string' || !event.payload || typeof event.payload !== 'object') return;
-          setEvents(current => [event, ...current.filter(item => item.id !== event.id)].slice(0, 64));
+          const parsed = JSON.parse(message.data) as unknown;
+          if (!isHarnessEvent(parsed, kind)) return;
+          const event = parsed;
+          if (pausedRef.current) {
+            eventBuffer.current.push(event);
+            setBufferedCount(eventBuffer.current.size());
+          } else {
+            setEvents(current => mergeLiveEvents(current, [event]));
+          }
           if (kind.startsWith('lease_') || kind === 'handoff_write') setRevision(value => value + 1);
         } catch {
           setStreamError('An invalid event was received and ignored.');
@@ -107,6 +131,27 @@ export default function LiveDashboard() {
   function refreshData() {
     setRevision(value => value + 1);
   }
+
+  function togglePaused() {
+    if (pausedRef.current) {
+      const buffered = eventBuffer.current.flush();
+      setEvents(current => mergeLiveEvents(current, buffered));
+      setBufferedCount(0);
+      pausedRef.current = false;
+      setPaused(false);
+    } else {
+      pausedRef.current = true;
+      setPaused(true);
+    }
+  }
+
+  function clearView() {
+    setEvents([]);
+    eventBuffer.current.clear();
+    setBufferedCount(0);
+  }
+
+  const visibleEvents = filterLiveEvents(events, kindFilter);
 
   async function checkLeases(event: React.FormEvent) {
     event.preventDefault();
@@ -276,14 +321,33 @@ export default function LiveDashboard() {
       <section className="kova-ops-panel" aria-labelledby="live-events-heading">
         <div className="kova-ops-head">
           <h2 id="live-events-heading">Recent events</h2>
-          <span className="kova-ops-meta">{events.length} shown</span>
+          <span className="kova-ops-meta">{visibleEvents.length} shown{paused ? ` · paused (${bufferedCount} buffered)` : ''}</span>
         </div>
-        {events.length ? <ul className="kova-ops-list ops-event-list">{events.map(event => <li key={event.id}>
+        <div className="ops-event-controls">
+          <label htmlFor="live-event-kind">Event type</label>
+          <select id="live-event-kind" value={kindFilter} onChange={event => setKindFilter(event.target.value)}>
+            <option value="all">All event types</option>
+            {kinds.map(kind => <option key={kind} value={kind}>{eventKindLabel(kind)}</option>)}
+          </select>
+          <button type="button" className="ops-btn ops-btn--sm" aria-pressed={paused} onClick={togglePaused}>
+            {paused ? 'Resume stream' : 'Pause stream'}
+          </button>
+          <button type="button" className="ops-btn ops-btn--sm" onClick={clearView}>Clear view</button>
+          {paused && <span className="ops-badge" data-state="half_open" role="status" aria-live="polite">
+            Paused · {bufferedCount} buffered
+          </span>}
+        </div>
+        {visibleEvents.length ? <ul className="kova-ops-list ops-event-list">{visibleEvents.map(event => <li key={event.id}>
           <div className="kova-ops-card-head">
-            <strong>{event.kind.replaceAll('_', ' ')}</strong>
+            <strong>{eventKindLabel(event.kind)}</strong>
             <span className="kova-ops-meta">{event.actor} · {new Date(event.ts).toLocaleString()}</span>
           </div>
-        </li>)}</ul> : <EmptyState title="No events received yet" description="The live SSE stream populates this list as harness activity arrives." />}
+        </li>)}</ul> : <EmptyState
+          title={events.length ? 'No events match this filter' : 'No events received yet'}
+          description={events.length
+            ? `Nothing in the view matches ${eventKindLabel(kindFilter)}.`
+            : 'The live SSE stream populates this list as harness activity arrives.'}
+        />}
       </section>
     </>}
   </main>;

@@ -626,6 +626,37 @@
   gap: 8px;
 }
 
+.ops-v1 .ops-event-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ops-v1 .ops-event-controls label {
+  color: var(--ops-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ops-v1 .ops-event-controls select {
+  min-width: 160px;
+  padding: 6px 9px;
+  border: 1px solid var(--ops-line);
+  border-radius: var(--ops-radius-sm);
+  background: var(--ops-surface);
+  color: var(--ops-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.ops-v1 .ops-event-controls .ops-btn[aria-pressed="true"] {
+  border-color: var(--ops-warning-line);
+  background: var(--ops-warning-bg);
+  color: var(--ops-warning);
+}
+
 .ops-v1 .ops-skeleton {
   display: block;
   border-radius: 6px;

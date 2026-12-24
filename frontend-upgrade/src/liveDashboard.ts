@@ -59,3 +59,42 @@ export function parseConflictList(value: unknown): Conflict[] {
     heldByTask: conflict.heldByTask,
   }));
 }
+
+export type HarnessEventLike = { id: number; kind: string };
+
+/** Filter events by kind; 'all' returns the input unchanged (same reference). */
+export function filterEventsByKind<T extends { kind: string }>(events: T[], kind: string): T[] {
+  if (!kind || kind === 'all') return events;
+  return events.filter((event) => event.kind === kind);
+}
+
+/** Sorted unique event kinds present in the list. */
+export function uniqueEventKinds<T extends { kind: string }>(events: T[]): string[] {
+  return [...new Set(events.map((event) => event.kind))].sort();
+}
+
+/** Merge buffered events into the displayed list, deduplicating by id. */
+export function mergeBufferedEvents<T extends { id: number }>(displayed: T[], buffered: T[]): T[] {
+  const seen = new Set(displayed.map((event) => event.id));
+  const result = [...displayed];
+  for (const event of buffered) {
+    if (!seen.has(event.id)) {
+      seen.add(event.id);
+      result.push(event);
+    }
+  }
+  return result;
+}
+
+/** Deduplicate events by id, keeping first occurrence. */
+export function deduplicateEvents<T extends { id: number }>(events: T[]): T[] {
+  const seen = new Set<number>();
+  const result: T[] = [];
+  for (const event of events) {
+    if (!seen.has(event.id)) {
+      seen.add(event.id);
+      result.push(event);
+    }
+  }
+  return result;
+}
