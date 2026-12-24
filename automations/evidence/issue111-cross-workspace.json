@@ -1,0 +1,249 @@
+{
+  "issue": 111,
+  "startedAt": "2026-12-24T20:03:12.951Z",
+  "checks": [
+    {
+      "area": "backend/people",
+      "check": "A list has A marker, not B",
+      "pass": true,
+      "detail": "[\"WS-A-ONLY-PERSON-111\"]"
+    },
+    {
+      "area": "backend/people",
+      "check": "B list has B marker, not A",
+      "pass": true,
+      "detail": "[\"WS-B-ONLY-PERSON-111\"]"
+    },
+    {
+      "area": "backend/messages",
+      "check": "A messages isolated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/messages",
+      "check": "B messages isolated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/meetings",
+      "check": "A meetings isolated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/meetings",
+      "check": "B meetings isolated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/meetings",
+      "check": "cross-workspace add_note does not update A meeting",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":false}"
+    },
+    {
+      "area": "backend/ai_team",
+      "check": "same agent id isolated per workspace (A)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/ai_team",
+      "check": "same agent id isolated per workspace (B)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/usage",
+      "check": "A usage list isolated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/usage",
+      "check": "B usage list isolated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/usage",
+      "check": "A summary totals only A models",
+      "pass": true,
+      "detail": "[\"0\"]"
+    },
+    {
+      "area": "backend/usage",
+      "check": "B summary totals only B models",
+      "pass": true,
+      "detail": "[\"0\"]"
+    },
+    {
+      "area": "backend/history",
+      "check": "A history isolated (workspace_id filter)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/history",
+      "check": "B history isolated (workspace_id filter)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/team_members",
+      "check": "team members scoped (both audit workspaces listed without error)",
+      "pass": true,
+      "detail": "counts A=0 B=0"
+    },
+    {
+      "area": "backend/relay",
+      "check": "same room id isolated per workspace (A)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/relay",
+      "check": "same room id isolated per workspace (B)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "backend/invalid-id",
+      "check": "people_list rejects invalid workspace id",
+      "pass": true,
+      "detail": "invalid workspace_id"
+    },
+    {
+      "area": "backend/invalid-id",
+      "check": "usage_list rejects invalid workspace id",
+      "pass": true,
+      "detail": "invalid workspace_id"
+    },
+    {
+      "area": "backend/invalid-id",
+      "check": "ai_team_list rejects invalid workspace id",
+      "pass": true,
+      "detail": "invalid workspace_id"
+    },
+    {
+      "area": "backend/invalid-id",
+      "check": "history_list rejects invalid workspace id",
+      "pass": true,
+      "detail": "invalid workspace_id"
+    },
+    {
+      "area": "backend/invalid-id",
+      "check": "team_list_members rejects invalid workspace id",
+      "pass": true,
+      "detail": "invalid workspace_id"
+    },
+    {
+      "area": "frontend/switch",
+      "check": "UI switch to Audit A 111",
+      "pass": true,
+      "detail": "{\"ok\":true,\"dispatched\":{\"found\":true,\"value\":\"company\"}}"
+    },
+    {
+      "area": "frontend/switch",
+      "check": "active workspace is audit-a-111 after UI switch",
+      "pass": true,
+      "detail": "activeId=audit-a-111"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "People in audit-a-111: own marker visible, other workspace marker absent",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "Meetings in audit-a-111: own marker visible, other workspace marker absent",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "AI Team in audit-a-111: own marker visible, other workspace marker absent",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "Overview (KOVA Agent) in audit-a-111: no other-workspace seed markers visible",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/switch",
+      "check": "UI switch to Audit B 111",
+      "pass": true,
+      "detail": "{\"ok\":true,\"dispatched\":{\"found\":true,\"value\":\"audit-a-111\"}}"
+    },
+    {
+      "area": "frontend/switch",
+      "check": "active workspace is audit-b-111 after UI switch",
+      "pass": true,
+      "detail": "activeId=audit-b-111"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "People in audit-b-111: own marker visible, other workspace marker absent",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "Meetings in audit-b-111: own marker visible, other workspace marker absent",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "AI Team in audit-b-111: own marker visible, other workspace marker absent",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/screen",
+      "check": "Overview (KOVA Agent) in audit-b-111: no other-workspace seed markers visible",
+      "pass": true,
+      "detail": "navFound=true"
+    },
+    {
+      "area": "frontend/rapid-switch",
+      "check": "People A->B: no stale A marker in first samples, B settles",
+      "pass": true,
+      "detail": "[{\"includesA\":false,\"includesB\":false},{\"includesA\":false,\"includesB\":false},{\"includesA\":false,\"includesB\":false},{\"includesA\":false,\"includesB\":false},{\"includesA\":false,\"includesB\":false}]"
+    }
+  ],
+  "result": "PASS",
+  "initialActiveId": "company",
+  "rapidSamples": [
+    {
+      "includesA": false,
+      "includesB": false
+    },
+    {
+      "includesA": false,
+      "includesB": false
+    },
+    {
+      "includesA": false,
+      "includesB": false
+    },
+    {
+      "includesA": false,
+      "includesB": false
+    },
+    {
+      "includesA": false,
+      "includesB": false
+    }
+  ],
+  "passed": 36,
+  "total": 36,
+  "finishedAt": "2026-12-24T20:04:51.471Z"
+}

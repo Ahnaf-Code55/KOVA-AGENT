@@ -12,17 +12,20 @@ const SCHEMA_SQL: &str = "
 
             CREATE TABLE IF NOT EXISTS command_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_id TEXT NOT NULL DEFAULT 'company',
                 agent_id TEXT NOT NULL,
                 text TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_history_agent ON command_history(agent_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_history_agent ON command_history(workspace_id, agent_id, created_at DESC);
 
             CREATE TABLE IF NOT EXISTS team_members (
-                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT 'company',
+                id TEXT NOT NULL,
                 display_name TEXT NOT NULL,
                 control_level TEXT NOT NULL DEFAULT 'task-requests',
-                pinned_at INTEGER NOT NULL
+                pinned_at INTEGER NOT NULL,
+                PRIMARY KEY (workspace_id, id)
             );
 
             CREATE TABLE IF NOT EXISTS ai_team_agents (
@@ -114,6 +117,7 @@ pub struct DbState {
 #[serde(rename_all = "camelCase")]
 pub struct CommandHistoryRow {
     pub id: i64,
+    pub workspace_id: String,
     pub agent_id: String,
     pub text: String,
     pub created_at: i64,
@@ -122,10 +126,50 @@ pub struct CommandHistoryRow {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamMemberRow {
+    pub workspace_id: String,
     pub id: String,
     pub display_name: String,
     pub control_level: String,
     pub pinned_at: i64,
+}
+
+fn valid_workspace_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Add `workspace_id` to pre-existing (legacy) history/team tables.
+/// Legacy rows are attributed to the default `company` workspace; fresh
+/// installs already get the column from `SCHEMA_SQL`, so this is idempotent.
+fn migrate_workspace_columns(conn: &Connection) -> Result<(), String> {
+    for table in ["command_history", "team_members"] {
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(|e| format!("prepare failed: {e}"))?;
+        let columns = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("query failed: {e}"))?;
+        let mut has_workspace_id = false;
+        for col in columns {
+            if col.map_err(|e| format!("row error: {e}"))?.as_str() == "workspace_id" {
+                has_workspace_id = true;
+            }
+        }
+        drop(stmt);
+        if !has_workspace_id {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE {table} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'company'"
+                ),
+                [],
+            )
+            .map_err(|e| format!("migrate {table} failed: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn db_path() -> Result<PathBuf, String> {
@@ -141,6 +185,7 @@ impl DbState {
         let conn = Connection::open(path).map_err(|e| format!("sqlite open failed: {e}"))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("sqlite schema failed: {e}"))?;
+        migrate_workspace_columns(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -155,67 +200,82 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-#[tauri::command]
-pub fn history_add(
-    db: State<'_, DbState>,
-    agent_id: String,
-    text: String,
+fn add_history(
+    conn: &Connection,
+    workspace_id: &str,
+    agent_id: &str,
+    text: &str,
+    created_at: i64,
 ) -> Result<CommandHistoryRow, String> {
-    let created_at = now_ms();
-    let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
     conn.execute(
-        "INSERT INTO command_history (agent_id, text, created_at) VALUES (?1, ?2, ?3)",
-        params![agent_id, text, created_at],
+        "INSERT INTO command_history (workspace_id, agent_id, text, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![workspace_id, agent_id, text, created_at],
     )
     .map_err(|e| format!("history_add failed: {e}"))?;
-    let id = conn.last_insert_rowid();
     Ok(CommandHistoryRow {
-        id,
-        agent_id,
-        text,
+        id: conn.last_insert_rowid(),
+        workspace_id: workspace_id.to_string(),
+        agent_id: agent_id.to_string(),
+        text: text.to_string(),
         created_at,
     })
 }
 
 #[tauri::command]
-pub fn history_list(
+pub fn history_add(
     db: State<'_, DbState>,
-    agent_id: Option<String>,
-    limit: Option<i64>,
-) -> Result<Vec<CommandHistoryRow>, String> {
-    let lim = limit.unwrap_or(100).clamp(1, 1000);
+    workspace_id: String,
+    agent_id: String,
+    text: String,
+) -> Result<CommandHistoryRow, String> {
     let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+    add_history(&conn, &workspace_id, &agent_id, &text, now_ms())
+}
+
+fn list_history(
+    conn: &Connection,
+    workspace_id: &str,
+    agent_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<CommandHistoryRow>, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let lim = limit.clamp(1, 1000);
+    let mut stmt = if agent_id.filter(|s| !s.trim().is_empty()).is_some() {
+        conn.prepare(
+            "SELECT id, workspace_id, agent_id, text, created_at FROM command_history WHERE workspace_id = ?1 AND agent_id = ?2 ORDER BY created_at DESC LIMIT ?3",
+        )
+        .map_err(|e| format!("prepare failed: {e}"))?
+    } else {
+        conn.prepare(
+            "SELECT id, workspace_id, agent_id, text, created_at FROM command_history WHERE workspace_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+        )
+        .map_err(|e| format!("prepare failed: {e}"))?
+    };
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CommandHistoryRow> {
+        Ok(CommandHistoryRow {
+            id: r.get(0)?,
+            workspace_id: r.get(1)?,
+            agent_id: r.get(2)?,
+            text: r.get(3)?,
+            created_at: r.get(4)?,
+        })
+    };
     let mut rows = Vec::new();
-    if let Some(aid) = agent_id {
-        let mut stmt = conn
-            .prepare("SELECT id, agent_id, text, created_at FROM command_history WHERE agent_id = ?1 ORDER BY created_at DESC LIMIT ?2")
-            .map_err(|e| format!("prepare failed: {e}"))?;
+    if let Some(aid) = agent_id.filter(|s| !s.trim().is_empty()) {
         let iter = stmt
-            .query_map(params![aid, lim], |r| {
-                Ok(CommandHistoryRow {
-                    id: r.get(0)?,
-                    agent_id: r.get(1)?,
-                    text: r.get(2)?,
-                    created_at: r.get(3)?,
-                })
-            })
+            .query_map(params![workspace_id, aid, lim], map_row)
             .map_err(|e| format!("query failed: {e}"))?;
         for r in iter {
             rows.push(r.map_err(|e| format!("row error: {e}"))?);
         }
     } else {
-        let mut stmt = conn
-            .prepare("SELECT id, agent_id, text, created_at FROM command_history ORDER BY created_at DESC LIMIT ?1")
-            .map_err(|e| format!("prepare failed: {e}"))?;
         let iter = stmt
-            .query_map(params![lim], |r| {
-                Ok(CommandHistoryRow {
-                    id: r.get(0)?,
-                    agent_id: r.get(1)?,
-                    text: r.get(2)?,
-                    created_at: r.get(3)?,
-                })
-            })
+            .query_map(params![workspace_id, lim], map_row)
             .map_err(|e| format!("query failed: {e}"))?;
         for r in iter {
             rows.push(r.map_err(|e| format!("row error: {e}"))?);
@@ -225,18 +285,41 @@ pub fn history_list(
 }
 
 #[tauri::command]
-pub fn team_list_members(db: State<'_, DbState>) -> Result<Vec<TeamMemberRow>, String> {
+pub fn history_list(
+    db: State<'_, DbState>,
+    workspace_id: String,
+    agent_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<CommandHistoryRow>, String> {
     let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+    list_history(
+        &conn,
+        &workspace_id,
+        agent_id.as_deref(),
+        limit.unwrap_or(100),
+    )
+}
+
+fn list_team_members(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<Vec<TeamMemberRow>, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
     let mut stmt = conn
-        .prepare("SELECT id, display_name, control_level, pinned_at FROM team_members ORDER BY pinned_at DESC")
+        .prepare(
+            "SELECT workspace_id, id, display_name, control_level, pinned_at FROM team_members WHERE workspace_id = ?1 ORDER BY pinned_at DESC",
+        )
         .map_err(|e| format!("prepare failed: {e}"))?;
     let iter = stmt
-        .query_map([], |r| {
+        .query_map(params![workspace_id], |r| {
             Ok(TeamMemberRow {
-                id: r.get(0)?,
-                display_name: r.get(1)?,
-                control_level: r.get(2)?,
-                pinned_at: r.get(3)?,
+                workspace_id: r.get(0)?,
+                id: r.get(1)?,
+                display_name: r.get(2)?,
+                control_level: r.get(3)?,
+                pinned_at: r.get(4)?,
             })
         })
         .map_err(|e| format!("query failed: {e}"))?;
@@ -245,6 +328,15 @@ pub fn team_list_members(db: State<'_, DbState>) -> Result<Vec<TeamMemberRow>, S
         out.push(r.map_err(|e| format!("row error: {e}"))?);
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub fn team_list_members(
+    db: State<'_, DbState>,
+    workspace_id: String,
+) -> Result<Vec<TeamMemberRow>, String> {
+    let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+    list_team_members(&conn, &workspace_id)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -617,6 +709,78 @@ mod tests {
                 value: "Release review".to_string(),
             }],
         }
+    }
+
+    #[test]
+    fn history_and_team_members_are_workspace_isolated() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(SCHEMA_SQL).expect("schema");
+        migrate_workspace_columns(&conn).expect("migrate is idempotent");
+
+        add_history(&conn, "company", "atlas", "company-only history", 100)
+            .expect("add company history");
+        add_history(&conn, "personal", "atlas", "personal-only history", 200)
+            .expect("add personal history");
+
+        let company = list_history(&conn, "company", None, 100).expect("list company");
+        assert_eq!(company.len(), 1);
+        assert_eq!(company[0].workspace_id, "company");
+        assert_eq!(company[0].text, "company-only history");
+        let personal = list_history(&conn, "personal", Some("atlas"), 100).expect("list personal");
+        assert_eq!(personal.len(), 1);
+        assert_eq!(personal[0].text, "personal-only history");
+        assert!(list_history(&conn, "../escape", None, 100).is_err());
+        assert!(add_history(&conn, "", "atlas", "x", 300).is_err());
+
+        for (ws, name) in [("company", "Company Member"), ("personal", "Personal Member")] {
+            conn.execute(
+                "INSERT INTO team_members (workspace_id, id, display_name, control_level, pinned_at) VALUES (?1, 'same-id', ?2, 'task-requests', 1)",
+                params![ws, name],
+            )
+            .expect("insert team member");
+        }
+        let company_members = list_team_members(&conn, "company").expect("list company members");
+        assert_eq!(company_members.len(), 1);
+        assert_eq!(company_members[0].display_name, "Company Member");
+        let personal_members = list_team_members(&conn, "personal").expect("list personal members");
+        assert_eq!(personal_members.len(), 1);
+        assert_eq!(personal_members[0].display_name, "Personal Member");
+        assert!(list_team_members(&conn, "a/b").is_err());
+    }
+
+    #[test]
+    fn workspace_migration_defaults_legacy_rows_to_company() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE command_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE team_members (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                control_level TEXT NOT NULL DEFAULT 'task-requests',
+                pinned_at INTEGER NOT NULL
+            );",
+        )
+        .expect("legacy schema");
+        conn.execute(
+            "INSERT INTO command_history (agent_id, text, created_at) VALUES ('atlas', 'legacy entry', 1)",
+            [],
+        )
+        .expect("insert legacy history");
+
+        migrate_workspace_columns(&conn).expect("migrate legacy schema");
+        migrate_workspace_columns(&conn).expect("migrate is idempotent");
+
+        let company = list_history(&conn, "company", None, 100).expect("list migrated");
+        assert_eq!(company.len(), 1);
+        assert_eq!(company[0].workspace_id, "company");
+        assert!(list_history(&conn, "personal", None, 100)
+            .expect("list personal after migration")
+            .is_empty());
     }
 
     #[test]
