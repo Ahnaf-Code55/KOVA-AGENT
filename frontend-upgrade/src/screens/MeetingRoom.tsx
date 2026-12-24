@@ -165,7 +165,7 @@ function MeetingRoomDemo({ workspace }: MeetingRoomProps) {
         <div>
           <h2 className="people-side-title">Meeting rooms</h2>
           <p className="people-side-sub">
-            {workspace === 'company' ? 'Company operations' : 'Personal demo sessions'}
+            Meeting sessions
           </p>
         </div>
 

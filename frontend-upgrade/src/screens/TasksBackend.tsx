@@ -475,7 +475,10 @@ export default function TasksBackend({
         selectId: taskId,
         notice: `Saved progress for “${label}”.`,
       };
-    }, activeWorkspace).catch(() => {});
+    }, activeWorkspace).catch((reason) => {
+      // commitTasks already sets actionError; surface any rejection it could not.
+      if (workspaceRef.current === activeWorkspace) setActionError(String(reason));
+    });
   }
 
   function moveTask(taskId: string, status: TaskStatus) {
@@ -489,7 +492,9 @@ export default function TasksBackend({
         selectId: taskId,
         notice: `Moved task to ${taskStatusLabel(status)}.`,
       };
-    }, activeWorkspace).catch(() => {});
+    }, activeWorkspace).catch((reason) => {
+      if (workspaceRef.current === activeWorkspace) setActionError(String(reason));
+    });
   }
 
   function duplicateTask(taskId: string) {
@@ -504,7 +509,9 @@ export default function TasksBackend({
         selectId: copy.id,
         notice: `Duplicated “${source.title}”.`,
       };
-    }, activeWorkspace).catch(() => {});
+    }, activeWorkspace).catch((reason) => {
+      if (workspaceRef.current === activeWorkspace) setActionError(String(reason));
+    });
   }
 
   if (!workspaceId) {
@@ -536,8 +543,8 @@ export default function TasksBackend({
     <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace} data-screen="tasks">
       <aside className="ox-tasks-side" aria-label={isCompany ? 'Company departments' : 'Personal lists'}>
         <div className="ox-side-head">
-          <h1>{isCompany ? 'Company operations' : 'Personal workspace'}</h1>
-          <p>{isCompany ? 'Workspace task store' : 'Private tasks and reminders'}</p>
+          <h1>Tasks</h1>
+          <p>Task filters</p>
         </div>
         <hr className="ox-rule" />
         <h2 className="ox-side-label">{areaHeading}</h2>

@@ -28,6 +28,7 @@ export default function AuditLog() {
   const [notice, setNotice] = useState('');
 
   const loadGate = useRef(0);
+  const exportGate = useRef(false);
 
   const load = useCallback(async () => {
     if (!available) return;
@@ -60,11 +61,15 @@ export default function AuditLog() {
     loadGate.current += 1;
   }, []);
 
-  const categories = auditCategories(entries.length ? entries : []);
+  const categories = Array.from(new Set([
+    ...auditCategories(entries),
+    ...Object.keys(stats?.byCategory ?? {}),
+  ])).sort((a, b) => a.localeCompare(b));
   const filtered = filterAuditEntries(entries, category === 'all' ? null : category);
 
   async function handleExport() {
-    if (!available || exporting) return;
+    if (!available || exportGate.current) return;
+    exportGate.current = true;
     setExporting(true);
     setExportError('');
     setNotice('');
@@ -79,17 +84,19 @@ export default function AuditLog() {
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setNotice(`Exported ${raw.split('\n').filter(Boolean).length} audit entries.`);
     } catch (reason) {
       setExportError(String(reason));
     } finally {
+      exportGate.current = false;
       setExporting(false);
     }
   }
 
   async function handleCopy() {
-    if (!available || exporting) return;
+    if (!available || exportGate.current) return;
+    exportGate.current = true;
     setExporting(true);
     setExportError('');
     setNotice('');
@@ -101,6 +108,7 @@ export default function AuditLog() {
     } catch (reason) {
       setExportError(String(reason));
     } finally {
+      exportGate.current = false;
       setExporting(false);
     }
   }

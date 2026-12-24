@@ -59,8 +59,8 @@
   color: var(--ops-muted);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .ops-v1 .ops-sr-only {
@@ -174,8 +174,8 @@
   color: var(--ops-muted);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
   white-space: nowrap;
 }
 
@@ -438,8 +438,8 @@
   color: var(--ops-muted);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .kova-diagnostics.ops-v1 .kova-ops-table-wrap tbody tr:last-child td {
@@ -502,8 +502,8 @@
   color: var(--ops-muted);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .kova-diagnostics.ops-v1 .kova-metrics {
@@ -526,8 +526,8 @@
   color: var(--ops-muted);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .kova-diagnostics.ops-v1 .kova-metrics strong {
@@ -706,8 +706,8 @@
   color: var(--ops-muted);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .ops-v1 .ops-stat strong {

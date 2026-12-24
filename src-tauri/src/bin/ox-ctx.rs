@@ -10,6 +10,7 @@ use kova_agent_lib::context::{
 };
 use kova_agent_lib::governor::{add_reflection_internal, search_reflections_internal};
 use kova_agent_lib::harness::check_lease_conflicts;
+use kova_agent_lib::util::{hive_root, read_json_capped, require_json_object};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
@@ -161,14 +162,15 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             Ok(json!({ "ok": conflicts.is_empty(), "conflicts": conflicts }))
         }
         "ox_budget_status" => {
-            let home = dirs::home_dir().ok_or_else(|| "unable to locate home dir".to_string())?;
-            let path = home.join(".kova-agent").join("hive").join("budgets.json");
-            if path.exists() {
-                let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                serde_json::from_str(&raw).map_err(|e| format!("invalid budgets.json: {e}"))
-            } else {
-                Ok(json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }))
-            }
+            const MAX_BUDGET_BYTES: u64 = 2 * 1024 * 1024;
+            let path = hive_root()?.join("budgets.json");
+            let value = read_json_capped(
+                &path,
+                MAX_BUDGET_BYTES,
+                json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }),
+            )?;
+            require_json_object(&value, &path)?;
+            Ok(value)
         }
         "ox_reflect" => {
             let task_id = args

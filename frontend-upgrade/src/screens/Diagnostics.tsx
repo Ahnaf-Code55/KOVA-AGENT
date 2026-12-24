@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { formatUsdCost } from '../formatUsdCost';
 import './diagnostics.css';
@@ -67,7 +67,13 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
   const [path, setPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionStatus, setActionStatus] = useState('');
+  const revokeTimers = useRef<number[]>([]);
   const available = isTauri();
+
+  useEffect(() => () => {
+    for (const timer of revokeTimers.current) window.clearTimeout(timer);
+    revokeTimers.current = [];
+  }, []);
 
   async function ingest(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,7 +104,11 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
       link.href = url;
       link.download = 'kova-audit.jsonl';
       link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const timer = window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+        revokeTimers.current = revokeTimers.current.filter(id => id !== timer);
+      }, 1000);
+      revokeTimers.current.push(timer);
       setActionStatus('Global audit export prepared.');
     } catch (reason) {
       setActionStatus('Export failed: ' + String(reason));
@@ -139,7 +149,9 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
           <section><h3>Recent usage</h3>{data.records.length ? <ul>{data.records.map(record =>
             <li key={record.id}>{record.agentId} · {record.model} · {number.format(record.inputTokens + record.outputTokens + record.cacheReadTokens)} tokens · {formatUsdCost(record.costUsd)} · {date(record.createdAt)}</li>
           )}</ul> : <p>No usage records.</p>}</section>
-          <section><h3>Import JSONL</h3><form className="settings-form" onSubmit={ingest}>
+          <section><h3>Import JSONL</h3>
+            <p>Only token counts, model, cost and timestamps are stored. Prompts and credential fields are discarded, secret-like model labels are redacted, and ingestion is capped at 16 MB / 5,000 lines / 512 KB per line.</p>
+            <form className="settings-form" onSubmit={ingest}>
             <label>Agent ID <input required value={agentId} onChange={e => setAgentId(e.target.value)} /></label>
             <label>Local JSONL path <input required value={path} onChange={e => setPath(e.target.value)} /></label>
             <button className="settings-primary" disabled={busy || !agentId.trim() || !path.trim()}>Import</button>

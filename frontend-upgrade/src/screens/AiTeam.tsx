@@ -11,6 +11,7 @@ export type Workspace = 'company' | 'personal';
 export type AiTeamScreenProps = {
   workspace: Workspace;
   workspaceId?: string | null;
+  conversationsOnly?: boolean;
   /** Optional shell hook: called by the "Open in Tasks" buttons. */
   onOpenTasks?: (workspace: Workspace) => void;
 };
@@ -1593,6 +1594,7 @@ export default function AiTeam(props: AiTeamScreenProps) {
           workspace={props.workspace}
           workspaceId={props.workspaceId ?? null}
           onOpenTasks={props.onOpenTasks}
+          conversationsOnly={props.conversationsOnly}
         />
       )
     : <AiTeamDemo {...props} />;

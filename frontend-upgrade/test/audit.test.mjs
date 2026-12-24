@@ -57,3 +57,24 @@ test('parseAuditStats validates', () => {
   assert.equal(stats.totalEvents, 2);
   assert.equal(stats.byCategory.harness, 2);
 });
+
+test('audit guards reject fractional timestamps and incomplete stats', () => {
+  assert.equal(mod.isAuditEntry({ id: 'x', timestampMs: 1.5, category: 'c', action: 'a', actor: 's', detail: null }), false);
+  assert.equal(mod.isAuditEntry({ id: 'x', timestampMs: 1, category: 'c', action: 'a', actor: 's' }), false);
+  assert.equal(mod.isAuditStats({ totalEvents: 1, earliestMs: null, byCategory: {} }), false);
+  assert.equal(mod.isAuditStats({ totalEvents: 1.5, earliestMs: null, latestMs: null, byCategory: {} }), false);
+  assert.equal(mod.isAuditStats({ totalEvents: 1, earliestMs: null, latestMs: null, byCategory: { harness: -1 } }), false);
+});
+
+test('audit filters and filenames are defensive', () => {
+  const entries = [
+    { id: '1', timestampMs: 1, category: 'Harness', action: 'a', actor: 's', detail: {} },
+  ];
+  const all = mod.filterAuditEntries(entries, '  ');
+  assert.deepEqual(all, entries);
+  assert.notEqual(all, entries);
+  assert.equal(mod.formatAuditTimestamp(Number.NaN), '—');
+  assert.equal(mod.formatAuditTimestamp(1e20), '—');
+  assert.doesNotThrow(() => mod.buildExportFilename(Number.NaN));
+  assert.match(mod.buildExportFilename(Number.NaN), /^audit-.*\.jsonl$/);
+});

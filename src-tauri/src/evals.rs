@@ -1,5 +1,5 @@
 use crate::context::{ox_repo_map, ox_symbol_search, ox_trim_output};
-use crate::util::{hive_root, now_epoch_ms, read_json_capped, write_json_atomic};
+use crate::util::{hive_root, now_epoch_ms, read_json_capped, required_json_field, write_json_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -21,8 +21,9 @@ fn history_path() -> Result<PathBuf, String> {
 }
 
 fn read_history() -> Result<Vec<EvalRun>, String> {
-    let val = read_json_capped(&history_path()?, MAX_HISTORY_BYTES, json!({ "runs": [] }))?;
-    let arr = val.get("runs").cloned().unwrap_or_else(|| json!([]));
+    let path = history_path()?;
+    let val = read_json_capped(&path, MAX_HISTORY_BYTES, json!({ "runs": [] }))?;
+    let arr = required_json_field(&val, &path, "runs")?;
     serde_json::from_value(arr).map_err(|e| format!("invalid eval runs: {e}"))
 }
 
