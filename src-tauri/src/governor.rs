@@ -1,7 +1,11 @@
 //! Harness Governor: per-agent circuit breaker, persistent Harness²-style
 //! experience reflections, budget enforcement, and local CLI readiness checks.
 
-use crate::util::{hive_root, now_epoch_ms, read_json_capped, write_json_atomic};
+use crate::util::{
+    hive_root, now_epoch_ms, read_json_capped, require_json_object, required_json_field,
+    write_json_atomic,
+};
+use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -114,11 +118,18 @@ fn apply_outcome(
     }
 }
 
+fn parse_breakers_value(
+    val: &serde_json::Value,
+    path: &Path,
+) -> Result<BTreeMap<String, AgentBreaker>, String> {
+    let map = required_json_field(val, path, "breakers")?;
+    serde_json::from_value(map).map_err(|e| format!("corrupt breakers.json: {e}"))
+}
+
 fn read_breakers() -> Result<BTreeMap<String, AgentBreaker>, String> {
     let path = hive_root()?.join("breakers.json");
     let val = read_json_capped(&path, MAX_JSON_BYTES, json!({ "breakers": {} }))?;
-    let map = val.get("breakers").cloned().unwrap_or_else(|| json!({}));
-    serde_json::from_value(map).map_err(|e| format!("corrupt breakers.json: {e}"))
+    parse_breakers_value(&val, &path)
 }
 
 fn write_breakers(map: &BTreeMap<String, AgentBreaker>) -> Result<(), String> {
@@ -231,11 +242,18 @@ pub struct ReflectionEntry {
     pub created_at: u64,
 }
 
+fn parse_reflections_value(
+    val: &serde_json::Value,
+    path: &Path,
+) -> Result<Vec<ReflectionEntry>, String> {
+    let arr = required_json_field(val, path, "reflections")?;
+    serde_json::from_value(arr).map_err(|e| format!("corrupt reflections.json: {e}"))
+}
+
 fn read_reflections() -> Result<Vec<ReflectionEntry>, String> {
     let path = hive_root()?.join("reflections.json");
     let val = read_json_capped(&path, MAX_JSON_BYTES, json!({ "reflections": [] }))?;
-    let arr = val.get("reflections").cloned().unwrap_or_else(|| json!([]));
-    serde_json::from_value(arr).map_err(|e| format!("corrupt reflections.json: {e}"))
+    parse_reflections_value(&val, &path)
 }
 
 fn write_reflections(list: &[ReflectionEntry]) -> Result<(), String> {
@@ -414,6 +432,41 @@ fn evaluate_budget(
     }
 }
 
+fn parse_budget_values(
+    val: &serde_json::Value,
+    path: &Path,
+) -> Result<(i64, f64, f64), String> {
+    let object = require_json_object(val, path)?;
+    let max_turns = match object.get("maxTurns") {
+        None => 40,
+        Some(v) => v.as_i64().ok_or_else(|| {
+            format!(
+                "corrupt budgets.json: \"maxTurns\" must be a number (in {})",
+                path.display()
+            )
+        })?,
+    };
+    let max_minutes = match object.get("maxMinutes") {
+        None => 30.0,
+        Some(v) => v.as_f64().ok_or_else(|| {
+            format!(
+                "corrupt budgets.json: \"maxMinutes\" must be a number (in {})",
+                path.display()
+            )
+        })?,
+    };
+    let max_cost_usd = match object.get("maxCostUsd") {
+        None => 5.0,
+        Some(v) => v.as_f64().ok_or_else(|| {
+            format!(
+                "corrupt budgets.json: \"maxCostUsd\" must be a number (in {})",
+                path.display()
+            )
+        })?,
+    };
+    Ok((max_turns, max_minutes, max_cost_usd))
+}
+
 #[tauri::command]
 pub fn harness_budget_check(
     used_turns: i64,
@@ -426,9 +479,7 @@ pub fn harness_budget_check(
         MAX_JSON_BYTES,
         json!({ "maxTurns": 40, "maxMinutes": 30.0, "maxCostUsd": 5.0 }),
     )?;
-    let max_turns = val.get("maxTurns").and_then(|v| v.as_i64()).unwrap_or(40);
-    let max_minutes = val.get("maxMinutes").and_then(|v| v.as_f64()).unwrap_or(30.0);
-    let max_cost_usd = val.get("maxCostUsd").and_then(|v| v.as_f64()).unwrap_or(5.0);
+    let (max_turns, max_minutes, max_cost_usd) = parse_budget_values(&val, &path)?;
     Ok(evaluate_budget(
         max_turns,
         max_minutes,
@@ -518,6 +569,45 @@ mod tests {
         let hits = filter_reflections(list, Some("refname"), Some("git"), 5);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "1");
+    }
+
+    #[test]
+    fn corrupt_json_shapes_fail_loudly_instead_of_resetting() {
+        let path = Path::new("state.json");
+
+        // Valid JSON, wrong root type: must error, never become empty defaults.
+        for wrong in [json!([]), json!("oops"), json!(42), json!(null)] {
+            assert!(parse_breakers_value(&wrong, path).is_err(), "breakers accepted {wrong}");
+            assert!(parse_reflections_value(&wrong, path).is_err(), "reflections accepted {wrong}");
+            assert!(parse_budget_values(&wrong, path).is_err(), "budgets accepted {wrong}");
+        }
+
+        // Present file with the wrapper key missing must error too.
+        assert!(parse_breakers_value(&json!({}), path).is_err());
+        assert!(parse_reflections_value(&json!({}), path).is_err());
+
+        // Wrong field/container types inside a valid object must error.
+        assert!(parse_breakers_value(&json!({ "breakers": [] }), path).is_err());
+        assert!(parse_reflections_value(&json!({ "reflections": {} }), path).is_err());
+        assert!(parse_budget_values(&json!({ "maxTurns": "many" }), path).is_err());
+        assert!(parse_budget_values(&json!({ "maxMinutes": [] }), path).is_err());
+        assert!(parse_budget_values(&json!({ "maxCostUsd": {} }), path).is_err());
+
+        // Well-formed state still parses; missing budget fields keep defaults.
+        assert!(parse_breakers_value(&json!({ "breakers": {} }), path).is_ok());
+        assert!(parse_reflections_value(&json!({ "reflections": [] }), path).is_ok());
+        assert_eq!(
+            parse_budget_values(&json!({}), path).unwrap(),
+            (40, 30.0, 5.0)
+        );
+        assert_eq!(
+            parse_budget_values(
+                &json!({ "maxTurns": 9, "maxMinutes": 12, "maxCostUsd": 2.5 }),
+                path
+            )
+            .unwrap(),
+            (9, 12.0, 2.5)
+        );
     }
 
     #[test]

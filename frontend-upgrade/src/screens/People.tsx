@@ -1,6 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import PeopleBackend from './PeopleBackend';
+import AiTeam from './AiTeam';
 import './people.css';
 import './people-v1.css';
 
@@ -9,6 +10,7 @@ export type Workspace = 'company' | 'personal';
 export interface PeopleProps {
   workspace: Workspace;
   workspaceId?: string | null;
+  mode?: 'people' | 'agents';
 }
 
 interface TaskCard {
@@ -335,7 +337,7 @@ function formatNow(): string {
   return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function PeopleDemo({ workspace }: PeopleProps) {
+function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
   const [data, setData] = useState(INITIAL_CONVERSATIONS);
   const [activeIds, setActiveIds] = useState<Record<Workspace, string>>({
     company: 'maya',
@@ -348,10 +350,13 @@ function PeopleDemo({ workspace }: PeopleProps) {
   const setDraft = (value: string | ((previous: string) => string)) => setDrafts((previous) => ({ ...previous, [workspace]: typeof value === 'function' ? value(previous[workspace]) : value }));
   const [notice, setNotice] = useState('');
   const profileHeadingRef = useRef<HTMLHeadingElement>(null);
+  const [profileId, setProfileId] = useState<string | null>(null);
 
-  const list = data[workspace];
+  const list = data[workspace].filter(item => !!item.isAgent === (mode === 'agents'));
   const activeId = activeIds[workspace];
   const active = list.find((c) => c.id === activeId) ?? list[0];
+  const profileOpen = !!active && profileId === workspace + ':' + active.id;
+  useEffect(() => { if (profileOpen) profileHeadingRef.current?.focus(); }, [profileOpen]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -376,6 +381,7 @@ function PeopleDemo({ workspace }: PeopleProps) {
   }, [filtered]);
 
   function selectConversation(id: string) {
+    setProfileId(null);
     setActiveIds((prev) => ({ ...prev, [workspace]: id }));
     setData((prev) => ({
       ...prev,
@@ -414,16 +420,18 @@ function PeopleDemo({ workspace }: PeopleProps) {
     setDraft('');
   }
 
+  if (!active) return <main className="kova-diagnostics"><p>No {mode === 'agents' ? 'agent' : 'people'} conversations yet.</p></main>;
+
   const directoryItems =
     tab === 'directory' ? filtered.filter((c) => !c.isGroup || c.isAgent) : filtered;
 
   return (
-    <div className="people-screen people-v1 people-people" data-screen="people">
+    <div className={`people-screen people-v1 people-people ${profileOpen ? 'profile-open' : ''}`} data-screen="people">
       <aside className="people-side" aria-label="Conversations and contacts">
         <div>
-          <h2 className="people-side-title">People &amp; messages</h2>
+          <h2 className="people-side-title">{mode === 'agents' ? 'Agent conversations' : 'People & messages'}</h2>
           <p className="people-side-sub">
-            {workspace === 'company'
+            {mode === 'agents' ? 'AI agent conversations' : workspace === 'company'
               ? 'Company conversations and contacts'
               : 'Personal contacts & drafts'}
           </p>
@@ -594,9 +602,9 @@ function PeopleDemo({ workspace }: PeopleProps) {
             <button
               type="button"
               className="people-btn primary"
+              aria-expanded={profileOpen}
               onClick={() => {
-                profileHeadingRef.current?.focus();
-                setNotice(`Viewing ${active.name}'s local demo profile.`);
+                setProfileId(profileOpen ? null : workspace + ':' + active.id);
               }}
             >
               View profile
@@ -723,7 +731,8 @@ function PeopleDemo({ workspace }: PeopleProps) {
         </div>
       </section>
 
-      <aside className="people-inspector" aria-label="Profile details">
+      {profileOpen && <aside className="people-inspector" aria-label="Profile details">
+        <button className="profile-close" onClick={() => setProfileId(null)} aria-label="Close profile details">×</button>
         <div>
           <h2 className="people-side-title" ref={profileHeadingRef} tabIndex={-1}>
             {active.isAgent
@@ -805,11 +814,12 @@ function PeopleDemo({ workspace }: PeopleProps) {
         >
           View team
         </button>
-      </aside>
+      </aside>}
     </div>
   );
 }
 
 export default function People(props: PeopleProps) {
+  if (isTauri() && props.mode === 'agents') return <AiTeam workspace={props.workspace} workspaceId={props.workspaceId} conversationsOnly />;
   return isTauri() ? <PeopleBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} /> : <PeopleDemo {...props} />;
 }

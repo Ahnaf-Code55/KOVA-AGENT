@@ -1,4 +1,7 @@
-use crate::util::{hive_root, now_epoch_ms, read_json_capped, strip_ansi, write_json_atomic};
+use crate::util::{
+    hive_root, json_shape_name, now_epoch_ms, read_json_capped, require_json_object,
+    required_json_field, strip_ansi, write_json_atomic,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -126,7 +129,7 @@ fn trusted_repos_path() -> Result<PathBuf, String> {
 fn read_trusted_repos() -> Result<Vec<String>, String> {
     let path = trusted_repos_path()?;
     let val = read_json_value(&path, json!({ "repos": [] }))?;
-    let arr = val.get("repos").cloned().unwrap_or_else(|| json!([]));
+    let arr = required_json_field(&val, &path, "repos")?;
     serde_json::from_value(arr).map_err(|e| format!("corrupt trusted-repos.json: {e}"))
 }
 
@@ -466,13 +469,17 @@ pub struct FileLease {
     pub claimed_at: u64,
 }
 
+fn read_file_leases() -> Result<Vec<FileLease>, String> {
+    let path = hive_root()?.join("leases.json");
+    let val = read_json_value(&path, json!({ "leases": [] }))?;
+    let arr = required_json_field(&val, &path, "leases")?;
+    serde_json::from_value(arr).map_err(|e| format!("corrupt leases.json: {e}"))
+}
+
 #[tauri::command]
 pub fn harness_lease_list(lock: State<'_, HarnessLock>) -> Result<Vec<FileLease>, String> {
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
-    let path = hive_root()?.join("leases.json");
-    let val = read_json_value(&path, json!({ "leases": [] }))?;
-    let arr = val.get("leases").cloned().unwrap_or_else(|| json!([]));
-    serde_json::from_value(arr).map_err(|e| format!("invalid leases: {e}"))
+    read_file_leases()
 }
 
 fn normalize_pattern(p: &str) -> String {
@@ -515,10 +522,7 @@ pub fn harness_lease_claim(
     }
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     let path = hive_root()?.join("leases.json");
-    let val = read_json_value(&path, json!({ "leases": [] }))?;
-    let mut list: Vec<FileLease> =
-        serde_json::from_value(val.get("leases").cloned().unwrap_or_else(|| json!([])))
-            .map_err(|e| format!("corrupt leases.json: {e}"))?;
+    let mut list = read_file_leases()?;
 
     if list.len() >= 100 && !list.iter().any(|l| l.task_id == task_id) {
         return Err("lease limit reached".to_string());
@@ -562,10 +566,7 @@ pub fn harness_lease_release(
     }
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     let path = hive_root()?.join("leases.json");
-    let val = read_json_value(&path, json!({ "leases": [] }))?;
-    let mut list: Vec<FileLease> =
-        serde_json::from_value(val.get("leases").cloned().unwrap_or_else(|| json!([])))
-            .map_err(|e| format!("corrupt leases.json: {e}"))?;
+    let mut list = read_file_leases()?;
     list.retain(|l| l.task_id != task_id);
     write_json_atomic(&path, &json!({ "leases": list }), MAX_HARNESS_JSON_BYTES)?;
     crate::events::publish("lease_released", "harness", json!({ "taskId": task_id }));
@@ -606,11 +607,7 @@ fn find_conflicts(leases: &[FileLease], patterns: &[String]) -> Vec<LeaseConflic
 
 /// Read-only conflict check usable both from Tauri IPC and the standalone `ox-ctx` MCP binary.
 pub fn check_lease_conflicts(patterns: &[String]) -> Result<Vec<LeaseConflict>, String> {
-    let path = hive_root()?.join("leases.json");
-    let val = read_json_value(&path, json!({ "leases": [] }))?;
-    let list: Vec<FileLease> =
-        serde_json::from_value(val.get("leases").cloned().unwrap_or_else(|| json!([])))
-            .map_err(|e| format!("corrupt leases.json: {e}"))?;
+    let list = read_file_leases()?;
     Ok(find_conflicts(&list, patterns))
 }
 
@@ -627,14 +624,22 @@ pub fn harness_lease_check(
 pub fn harness_budget_read(lock: State<'_, HarnessLock>) -> Result<Value, String> {
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     let path = hive_root()?.join("budgets.json");
-    read_json_value(
+    let val = read_json_value(
         &path,
         json!({ "maxTurns": 40, "maxMinutes": 30, "maxCostUsd": 5.0 }),
-    )
+    )?;
+    require_json_object(&val, &path)?;
+    Ok(val)
 }
 
 #[tauri::command]
 pub fn harness_budget_write(lock: State<'_, HarnessLock>, payload: Value) -> Result<Value, String> {
+    if payload.as_object().is_none() {
+        return Err(format!(
+            "Invalid budgets.json payload: expected object, got {}; refusing to write it",
+            json_shape_name(&payload)
+        ));
+    }
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     let path = hive_root()?.join("budgets.json");
     write_json_atomic(&path, &payload, MAX_HARNESS_JSON_BYTES)?;
@@ -694,9 +699,9 @@ pub fn harness_handoff_write(
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     let path = hive_root()?.join("handoffs.json");
     let val = read_json_value(&path, json!({ "handoffs": [] }))?;
+    let arr = required_json_field(&val, &path, "handoffs")?;
     let mut list: Vec<HandoffPacket> =
-        serde_json::from_value(val.get("handoffs").cloned().unwrap_or_else(|| json!([])))
-            .map_err(|e| format!("corrupt handoffs.json: {e}"))?;
+        serde_json::from_value(arr).map_err(|e| format!("corrupt handoffs.json: {e}"))?;
     list.push(packet.clone());
     if list.len() > 100 {
         let drop_n = list.len() - 100;
@@ -725,9 +730,9 @@ pub fn harness_handoff_list(
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     let path = hive_root()?.join("handoffs.json");
     let val = read_json_value(&path, json!({ "handoffs": [] }))?;
+    let arr = required_json_field(&val, &path, "handoffs")?;
     let mut list: Vec<HandoffPacket> =
-        serde_json::from_value(val.get("handoffs").cloned().unwrap_or_else(|| json!([])))
-            .map_err(|e| format!("corrupt handoffs.json: {e}"))?;
+        serde_json::from_value(arr).map_err(|e| format!("corrupt handoffs.json: {e}"))?;
     if let Some(ref tid) = task_id {
         let t = tid.trim();
         if !t.is_empty() {
@@ -740,23 +745,54 @@ pub fn harness_handoff_list(
 
 /// Low-CPU background cron ticker checking `<hive>/routines.json` once per minute.
 pub fn spawn_routine_scheduler(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_secs(60));
-        let Ok(root) = hive_root() else { continue };
-        let path = root.join("routines.json");
-        let Ok(val) = read_json_value(&path, json!({ "routines": [] })) else {
-            continue;
-        };
-        if let Some(arr) = val.get("routines").and_then(|v| v.as_array()) {
-            let active = arr
-                .iter()
-                .filter(|r| r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
-                .count();
-            if active > 0 {
-                let _ = app.emit(
-                    "routine:tick",
-                    json!({ "activeCount": active, "checkedAt": now_epoch_ms() }),
-                );
+    std::thread::spawn(move || {
+        let mut last_error = String::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            let root = match hive_root() {
+                Ok(root) => root,
+                Err(e) => {
+                    if last_error != e {
+                        eprintln!("routine scheduler: {e}");
+                        last_error = e;
+                    }
+                    continue;
+                }
+            };
+            let path = root.join("routines.json");
+            let routines = read_json_value(&path, json!({ "routines": [] })).and_then(|val| {
+                let field = required_json_field(&val, &path, "routines")?;
+                field.as_array().cloned().ok_or_else(|| {
+                    format!(
+                        "Invalid JSON shape in {}: \"routines\" must be an array, got {}; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+                        path.display(),
+                        json_shape_name(&field)
+                    )
+                })
+            });
+            match routines {
+                Ok(arr) => {
+                    last_error.clear();
+                    let active = arr
+                        .iter()
+                        .filter(|r| r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
+                        .count();
+                    if active > 0 {
+                        let _ = app.emit(
+                            "routine:tick",
+                            json!({ "activeCount": active, "checkedAt": now_epoch_ms() }),
+                        );
+                    }
+                }
+                Err(e) => {
+                    // Log each distinct corruption once instead of silently
+                    // skipping every tick (and instead of spamming every 60s).
+                    if last_error != e {
+                        eprintln!("routine scheduler: skipping routines.json: {e}");
+                        last_error = e;
+                    }
+                    continue;
+                }
             }
         }
     });

@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
-import ShortcutsHelp from './ShortcutsHelp';
-import { isShortcutsHelpTrigger } from './shortcuts';
 import Diagnostics from './screens/Diagnostics';
 import LiveDashboard from './screens/LiveDashboard';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
@@ -11,48 +9,63 @@ import RelayChat from './screens/RelayChat';
 import WebhookServer from './screens/WebhookServer';
 import Governor from './screens/Governor';
 import Evals from './screens/Evals';
+import AuditLog from './screens/AuditLog';
 import { isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import './shell.css';
+import './polish.css';
+import HomeComposer from './HomeComposer';
+import FloatingAgent from './FloatingAgent';
+import ShortcutsHelp from './ShortcutsHelp';
+import { isShortcutsHelpTrigger } from './shortcuts';
+import { safeGetItem, safeSetItem } from './storage';
 import './screens/settings.css';
 import People from './screens/People';
-import EmployeeOverview from './screens/EmployeeOverview';
+import Report from './screens/Report';
 import MeetingRoom from './screens/MeetingRoom';
 import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
-import { safeGetItem, safeSetItem } from './storage';
 
 type Workspace = 'company' | 'personal';
-type Message = { author: string; text: string };
-type Channels = Record<string, Message[]>;
-const initial: Record<Workspace, Channels> = {
-  company: {'release-planning': [{author:'Maya',text:'Can we review the release scope?'},{author:'Ahnaf',text:'Yes, let’s do that. @Atlas can you put together a proposed plan based on the latest changes and share it here for review?'}], engineering: [], reviews: []},
-  personal: {notes: [{author:'Ahnaf',text:'Welcome to my personal workspace.'}], projects: [], ideas: []}
+const sections = ['KOVA Agent','Report','Relay chat','Agents','Webhook server','Governor','Evals','Audit log','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
+const groups = [
+  { name: 'Workspace', icon: 'home', pages: ['KOVA Agent', 'Report'] },
+  { name: 'Communications', icon: 'chat', pages: ['Relay chat', 'People', 'Agents', 'Meetings', 'Webhook server'] },
+  { name: 'Work', icon: 'grid', pages: ['Tasks', 'AI Team'] },
+  { name: 'Operations', icon: 'activity', pages: ['Live dashboard', 'Governor', 'Evals', 'Audit log', 'Diagnostics'] },
+  { name: 'Settings', icon: 'settings', pages: ['Workspace settings', 'Checkpoints', 'Vault'] },
+];
+const paths: Record<string, string> = {
+  home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
+  chat: 'M4 5h16v11H9l-5 4z',
+  grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  activity: 'M3 12h4l3-8 4 16 3-8h4',
+  settings: 'M12 3l3 2 4 1 1 4 2 2-2 3-1 4-4 1-3 2-3-2-4-1-1-4-2-3 2-2 1-4 4-1z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+  search: 'M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
 };
-const sections = ['Overview','Workspaces','Relay chat','Webhook server','Governor','Evals','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
-const sectionIcons = ['⌂','▱','#','⇄','⛨','◎','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
-const liveSections = new Set(['Overview','Relay chat','Webhook server','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings','Tasks','AI Team']);
+function Icon({ name }: { name: string }) {
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] ?? paths.grid} /></svg>;
+}
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
   const available = isTauri();
-  const [theme,setTheme] = useState<'light'|'dark'>(() => safeGetItem('office-x-theme') === 'dark' ? 'dark' : 'light');
-  const [section,setSection] = useState('Workspaces');
-  const [department,setDepartment] = useState('Engineering');
-  const workspaceKey = workspaceId ?? workspace;
-  const [channels,setChannels] = useState<Record<string, string>>({});
-  const channel = channels[workspaceKey] ?? (workspace === 'company' ? 'release-planning' : 'notes');
-  const setChannel = (value: string) => setChannels(current => ({...current,[workspaceKey]:value}));
+  const [theme,setTheme] = useState<'light'|'dark'>(() => safeGetItem('office-x-theme') === 'light' ? 'light' : 'dark');
+  const [section,setSection] = useState('KOVA Agent');
   const [menu,setMenu] = useState(false);
+  const [homeDraft,setHomeDraft] = useState('');
+  const [botEnabled,setBotEnabled] = useState(() => safeGetItem('kova-bot-enabled') !== 'false');
+  function changeBot(enabled: boolean) {
+    setBotEnabled(enabled);
+    safeSetItem('kova-bot-enabled', String(enabled));
+  }
+  const [sidebarHidden,setSidebarHidden] = useState(() => safeGetItem('kova-sidebar-hidden') === 'true');
   const [paletteOpen,setPaletteOpen] = useState(false);
   const [shortcutsOpen,setShortcutsOpen] = useState(false);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isShortcutsHelpTrigger(e)) {
-        e.preventDefault();
-        if (!e.repeat) setShortcutsOpen(true);
-        return;
-      }
+      if (isShortcutsHelpTrigger(e)) { e.preventDefault(); if (!e.repeat) setShortcutsOpen(true); return; }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !e.isComposing) {
         e.preventDefault();
         if (!e.repeat) setPaletteOpen(open => !open);
@@ -63,71 +76,61 @@ function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
-  const [drafts,setDrafts] = useState<Record<string, string>>({});
-  const draftKey = JSON.stringify([workspaceKey, channel]);
-  const draft = drafts[draftKey] ?? '';
-  const setDraft = (value: string) => setDrafts(current => ({...current,[draftKey]:value}));
-  const [messages,setMessages] = useState<Record<string, Channels>>(initial);
-  const [notice,setNotice] = useState('');
-  function toggleTheme() {
-    const next = theme === 'light' ? 'dark' : 'light';
-    setTheme(next);
-    safeSetItem('office-x-theme', next);
-    setMenu(false);
-  }
-  function send(e: React.FormEvent) {
-    e.preventDefault();
-    if (!draft.trim()) return;
-    setMessages(current => ({...current,[workspaceKey]:{...current[workspaceKey],[channel]:[...(current[workspaceKey]?.[channel] ?? []),{author:'Ahnaf',text:draft.trim()}]}}));
-    setDraft('');
-  }
-  return <div className="app" data-theme={theme}>
+  return <div className="app" data-theme={theme} data-sidebar-hidden={sidebarHidden}>
     <a className="skip-link" href="#kova-main-content">Skip to content</a>
-    <header className="top">
-      <div className="brand"><span className="brandmark" aria-hidden="true">K</span><div><strong>KOVA AGENT</strong><small>by OQVIAN</small></div></div>
-      <nav className="topnav" aria-label="Main navigation">{sections.map((item,i)=><button className={section===item?'selected':''} aria-current={section===item?'page':undefined} onClick={()=>setSection(item)} key={item}><span aria-hidden="true">{sectionIcons[i]}</span> {item}</button>)}</nav>
-      <button className="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}><span aria-hidden="true">⌕</span> Search pages <kbd>⌘/Ctrl K</kbd></button>
-      <button className="icon" aria-label="Notifications" onClick={()=>setNotice('No new demo notifications.')}>♧</button>
-      <div className="profile"><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong>{available ? <button role="menuitem" onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button> : <><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button></>}<button role="menuitem" onClick={toggleTheme}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
-    </header>
-    {notice && <div className="notice" role="status">{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}>×</button></div>}
+    <nav className="app-rail" aria-label="Workspace areas">
+      <button className="rail-logo" aria-label="KOVA home" onClick={()=>setSection('KOVA Agent')}>K</button>
+      {sidebarHidden && <button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>}
+      {groups.map(group=><button key={group.name} title={group.name} aria-label={group.name} aria-pressed={group.pages.includes(section)} onClick={()=>setSection(group.pages[0])}><Icon name={group.icon}/></button>)}
+      <div className="rail-bottom"><button title="Search pages" aria-label="Search pages" onClick={()=>setPaletteOpen(true)}><Icon name="search"/></button>
+      <div className="profile rail-profile"><button title="Profile and theme" aria-label="Profile and theme" aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="rail-avatar"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span></button>{menu && <div className="menu"><strong>KOVA Agent</strong><button onClick={()=>{changeBot(!botEnabled);setMenu(false);}}>{botEnabled ? 'Hide agent bot' : 'Show agent bot'}</button><button onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button><button onClick={()=>{setTheme(theme==='light'?'dark':'light');safeSetItem('office-x-theme',theme==='light'?'dark':'light');setMenu(false)}}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div></div>
+    </nav>
+    <aside className="app-sidebar" id="kova-sidebar" hidden={sidebarHidden}>
+      <div className="sidebar-brand"><div><strong>KOVA</strong><span>Agent workspace</span></div><button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
+      <div className="sidebar-scroll">
+        <div className="sidebar-label">{groups.find(g=>g.pages.includes(section))?.name ?? 'Workspace'}</div>
+        {(groups.find(g=>g.pages.includes(section))?.pages ?? sections).map(page=><button key={page} className="sidebar-item" aria-current={section===page?'page':undefined} onClick={()=>setSection(page)}>{page}</button>)}
+      </div>
+    </aside>
+    <div className="shell-content">
     <div className="screen-container" id="kova-main-content" tabIndex={-1}>
       <div hidden={section !== 'Workspace settings'} className="kova-diagnostics kova-settings">
         <header className="settings-heading"><div><h1>Workspace settings</h1><p>Choose the workspace used by KOVA’s connected screens</p></div></header>
         <WorkspaceSwitcher onChange={selected => {
+          if (workspaceId !== selected.id) setHomeDraft('');
           setWorkspaceId(selected.id);
           setWorkspace(selected.kind);
-          setDepartment(selected.kind === 'company' ? 'Engineering' : 'Personal');
         }} />
       </div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}
-      {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} />}
+      {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
       {section === 'Governor' && <Governor />}
       {section === 'Evals' && <Evals />}
+{section === 'Audit log' && <AuditLog />}
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
-      <div hidden={section !== 'Overview'}><EmployeeOverview workspace={workspace} workspaceId={workspaceId} /></div>
+      <div hidden={section !== 'Report'}>
+        {section === 'Report' && <Report workspaceId={workspaceId} onNavigate={setSection} />}
+      </div>
       <div hidden={section !== 'People'}><People workspace={workspace} workspaceId={workspaceId} /></div>
+      {section === 'Agents' && <People workspace={workspace} workspaceId={workspaceId} mode="agents" />}
       <div hidden={section !== 'Meetings'}><MeetingRoom workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Tasks'}><Tasks workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'AI Team'}><AiTeam workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => setSection('Tasks')} /></div>
     </div>
-    {section === 'Workspaces' && <div className="layout">
-      <aside className="left"><h2>{workspace==='company'?'Company workspace':'Personal workspace'}</h2><p>{workspace==='company'?'OQVIAN operations':'Your private space'}</p><hr/><h3>{workspace==='company'?'Departments':'Your spaces'}</h3>{(workspace==='company'?['Engineering','Product','Design','Operations']:['Personal']).map((name,i)=><button key={name} className={'side '+(department===name?'active':'')} onClick={()=>setDepartment(name)}><span aria-hidden="true">{['⌘','⬡','♧','⚙'][i]}</span>{name}</button>)}<hr/><h3>Work channels</h3>{(workspace==='company'?['release-planning','engineering','reviews']:['notes','projects','ideas']).map(c=><button key={c} className={'side channel '+(channel===c?'channel-active':'')} onClick={()=>setChannel(c)}><span>#</span>{c}</button>)}</aside>
-      <main className="main">
-        <><div className="heading"><div><span className="tag">{department}</span><h1>{department} workspace</h1><p>People, agents and active work</p></div><button className="primary" onClick={()=>setSection('Tasks')}>＋ &nbsp;New task　⌄</button></div>
-        <div className="stats"><div><b>♧　{workspace==='company'?'8 people':'1 person'}</b><small>　　{workspace==='company'?'Engineers, leads and contributors':'Personal workspace'}</small></div><div><b>✧　{workspace==='company'?'4 AI agents':'2 AI agents'}</b><small>　　{workspace==='company'?'Atlas, CodeOps, TestPilot, Docu':'Atlas (orchestrator), LYRA (assistant)'}</small></div><div><b>☑　{workspace==='company'?'6 active tasks':'Personal tasks'}</b><small>　　{workspace==='company'?'Across release, development and quality':'Local demo work'}</small></div></div>
-        <div className="conversation"><div className="convhead"><div><h2># &nbsp;{channel.replaceAll('-',' ')}</h2><p>{workspace==='company' && channel==='release-planning' ? 'Plan and align the next release · 12 members' : workspace==='personal' ? 'Private local demo' : 'Company channel · Local demo'}</p></div><div className="actions"><button aria-label="Pin channel" onClick={()=>setNotice('Channel pinning is a demo feature.')}>♧</button><button aria-label="Channel notifications" onClick={()=>setNotice('Notification settings are not connected.')}>♧</button><button aria-label="More channel options" onClick={()=>setNotice('More channel options are coming.')}>•••</button></div></div>
-        <div className="thread">{(messages[workspaceKey]?.[channel] ?? []).map((m,i)=><div className="message" key={i}><span className="avatar">{m.author[0]}</span><div><b>{m.author}</b> <small>Today, {i===0?'10:14':'10:18'} AM</small><p>{m.text}</p></div></div>)}
-        {workspaceKey==='company' && channel==='release-planning' && <div className="agent-message"><span className="agent-avatar">✕</span><div><b>Atlas</b> <span className="tag">AI</span> <span className="pill">Coordinator</span> <small>Today, 10:20 AM</small><p>Here’s a proposed release plan based on the current scope, merged changes and open items.</p><table><thead><tr><th>Task</th><th>Owner</th><th>Status</th><th>Target</th></tr></thead><tbody>{[['Review scope','Maya','Today, 4:00 PM'],['Validate changes','Engineering','Jan 29'],['Prepare release notes','Atlas (AI)','Jan 30']].map(row=><tr key={row[0]}><td>☑　{row[0]}</td><td>♧　{row[1]}</td><td><span className="tag">Planned</span></td><td>{row[2]}</td></tr>)}</tbody></table><div className="row"><button className="primary" onClick={()=>setNotice('Demo plan selected for review.')}>▷　Review plan</button><button onClick={()=>setSection('Tasks')}>↗　Open in Tasks</button></div></div></div>}</div>
-        <form className="composer" onSubmit={send}><button type="button" aria-label="Attach file" onClick={()=>setNotice('Attachments are not connected.')}>＋</button><input aria-label="Message" placeholder={'Message #'+channel+'...'} value={draft} onChange={e=>setDraft(e.target.value)}/><button type="submit" aria-label="Send demo message">➤</button></form></div></>
-      </main>
-      {section==='Workspaces' && workspace==='company' && <aside className="right"><h2>Team structure</h2><p>Reporting structure for {department}</p><hr/><h3>⌄　Orchestrator <span className="pill">1</span></h3><div className="person"><span className="agent-avatar">✕</span><div><b>Atlas <span className="tag">AI</span></b><small>{department} orchestrator</small></div></div><hr/><h3>⌄　Managers <span className="pill">1</span></h3><div className="person"><span className="avatar">A</span><div><b>Ahnaf <span className="pill">Manager</span></b><small>{department} Manager</small></div></div><hr/><h3>⌄　Employees <span className="pill">8</span></h3>{['Maya','Rafi','Elena','Karan'].map((n,i)=><div className="person" key={n}><span className="avatar">{n[0]}</span><div><b>{n}</b><small>{i===0?'Senior Software Engineer':i===3?'QA Engineer':'Software Engineer'}</small></div></div>)}<button className="link" onClick={()=>setSection('People')}>+ 4 more</button><hr/><h2>Needs attention <span className="tag">1</span></h2><button className="attention" onClick={()=>setNotice('Approval is available as a demo only.')}>▤　 <b>Approval: Release v2.4 scope</b><small>　　From Atlas　 •　 Due today, 6:00 PM</small></button></aside>}
-    </div>}<div className="demo">{available && liveSections.has(section) ? 'Live Tauri backend' : 'Demo data · No accounts connected'}</div>
-    <CommandPalette sections={sections} onNavigate={setSection} open={paletteOpen} onClose={()=>setPaletteOpen(false)} />
+    {section==='KOVA Agent' && <main className="agent-home chat-home">
+      <div className="chat-home-inner">
+        <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent">K</span></div>
+        <HomeComposer draft={homeDraft} setDraft={setHomeDraft} onNavigate={setSection} onHideBot={()=>changeBot(false)} />
+      </div>
+    </main>}
+    {botEnabled && <FloatingAgent draft={homeDraft} setDraft={setHomeDraft} onNavigate={setSection} onHideBot={()=>changeBot(false)} />}
+
+    </div>
     <ShortcutsHelp open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)} />
+    <CommandPalette sections={sections} onNavigate={setSection} open={paletteOpen} onClose={()=>setPaletteOpen(false)} />
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

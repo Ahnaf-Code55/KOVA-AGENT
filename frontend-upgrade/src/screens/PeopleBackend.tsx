@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useState, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -25,6 +25,7 @@ export default function PeopleBackend({
   workspace: Workspace;
   workspaceId: string | null;
 }) {
+  const [profileKey, setProfileKey] = useState<string | null>(null);
   const controllerRef = useRef<ReturnType<typeof createPeopleController> | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = createPeopleController({
@@ -106,8 +107,9 @@ export default function PeopleBackend({
   }
 
   const selected = active;
+  const profileOpen = !!selected && profileKey === recordKey(selected.workspaceId, selected.id);
 
-  return <div className="people-screen people-v1 people-people" data-screen="people">
+  return <div className={`people-screen people-v1 people-people ${profileOpen ? 'profile-open' : ''}`} data-screen="people">
     <aside className="people-side" aria-label="People and contacts">
       <div>
         <h2 className="people-side-title">People &amp; messages</h2>
@@ -209,6 +211,8 @@ export default function PeopleBackend({
           </div>
           <div className="people-chat-actions">
             <button type="button" className="people-btn" onClick={() => void controller.refreshContacts()} disabled={peopleLoading}>Refresh</button>
+            <button type="button" className="people-btn primary" aria-expanded={profileOpen}
+              onClick={() => setProfileKey(profileOpen ? null : recordKey(selected.workspaceId, selected.id))}>View profile</button>
           </div>
         </header>
 
@@ -285,7 +289,8 @@ export default function PeopleBackend({
       )}
     </section>
 
-    <aside className="people-inspector" aria-label="Contact details">
+    {profileOpen && <aside className="people-inspector" aria-label="Contact details">
+      <button className="profile-close" onClick={() => setProfileKey(null)} aria-label="Close profile details">×</button>
       <div>
         <h2 className="people-side-title">Contact details</h2>
         <p className="people-side-sub">Workspace-scoped record</p>
@@ -305,6 +310,6 @@ export default function PeopleBackend({
         <div className="people-info-row"><span className="people-info-label">Workspace</span><span className="people-info-value">{selected.workspaceId}</span></div>
         <div className="people-info-row"><span className="people-info-label">Updated</span><span className="people-info-value">{formatCommsTime(selected.updatedAt)}</span></div>
       </> : <p className="people-demo-note">Select a contact to inspect details.</p>}
-    </aside>
+    </aside>}
   </div>;
 }

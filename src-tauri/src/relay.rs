@@ -332,12 +332,14 @@ fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    // Fold the length difference into the accumulator and always scan the
+    // longer input, so a mismatch does not short-circuit on the first
+    // differing length check. (Timing still scales with the longer input,
+    // which the caller controls; the comparison itself never short-circuits
+    // on a matching prefix.)
+    let mut diff: u8 = if a.len() == b.len() { 0 } else { 1 };
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
     }
     diff == 0
 }
@@ -444,6 +446,12 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
             }
             content_len = Some(parsed);
         } else if key.eq_ignore_ascii_case("authorization") {
+            // Duplicate auth headers are ambiguous (last-wins would let a
+            // sender smuggle a second credential past a front check), so
+            // reject the whole request like duplicate Host/Content-Length.
+            if auth_header.is_some() {
+                return None;
+            }
             auth_header = Some(v.trim().to_string());
         } else if key.eq_ignore_ascii_case("host") {
             if host_header.is_some() {
@@ -774,6 +782,63 @@ mod tests {
         assert!(!bearer_matches(Some("Bearer wrong"), "secret-123"));
         assert!(!bearer_matches(Some("Basic secret-123"), "secret-123"));
         assert!(!bearer_matches(None, "secret-123"));
+    }
+
+    #[test]
+    fn bearer_fuzz_headers_never_match_unless_exact() {
+        let expected = "secret-123";
+        // Accepted forms: exact token with the Bearer/bearer scheme.
+        assert!(bearer_matches(Some("Bearer secret-123"), expected));
+        assert!(bearer_matches(Some("bearer secret-123"), expected));
+
+        // Everything else must fail closed (Issue #145 fuzz matrix).
+        for header in [
+            "",
+            "   ",
+            "Bearer",
+            "Bearer ",
+            "secret-123",
+            "Basic secret-123",
+            "Token secret-123",
+            "BEARER secret-123",
+            "Bearer\tsecret-123",
+            "Bearer secret-12",
+            "Bearer secret-1234",
+            "Bearer secret-123x",
+            "xBearer secret-123",
+            "Bearer sécret-123",
+            "Bearer 🔑secret-123",
+            "Bearer secret-123🔑",
+        ] {
+            assert!(
+                !bearer_matches(Some(header), expected),
+                "bearer fuzz header must not match: {header:?}"
+            );
+        }
+        assert!(!bearer_matches(Some("Bearer secret-123"), ""));
+        assert!(!constant_time_eq(b"secret-123", b"secret-12"));
+        assert!(!constant_time_eq(b"secret-12", b"secret-123"));
+        assert!(constant_time_eq(b"secret-123", b"secret-123"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn relay_http_parser_rejects_duplicate_authorization_headers() {
+        // Duplicate Authorization is ambiguous; reject instead of last-wins.
+        assert!(request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nAuthorization: Bearer secret-123\r\n\r\n"
+        )
+        .is_none());
+        assert!(request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-123\r\nAuthorization: Bearer wrong\r\n\r\n"
+        )
+        .is_none());
+        // A single Authorization header still parses.
+        let parsed = request_over_tcp(
+            b"GET /rooms/general/messages?workspace=ws-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-123\r\n\r\n",
+        )
+        .expect("single authorization header parses");
+        assert_eq!(parsed.2.as_deref(), Some("Bearer secret-123"));
     }
 
     #[test]
