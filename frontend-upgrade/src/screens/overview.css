@@ -102,6 +102,8 @@
   margin: 2px 0 0;
   color: var(--ov-muted);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ov-eyebrow {
@@ -269,7 +271,9 @@
   color: var(--ov-muted);
   font-size: var(--ov-text-xs);
   font-weight: 600;
-  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ov-pill {
@@ -846,6 +850,7 @@
 
 .ov-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 
@@ -901,6 +906,7 @@
   gap: 10px;
   padding: 6px;
   border-radius: var(--ov-radius-sm);
+  min-width: 0;
 }
 
 .ov-person-row:hover {
