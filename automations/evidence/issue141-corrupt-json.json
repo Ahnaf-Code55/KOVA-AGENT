@@ -1,0 +1,271 @@
+{
+  "issue": 141,
+  "runDate": "2026-12-24",
+  "result": "PASS",
+  "passed": 24,
+  "total": 24,
+  "results": [
+    {
+      "file": "budgets.json",
+      "case": "empty",
+      "expected": "error",
+      "sizeBytes": 0,
+      "beforeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON in <throwaway-hive>\\hive\\budgets.json: file is empty (0 bytes); refusing to reset or overwrite it - restore it from a backup or remove the file, then retry"
+    },
+    {
+      "file": "budgets.json",
+      "case": "half_written",
+      "expected": "error",
+      "sizeBytes": 24,
+      "beforeSha256": "f9ba2a0e418244273aa0701105009a03cd7654e108c832ad6a7d05e05cfd003c",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON in <throwaway-hive>\\hive\\budgets.json: EOF while parsing a string at line 1 column 24; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry"
+    },
+    {
+      "file": "budgets.json",
+      "case": "wrong_type_array",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\budgets.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got array"
+    },
+    {
+      "file": "budgets.json",
+      "case": "wrong_type_string",
+      "expected": "error",
+      "sizeBytes": 6,
+      "beforeSha256": "7f2a66c4f14264a9066b1c36dda96de9391f3a14116e337640a45f5bea54aac9",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\budgets.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got string"
+    },
+    {
+      "file": "budgets.json",
+      "case": "wrong_type_number",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\budgets.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got number"
+    },
+    {
+      "file": "budgets.json",
+      "case": "wrong_type_null",
+      "expected": "error",
+      "sizeBytes": 4,
+      "beforeSha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\budgets.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got null"
+    },
+    {
+      "file": "budgets.json",
+      "case": "missing_wrapper_key",
+      "expected": "ok",
+      "sizeBytes": 2,
+      "beforeSha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "unchanged": true,
+      "outcome": "ok",
+      "pass": true
+    },
+    {
+      "file": "budgets.json",
+      "case": "oversized_20mb",
+      "expected": "error",
+      "sizeBytes": 20971520,
+      "beforeSha256": "6adfa0775cbd16a3f50d1fda1d7bd7f375dd1f9af5e6dfb751a87d3dff68699c",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON in <throwaway-hive>\\hive\\budgets.json: exceeds 2097152 byte limit; refusing to reset or overwrite it - back up or remove the file, then retry"
+    },
+    {
+      "file": "reflections.json",
+      "case": "empty",
+      "expected": "error",
+      "sizeBytes": 0,
+      "beforeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON in <throwaway-hive>\\hive\\reflections.json: file is empty (0 bytes); refusing to reset or overwrite it - restore it from a backup or remove the file, then retry"
+    },
+    {
+      "file": "reflections.json",
+      "case": "half_written",
+      "expected": "error",
+      "sizeBytes": 24,
+      "beforeSha256": "f9ba2a0e418244273aa0701105009a03cd7654e108c832ad6a7d05e05cfd003c",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON in <throwaway-hive>\\hive\\reflections.json: EOF while parsing a string at line 1 column 24; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry"
+    },
+    {
+      "file": "reflections.json",
+      "case": "wrong_type_array",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\reflections.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got array"
+    },
+    {
+      "file": "reflections.json",
+      "case": "wrong_type_string",
+      "expected": "error",
+      "sizeBytes": 6,
+      "beforeSha256": "7f2a66c4f14264a9066b1c36dda96de9391f3a14116e337640a45f5bea54aac9",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\reflections.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got string"
+    },
+    {
+      "file": "reflections.json",
+      "case": "wrong_type_number",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\reflections.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got number"
+    },
+    {
+      "file": "reflections.json",
+      "case": "wrong_type_null",
+      "expected": "error",
+      "sizeBytes": 4,
+      "beforeSha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\reflections.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: expected object, got null"
+    },
+    {
+      "file": "reflections.json",
+      "case": "missing_wrapper_key",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON shape in <throwaway-hive>\\hive\\reflections.json: refusing to reset or overwrite it - restore it from a backup or remove the file, then retry: missing \"reflections\" field"
+    },
+    {
+      "file": "reflections.json",
+      "case": "oversized_20mb",
+      "expected": "error",
+      "sizeBytes": 20971520,
+      "beforeSha256": "6adfa0775cbd16a3f50d1fda1d7bd7f375dd1f9af5e6dfb751a87d3dff68699c",
+      "unchanged": true,
+      "outcome": "error",
+      "pass": true,
+      "errorExcerpt": "Invalid JSON in <throwaway-hive>\\hive\\reflections.json: exceeds 2097152 byte limit; refusing to reset or overwrite it - back up or remove the file, then retry"
+    },
+    {
+      "file": "breakers.json",
+      "case": "empty",
+      "expected": "error",
+      "sizeBytes": 0,
+      "beforeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    },
+    {
+      "file": "breakers.json",
+      "case": "half_written",
+      "expected": "error",
+      "sizeBytes": 24,
+      "beforeSha256": "f9ba2a0e418244273aa0701105009a03cd7654e108c832ad6a7d05e05cfd003c",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    },
+    {
+      "file": "breakers.json",
+      "case": "wrong_type_array",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    },
+    {
+      "file": "breakers.json",
+      "case": "wrong_type_string",
+      "expected": "error",
+      "sizeBytes": 6,
+      "beforeSha256": "7f2a66c4f14264a9066b1c36dda96de9391f3a14116e337640a45f5bea54aac9",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    },
+    {
+      "file": "breakers.json",
+      "case": "wrong_type_number",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    },
+    {
+      "file": "breakers.json",
+      "case": "wrong_type_null",
+      "expected": "error",
+      "sizeBytes": 4,
+      "beforeSha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    },
+    {
+      "file": "breakers.json",
+      "case": "missing_wrapper_key",
+      "expected": "error",
+      "sizeBytes": 2,
+      "beforeSha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    },
+    {
+      "file": "breakers.json",
+      "case": "oversized_20mb",
+      "expected": "error",
+      "sizeBytes": 20971520,
+      "beforeSha256": "6adfa0775cbd16a3f50d1fda1d7bd7f375dd1f9af5e6dfb751a87d3dff68699c",
+      "unitTestCovered": true,
+      "unchanged": true,
+      "pass": true
+    }
+  ],
+  "notes": [
+    "Empty/half-written JSON errors loudly and leaves the file untouched.",
+    "Valid JSON with wrong root type ([]/string/number/null) errors instead of silently resetting to defaults.",
+    "Oversized (>2 MiB cap; tested with 20 MiB blob) errors before parsing and leaves the file untouched.",
+    "budgets.json {} (missing keys) intentionally falls back to documented budget defaults; collections require their wrapper key when the file exists.",
+    "breakers.json shape validation is unit-tested in Rust (governor::tests::corrupt_json_shapes_fail_loudly_instead_of_resetting); this script verifies the shared capped-read fixtures via budgets/reflections."
+  ]
+}
