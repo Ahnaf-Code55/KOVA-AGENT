@@ -958,7 +958,7 @@
 
 /* ── Responsive ──────────────────────────────────────────── */
 
-@media (max-width: 1400px) {
+@media (max-width: 1700px) {
   .ox-screen.ox-v1 .ox-page-head,
   .ox-screen.ox-v1 .ox-toolbar {
     padding-left: 18px;
@@ -975,7 +975,7 @@
   }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1560px) {
   .ox-screen.ox-v1 .ox-page-head h1 {
     font-size: 24px;
   }
@@ -987,7 +987,7 @@
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1140px) {
   .ox-screen.ox-v1 .ox-agent-head {
     margin: 0 16px;
   }
@@ -1017,7 +1017,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 780px) {
   .ox-screen.ox-v1 .ox-page-head h1 {
     font-size: 22px;
   }

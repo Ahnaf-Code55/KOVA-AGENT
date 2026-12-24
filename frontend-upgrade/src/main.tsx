@@ -9,6 +9,7 @@ import RelayChat from './screens/RelayChat';
 import WebhookServer from './screens/WebhookServer';
 import Governor from './screens/Governor';
 import Evals from './screens/Evals';
+import AuditLog from './screens/AuditLog';
 import { isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import './tokens.css';
@@ -29,12 +30,12 @@ import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
 
 type Workspace = 'company' | 'personal';
-const sections = ['KOVA Agent','Report','Relay chat','Agents','Webhook server','Governor','Evals','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
+const sections = ['KOVA Agent','Report','Relay chat','Agents','Webhook server','Governor','Evals','Audit log','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
 const groups = [
   { name: 'Workspace', icon: 'home', pages: ['KOVA Agent', 'Report'] },
   { name: 'Communications', icon: 'chat', pages: ['Relay chat', 'People', 'Agents', 'Meetings', 'Webhook server'] },
   { name: 'Work', icon: 'grid', pages: ['Tasks', 'AI Team'] },
-  { name: 'Operations', icon: 'activity', pages: ['Live dashboard', 'Governor', 'Evals', 'Diagnostics'] },
+  { name: 'Operations', icon: 'activity', pages: ['Live dashboard', 'Governor', 'Evals', 'Audit log', 'Diagnostics'] },
   { name: 'Settings', icon: 'settings', pages: ['Workspace settings', 'Checkpoints', 'Vault'] },
 ];
 const paths: Record<string, string> = {
@@ -128,6 +129,7 @@ function App() {
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
       {section === 'Governor' && <Governor />}
       {section === 'Evals' && <Evals />}
+{section === 'Audit log' && <AuditLog />}
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Report'}>

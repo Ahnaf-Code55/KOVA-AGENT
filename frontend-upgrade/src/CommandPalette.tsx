@@ -18,6 +18,7 @@ const PAGE_ICONS: Record<string, WorkIconName> = {
   'Webhook server': 'external',
   Governor: 'shield',
   Evals: 'flask',
+  'Audit log': 'file-text',
   'AI Team': 'sparkle',
   Tasks: 'check-square',
   Meetings: 'calendar',
