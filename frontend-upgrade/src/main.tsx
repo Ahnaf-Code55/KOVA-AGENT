@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import CommandPalette from './CommandPalette';
 import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
@@ -11,6 +11,7 @@ import RelayChat from './screens/RelayChat';
 import WebhookServer from './screens/WebhookServer';
 import Governor from './screens/Governor';
 import Evals from './screens/Evals';
+import AuditLog from './screens/AuditLog';
 import { isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import './style.css';
@@ -29,9 +30,9 @@ const initial: Record<Workspace, Channels> = {
   company: {'release-planning': [{author:'Maya',text:'Can we review the release scope?'},{author:'Ahnaf',text:'Yes, let’s do that. @Atlas can you put together a proposed plan based on the latest changes and share it here for review?'}], engineering: [], reviews: []},
   personal: {notes: [{author:'Ahnaf',text:'Welcome to my personal workspace.'}], projects: [], ideas: []}
 };
-const sections = ['Overview','Workspaces','Relay chat','Webhook server','Governor','Evals','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
-const sectionIcons = ['⌂','▱','#','⇄','⛨','◎','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
-const liveSections = new Set(['Overview','Relay chat','Webhook server','Governor','Evals','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings','Tasks','AI Team']);
+const sections = ['Overview','Workspaces','Relay chat','Webhook server','Governor','Evals','Audit log','AI Team','Tasks','Meetings','People','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault'];
+const sectionIcons = ['⌂','▱','#','⇄','⛨','◎','📋','✧','☑','▣','♙','◉','◫','⚙','↶','◇'];
+const liveSections = new Set(['Overview','Relay chat','Webhook server','Governor','Evals','Audit log','Live dashboard','Diagnostics','Workspace settings','Checkpoints','Vault','People','Meetings','Tasks','AI Team']);
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
@@ -44,6 +45,17 @@ function App() {
   const channel = channels[workspaceKey] ?? (workspace === 'company' ? 'release-planning' : 'notes');
   const setChannel = (value: string) => setChannels(current => ({...current,[workspaceKey]:value}));
   const [menu,setMenu] = useState(false);
+const profileRef = useRef<HTMLDivElement>(null);
+useEffect(() => {
+  if (!menu) return;
+  const onPointerDown = (e: PointerEvent) => {
+    if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+      setMenu(false);
+    }
+  };
+  window.addEventListener('pointerdown', onPointerDown);
+  return () => window.removeEventListener('pointerdown', onPointerDown);
+}, [menu]);
   const [paletteOpen,setPaletteOpen] = useState(false);
   const [shortcutsOpen,setShortcutsOpen] = useState(false);
   useEffect(() => {
@@ -88,7 +100,7 @@ function App() {
       <nav className="topnav" aria-label="Main navigation">{sections.map((item,i)=><button className={section===item?'selected':''} aria-current={section===item?'page':undefined} onClick={()=>setSection(item)} key={item}><span aria-hidden="true">{sectionIcons[i]}</span> {item}</button>)}</nav>
       <button className="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}><span aria-hidden="true">⌕</span> Search pages <kbd>⌘/Ctrl K</kbd></button>
       <button className="icon" aria-label="Notifications" onClick={()=>setNotice('No new demo notifications.')}>♧</button>
-      <div className="profile"><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong>{available ? <button role="menuitem" onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button> : <><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button></>}<button role="menuitem" onClick={toggleTheme}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
+      <div className="profile" ref={profileRef}><button aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="avatar">A</span> Ahnaf <span>⌄</span></button>{menu && <div className="menu" role="menu"><strong>Switch workspace</strong>{available ? <button role="menuitem" onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button> : <><button role="menuitem" onClick={()=>{setWorkspace('company');setDepartment('Engineering');setMenu(false)}}>Company workspace {workspace==='company'?'✓':''}</button><button role="menuitem" onClick={()=>{setWorkspace('personal');setDepartment('Personal');setMenu(false)}}>Personal workspace {workspace==='personal'?'✓':''}</button></>}<button role="menuitem" onClick={toggleTheme}>Switch to {theme==='light'?'dark':'light'} mode</button></div>}</div>
     </header>
     {notice && <div className="notice" role="status">{notice}<button aria-label="Dismiss" onClick={()=>setNotice('')}>×</button></div>}
     <div className="screen-container" id="kova-main-content" tabIndex={-1}>
@@ -106,6 +118,7 @@ function App() {
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
       {section === 'Governor' && <Governor />}
       {section === 'Evals' && <Evals />}
+{section === 'Audit log' && <AuditLog />}
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Overview'}><EmployeeOverview workspace={workspace} workspaceId={workspaceId} /></div>
