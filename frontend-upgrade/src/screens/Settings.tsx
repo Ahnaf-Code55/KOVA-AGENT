@@ -471,7 +471,7 @@ export default function Settings({
   }
 
   const provenanceLabel = available ? 'config.json' : 'localStorage';
-  const showSaveBar = isDirty && !loading && ['general', 'appearance', 'workspaces', 'notifications', 'harness'].includes(activeSection);
+  const showSaveBar = visible && isDirty && !loading;
   const headerResetTarget: ResettableSectionId | null =
     activeSection === 'general' || activeSection === 'appearance' || activeSection === 'workspaces' || activeSection === 'harness'
       ? activeSection
