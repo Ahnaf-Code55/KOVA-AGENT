@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, UIEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -70,11 +70,14 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   const selectedRoom = chat.workspaceId === workspaceId ? chat.selectedRoom : '';
   const workspaceRooms = workspaceId ? chat.roomsByWorkspace[workspaceId] : undefined;
   const rooms = workspaceRooms?.rooms ?? [];
-  const filteredRooms = filterRooms(rooms, roomFilter);
+  const filteredRooms = useMemo(() => filterRooms(workspaceRooms?.rooms ?? [], roomFilter), [workspaceRooms?.rooms, roomFilter]);
   const roomsStatus = workspaceRooms?.status ?? 'idle';
   const roomKey = workspaceId && selectedRoom ? relayRoomKey(workspaceId, selectedRoom) : '';
   const roomMessages = roomKey ? chat.messagesByRoom[roomKey] : undefined;
-  const visibleMessages = searchRelayMessages(roomMessages?.items ?? [], messageQuery);
+  const visibleMessages = useMemo(
+    () => searchRelayMessages(roomMessages?.items ?? [], messageQuery),
+    [roomMessages?.items, messageQuery],
+  );
   const messagesPhase = roomMessages?.phase ?? 'idle';
   const messagesLoaded = messagesPhase === 'loaded';
   const sending = roomKey ? !!chat.sending[roomKey] : false;

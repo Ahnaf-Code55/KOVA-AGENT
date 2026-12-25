@@ -14,6 +14,7 @@ import {
 } from '../governorEvals';
 import type { ContextBenchmark, ContrastiveDecision, EvalComparison, EvalRun } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { EVAL_HISTORY_LIMIT, capList } from '../stressLimits';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
@@ -25,6 +26,7 @@ const signedDelta = new Intl.NumberFormat(undefined, { signDisplay: 'exceptZero'
 export default function Evals() {
   const available = isTauri();
   const [runs, setRuns] = useState<EvalRun[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [historyError, setHistoryError] = useState('');
@@ -66,8 +68,11 @@ export default function Evals() {
     try {
       const res = await invoke<unknown>('evals_history');
       if (!historyGate.current.isCurrent(token)) return;
-      const items = Array.isArray(res) ? res.filter(isEvalRun) : [];
+      const validated = Array.isArray(res) ? res.filter(isEvalRun) : [];
+      const bounded = capList(validated, EVAL_HISTORY_LIMIT);
+      const items = bounded.items;
       setRuns(items);
+      setHistoryTotal(bounded.total);
       resetDecision();
       setBaseline(cur => items.some(r => r.id === cur) ? cur : '');
       setCandidates(cur => cur.filter(id => items.some(r => r.id === id)));
@@ -374,7 +379,7 @@ export default function Evals() {
       <section className="kova-ops-panel" aria-labelledby="evals-history-heading">
         <div className="kova-ops-head">
           <h2 id="evals-history-heading">Eval history</h2>
-          <span className="kova-ops-meta">{runs.length} runs</span>
+          <span className="kova-ops-meta">{runs.length} runs{historyTotal > runs.length ? ` · showing newest ${runs.length} of ${historyTotal}` : ''}</span>
         </div>
         {historyError && <div className="ops-alert" role="alert">
           <span>Could not load eval history. {historyError}</span>

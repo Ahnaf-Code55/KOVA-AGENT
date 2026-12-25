@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { formatUsdCost } from '../formatUsdCost';
+import {
+  DIAGNOSTICS_BUCKET_LIMIT,
+  DIAGNOSTICS_HARNESS_LIMIT,
+  DIAGNOSTICS_ROW_LIMIT,
+  capList,
+  detailPreview,
+} from '../stressLimits';
 import './diagnostics.css';
 
 type UsageBucket = { key: string; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number };
@@ -17,10 +24,25 @@ type Lease = { taskId: string; agentId: string; patterns: string[]; claimedAt: n
 type Handoff = { taskId: string; fromAgent: string; toAgent: string; goal: string; verifyStatus: string; nextStep: string; createdAt: number };
 type Breaker = { agentId: string; state: string; consecutiveFailures: number };
 type Tab = 'Usage' | 'Audit' | 'Harness';
-type Data =
-  | { tab: 'Usage'; summary: UsageSummary; records: UsageRecord[] }
-  | { tab: 'Audit'; stats: AuditStats; entries: AuditEntry[] }
-  | { tab: 'Harness'; leases: Lease[]; handoffs: Handoff[]; breakers: Breaker[] };
+type UsageDiagnosticsData = {
+  tab: 'Usage';
+  summary: UsageSummary;
+  records: UsageRecord[];
+  totalRecords: number;
+  totalAgents: number;
+  totalModels: number;
+};
+type AuditDiagnosticsData = { tab: 'Audit'; stats: AuditStats; entries: AuditEntry[]; totalEntries: number };
+type HarnessDiagnosticsData = {
+  tab: 'Harness';
+  leases: Lease[];
+  totalLeases: number;
+  handoffs: Handoff[];
+  totalHandoffs: number;
+  breakers: Breaker[];
+  totalBreakers: number;
+};
+type Data = UsageDiagnosticsData | AuditDiagnosticsData | HarnessDiagnosticsData;
 
 const tabs: Tab[] = ['Usage', 'Audit', 'Harness'];
 const number = new Intl.NumberFormat();
@@ -30,31 +52,74 @@ async function loadDiagnostics(tab: Tab, workspaceId: string, category: string):
   if (tab === 'Usage') {
     const [summary, records] = await Promise.all([
       invoke<UsageSummary>('usage_summary', { workspaceId }),
-      invoke<UsageRecord[]>('usage_list', { workspaceId, limit: 100 }),
+      invoke<unknown>('usage_list', { workspaceId, limit: DIAGNOSTICS_ROW_LIMIT }),
     ]);
-    return { tab, summary, records };
+    if (
+      !summary ||
+      typeof summary !== 'object' ||
+      !Array.isArray(summary.byAgent) ||
+      !Array.isArray(summary.byModel) ||
+      !Array.isArray(records)
+    ) {
+      throw new Error('The backend returned malformed usage diagnostics.');
+    }
+    const boundedRecords = capList(records, DIAGNOSTICS_ROW_LIMIT);
+    const byAgent = capList(summary.byAgent, DIAGNOSTICS_BUCKET_LIMIT);
+    const byModel = capList(summary.byModel, DIAGNOSTICS_BUCKET_LIMIT);
+    return {
+      tab,
+      summary: { ...summary, byAgent: byAgent.items, byModel: byModel.items },
+      records: boundedRecords.items,
+      totalRecords: boundedRecords.total,
+      totalAgents: byAgent.total,
+      totalModels: byModel.total,
+    };
   }
   if (tab === 'Audit') {
     const [stats, entries] = await Promise.all([
       invoke<AuditStats>('audit_stats'),
-      invoke<AuditEntry[]>('audit_list', { limit: 100, category: category || null }),
+      invoke<unknown>('audit_list', { limit: DIAGNOSTICS_ROW_LIMIT, category: category || null }),
     ]);
-    return { tab, stats, entries };
+    if (!stats || typeof stats !== 'object' || !Array.isArray(entries)) {
+      throw new Error('The backend returned malformed audit diagnostics.');
+    }
+    const boundedEntries = capList(entries, DIAGNOSTICS_ROW_LIMIT);
+    return { tab, stats, entries: boundedEntries.items, totalEntries: boundedEntries.total };
   }
   const [leases, handoffs, breakers] = await Promise.all([
-    invoke<Lease[]>('harness_lease_list'),
-    invoke<Handoff[]>('harness_handoff_list'),
-    invoke<Breaker[]>('harness_breaker_status'),
+    invoke<unknown>('harness_lease_list'),
+    invoke<unknown>('harness_handoff_list'),
+    invoke<unknown>('harness_breaker_status'),
   ]);
-  return { tab, leases, handoffs, breakers };
+  if (!Array.isArray(leases) || !Array.isArray(handoffs) || !Array.isArray(breakers)) {
+    throw new Error('The backend returned malformed harness diagnostics.');
+  }
+  const boundedLeases = capList(leases, DIAGNOSTICS_HARNESS_LIMIT);
+  const boundedHandoffs = capList(handoffs, DIAGNOSTICS_HARNESS_LIMIT);
+  const boundedBreakers = capList(breakers, DIAGNOSTICS_HARNESS_LIMIT);
+  return {
+    tab,
+    leases: boundedLeases.items,
+    totalLeases: boundedLeases.total,
+    handoffs: boundedHandoffs.items,
+    totalHandoffs: boundedHandoffs.total,
+    breakers: boundedBreakers.items,
+    totalBreakers: boundedBreakers.total,
+  };
 }
 
-function Breakdown({ title, rows }: { title: string; rows: UsageBucket[] }) {
+function Breakdown({ title, rows, total }: { title: string; rows: UsageBucket[]; total?: number }) {
   const maxTokens = rows.reduce((max, row) => Math.max(max, row.inputTokens + row.outputTokens + row.cacheReadTokens), 1);
-  return <section><h3>{title}</h3>{rows.length ? <div className="settings-table" tabIndex={0} role="region" aria-label={title}><table><thead><tr><th>Name</th><th>Turns</th><th>Tokens</th><th>Cost</th></tr></thead>
+  const totalRows = total ?? rows.length;
+  return <section><h3>{title}</h3>{rows.length ? <><div className="settings-table" tabIndex={0} role="region" aria-label={title}><table><thead><tr><th>Name</th><th>Turns</th><th>Tokens</th><th>Cost</th></tr></thead>
     <tbody>{rows.map(row => <tr key={row.key}><td>{row.key}</td><td>{number.format(row.turns)}</td>
       <td>{number.format(row.inputTokens + row.outputTokens + row.cacheReadTokens)} <meter min={0} max={maxTokens} value={row.inputTokens + row.outputTokens + row.cacheReadTokens} aria-label={`${row.key} relative token usage`} /></td><td>{formatUsdCost(row.costUsd)}</td></tr>)}</tbody>
-  </table></div> : <p className="settings-state">No usage recorded.</p>}</section>;
+  </table></div>{totalRows > rows.length && <p className="settings-truncation" role="status">Showing the top {rows.length} of {totalRows} {title.toLowerCase()} groups.</p>}</> : <p className="settings-state">No usage recorded.</p>}</section>;
+}
+
+function AuditDetail({ detail }: { detail: unknown }) {
+  const preview = detailPreview(detail, 4000);
+  return <details><summary>Details{preview.truncated ? ' (truncated)' : ''}</summary><pre>{preview.text}</pre></details>;
 }
 
 export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
@@ -147,10 +212,10 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
             {data.summary.estimatedCacheSavingsUsd !== undefined && <div><strong>{formatUsdCost(data.summary.estimatedCacheSavingsUsd)}</strong>Cache savings</div>}
             <div><strong>{formatUsdCost(data.summary.totalCostUsd)}</strong>Cost</div>
           </div>
-          <Breakdown title="By agent" rows={data.summary.byAgent} /><Breakdown title="By model" rows={data.summary.byModel} />
-          <section><h3>Recent usage</h3>{data.records.length ? <ul>{data.records.map(record =>
+          <Breakdown title="By agent" rows={data.summary.byAgent} total={data.totalAgents} /><Breakdown title="By model" rows={data.summary.byModel} total={data.totalModels} />
+          <section><h3>Recent usage</h3>{data.records.length ? <><ul>{data.records.map(record =>
             <li key={record.id}>{record.agentId} · {record.model} · {number.format(record.inputTokens + record.outputTokens + record.cacheReadTokens)} tokens · {formatUsdCost(record.costUsd)} · {date(record.createdAt)}</li>
-          )}</ul> : <p>No usage records.</p>}</section>
+          )}</ul>{data.totalRecords > data.records.length && <p className="settings-truncation" role="status">Showing the newest {data.records.length} of {data.totalRecords} usage records.</p>}</> : <p>No usage records.</p>}</section>
           <section><h3>Import JSONL</h3>
             <p>Only token counts, model, cost and timestamps are stored. Prompts and credential fields are discarded, secret-like model labels are redacted, and ingestion is capped at 16 MB / 5,000 lines / 512 KB per line.</p>
             <form className="settings-form" onSubmit={ingest}>
@@ -164,23 +229,23 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
           <form className="settings-form" onSubmit={e => { e.preventDefault(); setFilter(category.trim()); }}><label>Category <input value={category} onChange={e => setCategory(e.target.value)} placeholder="All categories" /></label><button>Filter</button></form>
           <button disabled={busy} onClick={exportAudit}>Export global log</button>
           <p>The backend limits exports to the most recent 5 MB.</p>
-          <section><h3>Recent entries</h3>{data.entries.length ? <ul>{data.entries.map(entry => <li key={entry.id}>
+          <section><h3>Recent entries</h3>{data.entries.length ? <><ul>{data.entries.map(entry => <li key={entry.id}>
             <strong>{entry.category} · {entry.action}</strong> — {entry.actor} <small>{date(entry.timestampMs)}</small>
-            <details><summary>Details</summary><pre>{JSON.stringify(entry.detail, null, 2)}</pre></details>
-          </li>)}</ul> : <p>No audit entries.</p>}</section>
+            <AuditDetail detail={entry.detail} />
+          </li>)}</ul>{data.totalEntries > data.entries.length && <p className="settings-truncation" role="status">Showing the newest {data.entries.length} of {data.totalEntries} audit entries.</p>}</> : <p>No audit entries.</p>}</section>
         </>}
         {data.tab === 'Harness' && <>
           <p>Global harness state</p>
-          <section><h3>File leases</h3>{data.leases.length ? <ul>{data.leases.map((lease, index) => <li key={index}>
-            <strong>{lease.taskId}</strong> · {lease.agentId} · {lease.patterns.join(', ')}
-          </li>)}</ul> : <p>No active leases.</p>}</section>
-          <section><h3>Handoffs</h3>{data.handoffs.length ? <ul>{data.handoffs.map((handoff, index) => <li key={index}>
+          <section><h3>File leases</h3>{data.leases.length ? <><ul>{data.leases.map((lease, index) => <li key={index}>
+            <strong>{lease.taskId}</strong> · {lease.agentId} · {lease.patterns.slice(0, 25).join(', ')}{lease.patterns.length > 25 ? ` … +${lease.patterns.length - 25} more` : ''}
+          </li>)}</ul>{data.totalLeases > data.leases.length && <p className="settings-truncation" role="status">Showing the first {data.leases.length} of {data.totalLeases} leases.</p>}</> : <p>No active leases.</p>}</section>
+          <section><h3>Handoffs</h3>{data.handoffs.length ? <><ul>{data.handoffs.map((handoff, index) => <li key={index}>
             <strong>{handoff.taskId}</strong> · {handoff.fromAgent} → {handoff.toAgent} · {handoff.verifyStatus}
             <p>{handoff.goal} · {handoff.nextStep}</p><small>{date(handoff.createdAt)}</small>
-          </li>)}</ul> : <p>No handoffs.</p>}</section>
-          <section><h3>Circuit breakers</h3>{data.breakers.length ? <ul>{data.breakers.map(breaker => <li key={breaker.agentId}>
+          </li>)}</ul>{data.totalHandoffs > data.handoffs.length && <p className="settings-truncation" role="status">Showing the first {data.handoffs.length} of {data.totalHandoffs} handoffs.</p>}</> : <p>No handoffs.</p>}</section>
+          <section><h3>Circuit breakers</h3>{data.breakers.length ? <><ul>{data.breakers.map(breaker => <li key={breaker.agentId}>
             {breaker.agentId} · {breaker.state} · {breaker.consecutiveFailures} consecutive failures
-          </li>)}</ul> : <p>No breaker records.</p>}</section>
+          </li>)}</ul>{data.totalBreakers > data.breakers.length && <p className="settings-truncation" role="status">Showing the first {data.breakers.length} of {data.totalBreakers} breaker records.</p>}</> : <p>No breaker records.</p>}</section>
         </>}
       </>}
       {actionStatus && <p role="status">{actionStatus}</p>}
