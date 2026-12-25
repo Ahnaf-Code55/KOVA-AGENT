@@ -130,6 +130,9 @@ Workspace-isolated local Shared Office room relay (`127.0.0.1:48120`, emits `rel
   - `relay_e2e_encrypt({ workspaceId, roomId, keyId, plaintext })` → `EncryptedEnvelope` (`{ workspaceId, roomId, keyId, nonce, ciphertext, sentAt }`; 24-byte CSPRNG nonce, canonical length-prefixed AAD binding all 4 metadata fields, max `48 KB` plaintext).
   - `relay_e2e_decrypt({ clientId?, envelope })` → `{ workspaceId, roomId, keyId, sentAt, plaintext, nonceCacheSize, clientRequestsInWindow }` (runs rate limiter + FIFO replay-nonce cache `4,096` + marker checks before vault lookup and AEAD decrypt; fails loudly on wrong key, tampered tag, or AAD swap).
   - `relay_forward_envelope({ clientId?, envelope })` → `EnvelopeForwardResult` (admission-gate check only, no decryption).
+  - `relay_send_envelope({ clientId?, envelope })` → `EnvelopeForwardResult` (persists opaque ciphertext in SQLite `relay_envelopes` with persistent `UNIQUE(workspace_id, room_id, key_id, nonce)` replay guard, pruned to `200`/room; emits `relay:envelope:<workspaceId>` and `relay:envelope`).
+  - `relay_list_envelopes({ workspaceId, roomId, limit? })` → `EncryptedEnvelope[]` (opaque ciphertexts only, chronological).
+  - HTTP wire endpoints: `GET /rooms/<id>/envelopes?workspace=<id>` and `POST /rooms/<id>/envelopes?workspace=<id>` (`202 Accepted`, `409 Conflict` on replay, `429 Too Many Requests` on rate/room limit, `400 Bad Request` on route mismatch or invalid envelope).
 
 ## 12. Checkpoints & Instant Rollback (`src-tauri/src/checkpoint.rs`)
 Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes commit history). Captures **tracked** staged/unstaged changes only; untracked files are untouched by `checkpoint_restore`. Fails loudly if `git stash create` exits non-zero (falls back to `HEAD` only on exit 0 with no tracked changes).
