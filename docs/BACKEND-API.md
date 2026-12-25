@@ -238,3 +238,47 @@ All commands strictly scope reads and writes by `workspaceId` (`valid_workspace_
   - `unsupported control_level`
   - `workspace team member limit reached (128)`
   - `team member not found in workspace: <id>`
+
+## 21. Backend contracts for the Connected / Recent previews (Issue #250)
+
+Status: ✅ shipped (contract below) · ⛔ intentionally unsupported (rationale given). The Connected/Recent UI (#249) ships preview-only labels for the ⛔ rows; those labels must stay until a service actually exists.
+
+### 21.1 Terminal / PTY sessions ✅ shipped
+- `pty_spawn({ id, command, args?, cwd?, env?, cols?, rows? })` → `{ ok, id }`
+- `pty_write({ id, data })` → `void` · `pty_resize({ id, cols, rows })` → `void`
+- `pty_kill({ id })` → `boolean` · `pty_list()` → `string[]`
+- **Events:** `pty:data:{id}` → `string` (lossy UTF-8 output chunk); `pty:exit:{id}` → `{ id, exitCode: number | null }`.
+- **Limits:** `id` ≤ 128 chars from `[A-Za-z0-9-_:/]`; renderer-supplied `env` is allowlist-filtered (blocks `PATH`, `HOME`, `SHELL`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS`, `PYTHON*`, proxies, …); re-spawning an id replaces the session and the superseded generation still emits `pty:exit`.
+
+### 21.2 Agent session history ✅ shipped
+- `history_add({ workspaceId, agentId, text })` → row · `history_list({ workspaceId, agentId?, limit? })` → rows
+- Strictly workspace-scoped (`WHERE workspace_id = ?`); legacy history rows migrate to `company`.
+
+### 21.3 File browsing / editing & core config ✅ shipped
+- `fs_list_dir({ dir })` → `DirEntryInfo[]` · `fs_read_text({ path })` → `string`
+- `fs_write_text({ path, content })` → `void` · `fs_stat({ path })` → `StatInfo`
+- `config_read()` → config object · `config_write({ patch })` → merged config (write is audited).
+- **Limits / boundary:** paths go through the backend `validate_path` check, but there is **no sandbox** — these commands run with the user's OS permissions by design (local single-user desktop tool). The renderer stays untrusted and the Rust side re-validates every call; writes only happen on explicit user action.
+
+### 21.4 Git diff & replay ✅ shipped (diff-per-checkpoint added here)
+- `git_diff_summary({ cwd? })` → `{ ok, cwd, status, diff, truncated }` — read-only `git status --short` + diff for the Live Diff tab.
+- `replay_read()` → timeline events · `replay_append({ event })` → appends one event; capped at the last **200** events in `<hive>/replay.json`.
+- `checkpoint_list({ repoCwd? })` → `CheckpointInfo[]` is the **replay history** (id, commit, label, createdAt, newest first).
+- **New — `checkpoint_diff({ id, repoCwd? })`** → `{ id, commit, files: [{ path, status, added, removed }], insertions, deletions, fileCount, truncated, identical }`
+  - `status` ∈ `added | modified | deleted | renamed | typechange | binary`; counts come from `git diff --numstat`, status from `--name-status`, both scoped `--no-renames` against the checkpoint commit → working tree (staged + unstaged).
+  - **Limits:** first **500** files returned (`truncated: true` past that; `fileCount` still totals everything); untracked files are excluded because `checkpoint_restore` preserves them.
+  - **Fails closed:** `invalid checkpoint id`, `checkpoint not found: <id>` (id is `[A-Za-z0-9-_]` ≤ 80, then `rev-parse --verify` on `refs/kova-checkpoints/<id>`).
+
+### 21.5 Closed-loop harness orchestration ✅ shipped
+- Runner: `runner_start_task({ task_id, agent_id, repo_cwd, … })`, `runner_finish_task({ task_id, agent_id, to_agent, … })`, `runner_retry_plan(…)`, `runner_retry_step(…)`.
+- Leases: `harness_lease_claim` · `harness_lease_list` · `harness_lease_check` · `harness_lease_release`.
+- Handoffs: `harness_handoff_write` · `harness_handoff_list`.
+- **No new backend is required for gap 5** — start/finish orchestration and the full lease/handoff workflow already have IPC; this is frontend wiring only.
+
+### 21.6 Desktop calling & attachment delivery ⛔ intentionally unsupported
+- Shipped: `desktop_control_status({ id })` → `{ id, installed, path, doctorOk, doctorSummary, installHint }` only.
+- **Not implemented, by decision:** audio/video calling and file/attachment delivery. Rationale: both need OS-level services that do not exist in this backend (signalling + a WebRTC stack for calls; an OS share/transfer path for delivery), and the desktop lane currently ships DeskDive/FreeFall *control* with doctor/status only. Claiming delivery without a service would be a false promise, so the preview stays preview-labelled until a real service lands in its own issue.
+
+### 21.7 Encrypted relay transport ⛔ not wired (envelope admission only)
+- Shipped: `EncryptedEnvelope { workspaceId, roomId, keyId, nonce, ciphertext, sentAt }` (`deny_unknown_fields`) models the **non-crypto admission boundary** — nonce replay rejection, per-client rate limits, workspace/room checks — returning `EnvelopeForwardResult { accepted, workspaceId, roomId, keyId, sentAt, nonceCacheSize, clientRequestsInWindow }`.
+- **Not implemented, by decision:** wire-level AEAD. Rationale: encryption must ride on a standard *audited* crate (tracked in #102); we do not hand-roll crypto. End-to-end send/receive therefore stays preview-only in chat until an audited AEAD crate is chosen and reviewed.

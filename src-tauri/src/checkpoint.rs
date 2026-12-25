@@ -1,7 +1,7 @@
 use crate::util::now_epoch_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -358,6 +358,156 @@ pub fn checkpoint_restore(id: String, repo_cwd: Option<String>) -> Result<String
     Ok(id)
 }
 
+
+// ---------------------------------------------------------------------------
+// Diff summary for the replay view (Issue #250).
+// ---------------------------------------------------------------------------
+
+/// Maximum files returned in one diff summary.
+const MAX_DIFF_FILES: usize = 500;
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointDiffFile {
+    pub path: String,
+    /// `added` | `modified` | `deleted` | `binary` | `typechange`
+    pub status: String,
+    pub added: i64,
+    pub removed: i64,
+}
+
+/// What changed between checkpoint `id` and the current working tree.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointDiff {
+    pub id: String,
+    pub commit: String,
+    pub files: Vec<CheckpointDiffFile>,
+    pub insertions: i64,
+    pub deletions: i64,
+    /// Total changed files (may exceed `files.len()` when `truncated`).
+    pub file_count: usize,
+    pub truncated: bool,
+    /// True when the working tree matches the checkpoint exactly.
+    pub identical: bool,
+}
+
+fn unquote_git_path(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() < 2 || !t.starts_with('"') || !t.ends_with('"') {
+        return t.to_string();
+    }
+    // git C-quotes paths: drop the surrounding quotes and unescape \" and \\.
+    let inner = &t[1..t.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn diff_status_code(code: &str) -> String {
+    match code.chars().next().unwrap_or('M') {
+        'A' => "added".to_string(),
+        'D' => "deleted".to_string(),
+        'R' | 'C' => "renamed".to_string(),
+        'T' => "typechange".to_string(),
+        _ => "modified".to_string(),
+    }
+}
+
+/// Summarises tracked changes between checkpoint `id` and the working tree
+/// (staged + unstaged), for the replay/diff view (Issue #250).
+///
+/// Untracked files are **not** part of the diff: `checkpoint_restore` preserves
+/// them, so they never differ from the snapshot's perspective.
+#[tauri::command]
+pub fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<CheckpointDiff, String> {
+    if !valid_cp_id(&id) {
+        return Err("invalid checkpoint id".to_string());
+    }
+    let dir = resolve_git_dir(repo_cwd)?;
+    let root = repo_root(&dir)?;
+    let ref_name = format!("{REF_PREFIX}{id}");
+    let commit =
+        String::from_utf8_lossy(&git_stdout(&root, &["rev-parse", "--verify", &ref_name])?)
+            .trim()
+            .to_string();
+    if commit.is_empty() {
+        return Err(format!("checkpoint not found: {id}"));
+    }
+
+    let numstat = git_stdout(&root, &["diff", "--numstat", "--no-renames", &commit, "--"])?;
+    let name_status =
+        git_stdout(&root, &["diff", "--name-status", "--no-renames", &commit, "--"])?;
+
+    let mut codes: HashMap<String, String> = HashMap::new();
+    for line in String::from_utf8_lossy(&name_status).lines() {
+        let mut parts = line.splitn(2, '\t');
+        if let (Some(code), Some(path)) = (parts.next(), parts.next()) {
+            codes.insert(unquote_git_path(path), code.trim().to_string());
+        }
+    }
+
+    let mut files: Vec<CheckpointDiffFile> = Vec::new();
+    let mut insertions = 0i64;
+    let mut deletions = 0i64;
+    let mut file_count = 0usize;
+    let mut truncated = false;
+
+    for line in String::from_utf8_lossy(&numstat).lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(a), Some(r), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let path = unquote_git_path(path);
+        let binary = a.trim() == "-" || r.trim() == "-";
+        let added = if binary { 0 } else { a.trim().parse::<i64>().unwrap_or(0) };
+        let removed = if binary { 0 } else { r.trim().parse::<i64>().unwrap_or(0) };
+        insertions = insertions.saturating_add(added);
+        deletions = deletions.saturating_add(removed);
+        file_count += 1;
+        if files.len() >= MAX_DIFF_FILES {
+            truncated = true;
+            continue;
+        }
+        let status = if binary {
+            "binary".to_string()
+        } else {
+            codes.get(&path).map(|c| diff_status_code(c)).unwrap_or_else(|| {
+                if added > 0 && removed > 0 {
+                    "modified".to_string()
+                } else if added > 0 {
+                    "added".to_string()
+                } else if removed > 0 {
+                    "deleted".to_string()
+                } else {
+                    "modified".to_string()
+                }
+            })
+        };
+        files.push(CheckpointDiffFile { path, status, added, removed });
+    }
+
+    Ok(CheckpointDiff {
+        id,
+        commit,
+        files,
+        insertions,
+        deletions,
+        file_count,
+        truncated,
+        identical: file_count == 0,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,6 +808,50 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_diff_summarises_changes_since_snapshot() {
+        let dir = init_temp_repo("kova-cp-diff");
+        fs::write(dir.join("a.txt"), "one\ntwo\n").expect("write a");
+        fs::write(dir.join("b.txt"), "keep\n").expect("write b");
+        git_run(&dir, &["add", "-A"]);
+        git_run(&dir, &["commit", "-q", "-m", "init"]);
+        let cp = checkpoint_save(Some("base".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        // Nothing changed yet: an empty, identical diff.
+        let clean =
+            checkpoint_diff(cp.id.clone(), Some(dir.to_string_lossy().to_string())).expect("diff");
+        assert!(clean.identical, "fresh checkpoint must be identical");
+        assert_eq!(clean.file_count, 0);
+
+        // One edit, one deletion, one new tracked file.
+        fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").expect("edit a");
+        fs::remove_file(dir.join("b.txt")).expect("rm b");
+        fs::write(dir.join("c.txt"), "new\n").expect("write c");
+        git_run(&dir, &["add", "-A"]);
+
+        let d = checkpoint_diff(cp.id.clone(), Some(dir.to_string_lossy().to_string()))
+            .expect("diff");
+        assert_eq!(d.id, cp.id);
+        assert_eq!(d.commit, cp.commit);
+        assert!(!d.identical);
+        assert_eq!(d.file_count, 3, "one edited, one deleted, one added");
+        assert_eq!(d.insertions, 2, "a.txt +1 line, c.txt +1 line");
+        assert_eq!(d.deletions, 1, "b.txt -1 line");
+        assert!(!d.truncated);
+
+        let by_path: HashMap<&str, &str> =
+            d.files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect();
+        assert_eq!(by_path.get("a.txt"), Some(&"modified"), "{by_path:?}");
+        assert_eq!(by_path.get("b.txt"), Some(&"deleted"), "{by_path:?}");
+        assert_eq!(by_path.get("c.txt"), Some(&"added"), "{by_path:?}");
+
+        // Malformed and unknown ids fail closed.
+        let cwd = Some(dir.to_string_lossy().to_string());
+        assert!(checkpoint_diff("../evil".into(), cwd.clone()).is_err());
+        assert!(checkpoint_diff("cp-no-such-checkpoint".into(), cwd).is_err());
     }
 
     #[test]
