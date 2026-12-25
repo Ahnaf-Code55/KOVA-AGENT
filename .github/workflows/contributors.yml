@@ -12,9 +12,6 @@ name: Update contributors
 # other workflows, so the required checks never report on it: a maintainer
 # reviews the diff and merges it as admin.
 on:
-  pull_request_target:
-    types: [closed]
-    branches: [main]
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -29,8 +26,6 @@ concurrency:
 
 jobs:
   update:
-    # Only when something actually merged.
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
