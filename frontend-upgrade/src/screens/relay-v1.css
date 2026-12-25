@@ -162,6 +162,11 @@
   background: var(--accent-hover, var(--rv-accent));
 }
 
+[data-theme="dark"] .relay-chat.relay-v1 .relay-primary:hover:not(:disabled) {
+  border-color: var(--blue-500);
+  background: var(--blue-500);
+}
+
 /* â”€â”€ Panels â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 .relay-v1 .relay-panel {

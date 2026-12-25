@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -1326,6 +1326,23 @@ const CONTEXT_CANDIDATES: &[&str] = &[
 const MAX_DISCOVER_BYTES: usize = 24 * 1024;
 const MAX_EXPAND_REF_BYTES: usize = 12 * 1024;
 
+fn read_text_prefix(path: &Path, limit: usize) -> std::io::Result<(String, bool)> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok((text, truncated)),
+        Err(e) if truncated && e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            Ok((String::from_utf8(bytes).expect("validated UTF-8 prefix"), true))
+        }
+        Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+    }
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredContextFile {
@@ -1366,15 +1383,9 @@ pub fn ox_discover_context(repo_cwd: Option<String>) -> Result<DiscoverContextRe
         if !canon.starts_with(&root) {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&canon) else {
-            continue;
-        };
         let remaining = MAX_DISCOVER_BYTES.saturating_sub(total_bytes);
-        let (content, truncated) = if raw.len() > remaining {
-            let cut = raw.floor_char_boundary(remaining);
-            (raw[..cut].to_string(), true)
-        } else {
-            (raw, false)
+        let Ok((content, truncated)) = read_text_prefix(&canon, remaining) else {
+            continue;
         };
         total_bytes += content.len();
         files.push(DiscoveredContextFile {
@@ -1472,14 +1483,8 @@ pub fn ox_expand_refs(text: String, repo_cwd: Option<String>) -> Result<Vec<Expa
             continue;
         }
         match fs::canonicalize(root.join(cleaned)) {
-            Ok(canon) if canon.starts_with(&root) && canon.is_file() => match fs::read_to_string(&canon) {
-                Ok(raw) => {
-                    let cut = if raw.len() > MAX_EXPAND_REF_BYTES {
-                        raw.floor_char_boundary(MAX_EXPAND_REF_BYTES)
-                    } else {
-                        raw.len()
-                    };
-                    let body = raw[..cut].to_string();
+            Ok(canon) if canon.starts_with(&root) && canon.is_file() => match read_text_prefix(&canon, MAX_EXPAND_REF_BYTES) {
+                Ok((body, _)) => {
                     results.push(ExpandedRef {
                         token: format!("@{cleaned}"),
                         ok: true,
@@ -1508,6 +1513,18 @@ pub fn ox_expand_refs(text: String, repo_cwd: Option<String>) -> Result<Vec<Expa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_prefix_bounds_reads_and_preserves_utf8() {
+        let path = std::env::temp_dir().join(format!("kova-prefix-{}", std::process::id()));
+        fs::write(&path, "abéxyz").unwrap();
+        assert_eq!(read_text_prefix(&path, 3).unwrap(), ("ab".into(), true));
+        assert_eq!(read_text_prefix(&path, 4).unwrap(), ("abé".into(), true));
+        assert_eq!(read_text_prefix(&path, 7).unwrap(), ("abéxyz".into(), false));
+        fs::write(&path, [0xff]).unwrap();
+        assert!(read_text_prefix(&path, 3).is_err());
+        let _ = fs::remove_file(path);
+    }
 
     #[test]
     fn trim_output_strips_ansi_and_dedups() {

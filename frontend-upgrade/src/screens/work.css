@@ -22,7 +22,7 @@
   --ox-tint: color-mix(in srgb, var(--soft) 48%, var(--bg));
   --ox-chip-bg: color-mix(in srgb, var(--soft) 82%, var(--surface));
   --ox-chip-ink: var(--accent);
-  --ox-primary-ink: #ffffff;
+  --ox-primary-ink: var(--accent-ink);
   --ox-success: #157a3b;
   --ox-success-bg: #e5f5e8;
   --ox-warn: #8a5a0a;
@@ -48,7 +48,6 @@
 
 .ox-screen[data-theme='dark'],
 [data-theme='dark'] .ox-screen {
-  --ox-primary-ink: #0c1424;
   --ox-success: #84dfa5;
   --ox-success-bg: #173623;
   --ox-warn: #f0c36a;

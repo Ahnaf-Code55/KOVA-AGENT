@@ -9,6 +9,7 @@ use crate::governor::{search_reflections_internal, ReflectionEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 
 const MAX_DRAFT_LESSONS: usize = 12;
 
@@ -47,10 +48,10 @@ fn sanitize_slug(raw: &str) -> String {
 
 fn is_winning_outcome(outcome: &str) -> bool {
     let lc = outcome.trim().to_ascii_lowercase();
-    matches!(lc.as_str(), "win" | "fixed" | "pass" | "passed" | "learned" | "ok")
-        || lc.contains("win")
-        || lc.contains("fix")
-        || lc.contains("pass")
+    matches!(
+        lc.as_str(),
+        "win" | "fixed" | "pass" | "passed" | "learned" | "ok"
+    )
 }
 
 pub fn render_skill_markdown(slug: &str, domain: &str, lessons: &[String]) -> String {
@@ -93,7 +94,8 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
         let slot = grouped
             .entry(slug)
             .or_insert_with(|| (domain_label.to_string(), Vec::new()));
-        if slot.1.len() < MAX_DRAFT_LESSONS && !slot.1.iter().any(|l| l.eq_ignore_ascii_case(lesson))
+        if slot.1.len() < MAX_DRAFT_LESSONS
+            && !slot.1.iter().any(|l| l.eq_ignore_ascii_case(lesson))
         {
             slot.1.push(lesson.to_string());
         }
@@ -112,7 +114,11 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
             });
         }
     }
-    drafts.sort_by(|a, b| b.win_count.cmp(&a.win_count).then_with(|| a.slug.cmp(&b.slug)));
+    drafts.sort_by(|a, b| {
+        b.win_count
+            .cmp(&a.win_count)
+            .then_with(|| a.slug.cmp(&b.slug))
+    });
     drafts
 }
 
@@ -143,23 +149,57 @@ pub fn skills_write_draft(
     if !root.is_dir() {
         return Err("repo_cwd is not a directory".to_string());
     }
-    let dir = root.join("skills").join("auto").join(&clean_slug);
-    fs::create_dir_all(&dir).map_err(|e| format!("skills mkdir failed: {e}"))?;
-    let canon_dir = fs::canonicalize(&dir).map_err(|e| format!("canonicalize failed: {e}"))?;
-    if !canon_dir.starts_with(&root) {
-        return Err("target skills path escapes repository root".to_string());
-    }
-    let target = canon_dir.join("SKILL.md");
-    if target.exists() && !overwrite.unwrap_or(false) {
-        return Err(format!(
-            "{} already exists; pass overwrite=true to replace",
-            target.display()
-        ));
-    }
     if markdown.trim().is_empty() || markdown.len() > 64 * 1024 {
         return Err("skill markdown must be 1..=65536 bytes".to_string());
     }
-    fs::write(&target, markdown).map_err(|e| format!("skill write failed: {e}"))?;
+    let mut dir = root;
+    for part in ["skills", "auto", clean_slug.as_str()] {
+        dir.push(part);
+        match fs::create_dir(&dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !fs::symlink_metadata(&dir)
+                    .map_err(|e| e.to_string())?
+                    .is_dir()
+                {
+                    return Err("target skills path is not a directory".to_string());
+                }
+            }
+            Err(e) => return Err(format!("skills mkdir failed: {e}")),
+        }
+    }
+    let target = dir.join("SKILL.md");
+    if overwrite.unwrap_or(false) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let temp = dir.join(format!(".skill-{}-{stamp}.tmp", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("skill temp file failed: {e}"))?;
+        let result = file.write_all(markdown.as_bytes()).and_then(|()| {
+            drop(file);
+            fs::rename(&temp, &target)
+        });
+        if let Err(e) = result {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("skill write failed: {e}"));
+        }
+    } else {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|e| format!("skill file already exists or cannot be created: {e}"))?;
+        if let Err(e) = file.write_all(markdown.as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return Err(format!("skill write failed: {e}"));
+        }
+    }
     Ok(format!("skills/auto/{clean_slug}/SKILL.md"))
 }
 
@@ -182,11 +222,27 @@ mod tests {
     #[test]
     fn drafts_only_domains_meeting_min_wins_and_dedups_lessons() {
         let entries = vec![
-            refl("1", "Rust Backend!", "win", "Always check exit status of git stash create"),
-            refl("2", "Rust Backend!", "fixed", "Always check exit status of git stash create"),
-            refl("3", "Rust Backend!", "passed", "Run cargo clippy with -D warnings"),
+            refl(
+                "1",
+                "Rust Backend!",
+                "win",
+                "Always check exit status of git stash create",
+            ),
+            refl(
+                "2",
+                "Rust Backend!",
+                "fixed",
+                "Always check exit status of git stash create",
+            ),
+            refl(
+                "3",
+                "Rust Backend!",
+                "passed",
+                "Run cargo clippy with -D warnings",
+            ),
             refl("4", "CSS Layout", "regression", "Do not use fixed widths"),
             refl("5", "Docs", "win", "Keep README links verified"),
+            refl("6", "Docs", "not passed", "Unverified lesson"),
         ];
         let drafts = draft_skill_candidates(&entries, 2);
         assert_eq!(drafts.len(), 1);
@@ -222,6 +278,25 @@ mod tests {
         )
         .expect_err("must refuse silent overwrite");
         assert!(err.contains("already exists"));
+        skills_write_draft(
+            dir.to_string_lossy().to_string(),
+            "evil-rust".into(),
+            "Updated lesson".into(),
+            Some(true),
+        )
+        .expect("explicit overwrite");
+        assert_eq!(
+            fs::read_to_string(dir.join(&rel)).unwrap(),
+            "Updated lesson"
+        );
+        assert!(skills_write_draft(
+            dir.to_string_lossy().to_string(),
+            "invalid".into(),
+            " ".into(),
+            Some(false),
+        )
+        .is_err());
+        assert!(!dir.join("skills/auto/invalid").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
