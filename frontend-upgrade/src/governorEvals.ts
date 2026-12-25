@@ -286,6 +286,15 @@ export type RouterConfig = {
   routes: Record<string, RouteConfig>;
 };
 
+export function parseRouterVaultNames(value: unknown): string[] {
+  if (!Array.isArray(value) || value.some(item => !item || typeof item !== 'object' ||
+    typeof item.name !== 'string' || typeof item.present !== 'boolean')) {
+    throw new Error('The vault returned a malformed secret list.');
+  }
+  return [...new Set(value.filter(item => item.present && /^[A-Za-z0-9_.-]{1,64}$/.test(item.name))
+    .map(item => item.name as string))].sort();
+}
+
 export type RouterSelectResult = {
   selectedRoute: string;
   fallbackChain: string[];
