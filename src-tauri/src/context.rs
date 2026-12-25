@@ -1053,6 +1053,263 @@ pub fn ox_related_files(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Structural File Outline (`ox_outline`, inspired by Zed)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineResult {
+    pub path: String,
+    pub total_lines: usize,
+    pub outline_lines: usize,
+    pub original_bytes: usize,
+    pub outline_bytes: usize,
+    pub saved_pct: f32,
+    pub outline: String,
+}
+
+fn is_outline_line(trimmed: &str, ext: &str) -> bool {
+    if is_symbol_line(trimmed, ext) {
+        return true;
+    }
+    match ext {
+        "rs" => {
+            trimmed.starts_with("impl ")
+                || trimmed.starts_with("impl<")
+                || trimmed.starts_with("pub(crate) fn ")
+                || trimmed.starts_with("async fn ")
+                || trimmed.starts_with("pub(crate) struct ")
+                || trimmed.starts_with("struct ")
+                || trimmed.starts_with("enum ")
+                || trimmed.starts_with("trait ")
+                || trimmed.starts_with("pub mod ")
+        }
+        "ts" | "tsx" | "js" | "jsx" => {
+            trimmed.starts_with("function ")
+                || trimmed.starts_with("async function ")
+                || trimmed.starts_with("class ")
+                || trimmed.starts_with("interface ")
+                || trimmed.starts_with("type ")
+        }
+        "md" => trimmed.starts_with('#'),
+        _ => false,
+    }
+}
+
+/// Returns a compact, line-numbered structural outline (signatures & headings
+/// only, function bodies collapsed) for a file strictly inside `repo_cwd`.
+#[tauri::command]
+pub fn ox_outline(path: String, repo_cwd: Option<String>) -> Result<OutlineResult, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || has_traversal(trimmed) || Path::new(trimmed).is_absolute() {
+        return Err("invalid relative path".to_string());
+    }
+    let root = resolve_repo(repo_cwd)?;
+    let abs = fs::canonicalize(root.join(trimmed))
+        .map_err(|e| format!("outline target not found: {e}"))?;
+    if !abs.starts_with(&root) || !abs.is_file() {
+        return Err("outline path escapes repository root".to_string());
+    }
+    let raw = fs::read_to_string(&abs).map_err(|e| format!("outline read failed: {e}"))?;
+    let ext = abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let original_bytes = raw.len();
+    let mut total_lines = 0usize;
+    let mut out_lines = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        total_lines += 1;
+        let t = line.trim();
+        if is_outline_line(t, &ext) {
+            let sig: String = t.chars().take(120).collect();
+            out_lines.push(format!("L{}: {sig}", idx + 1));
+            if out_lines.len() >= 200 {
+                break;
+            }
+        }
+    }
+    let outline = out_lines.join("\n");
+    let outline_bytes = outline.len();
+    let saved_pct = if original_bytes > 0 {
+        ((1.0 - (outline_bytes as f32 / original_bytes as f32)) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    Ok(OutlineResult {
+        path: trimmed.replace('\\', "/"),
+        total_lines,
+        outline_lines: out_lines.len(),
+        original_bytes,
+        outline_bytes,
+        saved_pct,
+        outline,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// ACI Pre-Write Syntax Gate (`ox_syntax_check`, inspired by SWE-agent)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxIssue {
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxCheckResult {
+    pub ok: bool,
+    pub language: String,
+    pub errors: Vec<SyntaxIssue>,
+}
+
+/// Fast zero-dependency pre-write syntax gate (JSON strict parse + balanced
+/// delimiter/quote check for Rust/TS/JS/Python) returning line-numbered issues.
+#[tauri::command]
+pub fn ox_syntax_check(content: String, extension: String) -> SyntaxCheckResult {
+    let ext = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    if ext == "json" {
+        return match serde_json::from_str::<serde_json::Value>(&content) {
+            Ok(_) => SyntaxCheckResult {
+                ok: true,
+                language: "json".to_string(),
+                errors: Vec::new(),
+            },
+            Err(e) => SyntaxCheckResult {
+                ok: false,
+                language: "json".to_string(),
+                errors: vec![SyntaxIssue {
+                    line: e.line(),
+                    message: e.to_string(),
+                }],
+            },
+        };
+    }
+
+    let mut errors = Vec::new();
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut in_string: Option<(char, usize)> = None;
+    let mut in_block_comment = false;
+    let is_py = ext == "py";
+
+    for (idx, line) in content.lines().enumerate() {
+        let ln = idx + 1;
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let next = chars.get(i + 1).copied();
+
+            if in_block_comment {
+                if c == '*' && next == Some('/') {
+                    in_block_comment = false;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+
+            if let Some((q, _)) = in_string {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == q {
+                    in_string = None;
+                }
+                i += 1;
+                continue;
+            }
+
+            // Skip line/block comments outside strings.
+            if is_py && c == '#' {
+                break;
+            }
+            if !is_py && c == '/' && next == Some('/') {
+                break;
+            }
+            if !is_py && c == '/' && next == Some('*') {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+
+            // Rust lifetimes like `'a` aren't unclosed char literals.
+            if c == '\'' && ext == "rs" {
+                let is_char_lit = chars.get(i + 2) == Some(&'\'')
+                    || (chars.get(i + 1) == Some(&'\\') && chars.get(i + 3) == Some(&'\''));
+                if !is_char_lit {
+                    i += 1;
+                    continue;
+                }
+            }
+
+            if matches!(c, '"' | '\'') {
+                in_string = Some((c, ln));
+                i += 1;
+                continue;
+            }
+
+            match c {
+                '(' | '{' | '[' => stack.push((c, ln)),
+                ')' | '}' | ']' => {
+                    let expected = match c {
+                        ')' => '(',
+                        '}' => '{',
+                        _ => '[',
+                    };
+                    match stack.pop() {
+                        Some((open, _)) if open == expected => {}
+                        Some((open, open_ln)) => errors.push(SyntaxIssue {
+                            line: ln,
+                            message: format!(
+                                "mismatched closing '{c}'; expected match for '{open}' opened at line {open_ln}"
+                            ),
+                        }),
+                        None => errors.push(SyntaxIssue {
+                            line: ln,
+                            message: format!("unexpected closing '{c}' with no matching opener"),
+                        }),
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    if let Some((q, ln)) = in_string {
+        errors.push(SyntaxIssue {
+            line: ln,
+            message: format!("unclosed string literal ({q})"),
+        });
+    }
+    if in_block_comment {
+        errors.push(SyntaxIssue {
+            line: content.lines().count().max(1),
+            message: "unclosed block comment /*".to_string(),
+        });
+    }
+    for (open, ln) in stack {
+        errors.push(SyntaxIssue {
+            line: ln,
+            message: format!("unclosed delimiter '{open}'"),
+        });
+    }
+
+    SyntaxCheckResult {
+        ok: errors.is_empty(),
+        language: ext,
+        errors,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1132,6 +1389,36 @@ mod tests {
         let res = ox_repo_map(Some(dir.to_string_lossy().to_string()), Some(4096)).expect("map");
         let first_line = res.map.lines().next().unwrap_or("");
         assert_eq!(first_line, "src/z_hub.rs", "central imported hub must rank first, got:\n{}", res.map);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_collapses_bodies_and_syntax_check_catches_errors() {
+        let dir = std::env::temp_dir().join(format!("kova-outline-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let sample = "pub fn alpha(x: i32) -> i32 {\n    let a = x + 1;\n    let b = a * 2;\n    let c = b + 3;\n    let d = c * 4;\n    d\n}\n\npub struct Widget {\n    pub id: u64,\n}\n";
+        fs::write(dir.join("lib.rs"), sample).expect("write");
+
+        let out = ox_outline("lib.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("outline");
+        assert!(out.outline.contains("pub fn alpha"));
+        assert!(out.outline.contains("pub struct Widget"));
+        assert!(!out.outline.contains("let a = x + 1"));
+        assert!(out.saved_pct > 50.0);
+
+        assert!(ox_syntax_check("{\"ok\": true}".to_string(), "json".to_string()).ok);
+        let bad_json = ox_syntax_check("{\"ok\": }".to_string(), "json".to_string());
+        assert!(!bad_json.ok);
+        assert_eq!(bad_json.errors[0].line, 1);
+
+        let bad_rs = ox_syntax_check("fn f<'a>(x: &'a str) { println!(\"hi\"); ".to_string(), "rs".to_string());
+        assert!(!bad_rs.ok);
+        assert!(bad_rs.errors[0].message.contains("unclosed delimiter '{'"));
+
+        let ok_rs = ox_syntax_check("fn f<'a>(x: &'a str) { let _ = x; }".to_string(), "rs".to_string());
+        assert!(ok_rs.ok);
+
         let _ = fs::remove_dir_all(&dir);
     }
 
