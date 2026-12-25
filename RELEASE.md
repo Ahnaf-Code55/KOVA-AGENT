@@ -1,54 +1,52 @@
-# KOVA AGENT v0.8.13
+# KOVA AGENT v0.8.14
 
-Current release: **`v0.8.13`**
+Current release: **`v0.8.14`**
 Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 
-## New in v0.8.13
+## What Improved from v0.8.13 → v0.8.14
 
-### Release installers & packaging
-- Fixed the **Release Installers** workflow by setting `default-run = "kova-agent"` for the Tauri desktop binary.
-- Added the full Tauri bundle icon set (`ico`, `icns`, PNG sizes) and configured `bundle.icon`.
-- Added a `publish-release` job that uploads the built Linux/Windows/macOS installers to the tag's GitHub Release.
-- Verified `cargo tauri build` bundles `.deb`, `.rpm`, `.AppImage`, and pacman artifacts.
+```text
+╔══════════════════════════════════════════════════════════════════════════════╗
+║  KOVA AGENT v0.8.14 — Engine Upgrade Release                                 ║
+╠══════════════════════════════════════════════════════════════════════════════╣
+║  • CONTEXT & REPO MAP (context.rs, bin/ox-ctx.rs)                            ║
+║    PageRank import-graph centrality ranks most-imported hub files first in   ║
+║    ox_repo_map (Aider-style). New `ox_related_files` returns direct imports, ║
+║    reverse callers, and transitive deps for Rust, TS/JS & Python.            ║
+║                                                                              ║
+║  • ORCHESTRATION & PARALLELISM (harness.rs)                                  ║
+║    Google A2A-inspired `AgentCard` registry + `harness_agent_card_match`     ║
+║    selects the cheapest healthy agent matching a required skill.             ║
+║                                                                              ║
+║  • SELF-HEALING & MEMORY (governor.rs, runner.rs)                            ║
+║    Multi-token relevance scoring ranks Harness² reflections by match quality ║
+║    instead of plain substring match. New `runner_retry_plan` combines        ║
+║    breaker state, budget guard, top reflections, and router escalation.      ║
+║                                                                              ║
+║  • COST & BUDGET CONTROL (router.rs, governor.rs, usage.rs)                  ║
+║    New Layer 2 Smart Model Router (`fast`/`balanced`/`frontier`) with        ║
+║    auto-escalation after failures, open-breaker failover, fallback chains,   ║
+║    cost estimates, budget-warn throttling, and budget-exceeded hard halt.    ║
+║    Exposed over MCP via `ox_route_task` (vault key names only, no secrets).  ║
+║                                                                              ║
+║  • PTY & LIVE EXECUTION (events.rs)                                          ║
+║    Explicit `droppedEvents` backpressure telemetry exposed in                ║
+║    `EventStreamStatus` and `GET /health` without blocking live producers.    ║
+║                                                                              ║
+║  • SHARED OFFICE SYNC (relay.rs, db.rs)                                      ║
+║    SQLite-backed relay persistence (#72) with strict workspace/room          ║
+║    isolation already live on main and ready for #102 E2E federation.         ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+```
 
-### Frontend v1 polish
-- Merged the v1 polish slices for **Overview & Relay chat**, **Tasks / AI Team / Meetings / People**, and **Live dashboard / Governor / Evals** (#49, #51, #52).
-- Fixed **Retry messages** in People so it retries the selected conversation without resetting the contact selection (#75).
-- Added the dedicated **Webhook server** screen (#76).
-
-### Skills, evals & automations
-- Added the starter skill pack, eval task suite, automation helpers, and weekly model scoreboard runner with recorded runs (#50, #85).
-- Added the tested DeskDive / FreeFall desktop-control workflow kit and Windows results (#74).
-
-## Highlights since v0.8.8
-
-### Shared Office & relay
-- Added the **Shared Office relay chat screen** and secure Tauri IPC for relay history/send.
-- Enforced strict `(workspace_id, room_id)` isolation for relay rooms and messages.
-- Persisted relay rooms and messages in **SQLite (`relay.db`)** across restarts, with deterministic ordering, a global 64-room cap (`room limit` → HTTP 429), and a 200-message per-room cap.
-- Hardened packaged-origin handling: narrowed the SSE Origin allowlist to packaged Tauri and loopback CSP, and made the relay fail closed.
-
-### Backend & harness
-- Added the **OS keychain vault** (including macOS keychain) with file-vault fallback, plus `secrets_backend_info`.
-- Added the **Harness Governor**, **`ox_reflect` MCP**, **`ox-ctx` symbol cache/cache management**, and `ox-ctx doctor`.
-- Completed the **JSONL audit tail** and safe checkpoint restore; checkpoints now fail loudly when `git stash create` exits non-zero.
-- Added JSONL usage ingest and accurate small-cost display; fixed dashboard stream and lease state.
-
-### Frontend & security
-- Finished workspace-scoped Tauri IPC wiring for all remaining screens.
-- Added Governor and Evals screens with UI/a11y polish; stopped Governor/Evals keystroke reloads and stale async results.
-- Hardened async state across the relay chat, Vault, Checkpoints, workspace switcher, and People & Messages:
-  - Workspace snapshot validation, request ordering, retry handling, and stale-response guards.
-  - Per-conversation send state, contact-add race handling, and a contacts Retry action.
-- Tightened Tauri CSP, audited the renderer, and retired the legacy Electron preview.
-- Removed legacy Electron `src/main/` (144 files), retired legacy Electron dependencies/configs (0 npm advisories).
-
-### Docs & brand
-- Refreshed KOVA AGENT branding, README/onboarding docs, architecture/API docs, and dependency advisory summary.
+### New IPC & MCP APIs
+- Tauri IPC: `router_config_read`, `router_config_write`, `router_select_model`, `router_estimate_cost`, `ox_related_files`, `runner_retry_plan`, `harness_agent_card_match`.
+- MCP (`ox-ctx`): `ox_related_files`, `ox_route_task`.
+- Telemetry: `droppedEvents` added to `EventStreamStatus` and `GET /health`.
 
 ## Verification
-
-- Rust backend: `cargo test --manifest-path src-tauri/Cargo.toml` → **61 passed**; strict clippy (`--all-targets --no-deps -- -D warnings`) clean; `ox-ctx` binary builds.
-- Frontend: `npm --prefix frontend-upgrade test` → **67 passed**; `tsc --noEmit` and `vite build` pass.
-- Release links: `npm run check:links` consistent at **v0.8.13**.
-- Release installers are built and published via `.github/workflows/release.yml` on `v*` tags.
+- Rust backend: `cargo test --manifest-path src-tauri/Cargo.toml` → **120 passed; 0 failed** + **3/3 `ox-ctx` binary tests** (**123/123**).
+- Clippy: `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings` → **0 warnings**.
+- `ox-ctx` binary rebuilt cleanly.
+- Release links: `npm run check:links` consistent at **v0.8.14**.
+- Native installers are built and published automatically via `.github/workflows/release.yml` on tag `v0.8.14`.
