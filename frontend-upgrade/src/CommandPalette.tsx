@@ -19,6 +19,7 @@ const PAGE_ICONS: Record<string, WorkIconName> = {
   Governor: 'shield',
   Evals: 'flask',
   'Audit log': 'file-text',
+  'Context explorer': 'layers',
   'AI Team': 'sparkle',
   Tasks: 'check-square',
   Meetings: 'calendar',
