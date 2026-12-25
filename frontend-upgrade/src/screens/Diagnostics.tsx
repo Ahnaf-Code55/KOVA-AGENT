@@ -6,6 +6,7 @@ import './diagnostics.css';
 type UsageBucket = { key: string; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number };
 type UsageSummary = {
   turns: number; totalTokens: number; cacheHitPct: number; totalCostUsd: number;
+  estimatedCacheSavingsUsd?: number;
   byAgent: UsageBucket[]; byModel: UsageBucket[];
 };
 type UsageRecord = { id: string; agentId: string; model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number; createdAt: number };
@@ -143,6 +144,7 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
             <div><strong>{number.format(data.summary.turns)}</strong>Turns</div>
             <div><strong>{number.format(data.summary.totalTokens)}</strong>Tokens</div>
             <div><strong>{data.summary.cacheHitPct.toFixed(1)}%</strong>Cache hit</div>
+            {data.summary.estimatedCacheSavingsUsd !== undefined && <div><strong>{formatUsdCost(data.summary.estimatedCacheSavingsUsd)}</strong>Cache savings</div>}
             <div><strong>{formatUsdCost(data.summary.totalCostUsd)}</strong>Cost</div>
           </div>
           <Breakdown title="By agent" rows={data.summary.byAgent} /><Breakdown title="By model" rows={data.summary.byModel} />

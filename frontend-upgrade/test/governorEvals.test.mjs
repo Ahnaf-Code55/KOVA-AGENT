@@ -137,6 +137,40 @@ test('eval guards and formatters handle valid payloads and deltas', () => {
   assert.equal(formatBytes(2 * 1024 * 1024), '2.00 MB');
 });
 
+test('ContextBenchmark type guards accept new outline fields', () => {
+  assert.equal(isContextBenchmark({
+    repoCwd: '/repo',
+    filesScanned: 50,
+    repoMapBytes: 4096,
+    firstCallMs: 80,
+    cachedCallMs: 2,
+    secondCallWasCached: true,
+    trimSavedPct: 35,
+    outlineBytes: 1024,
+    outlineSavedPct: 50.5,
+    discoveredContextFiles: 12,
+  }), true);
+  assert.equal(isContextBenchmark({
+    repoCwd: '/repo',
+    filesScanned: 50,
+    repoMapBytes: 4096,
+    firstCallMs: 80,
+    cachedCallMs: 2,
+    secondCallWasCached: true,
+    trimSavedPct: 35,
+  }), true);
+  assert.equal(isContextBenchmark({
+    repoCwd: '/repo',
+    filesScanned: 50,
+    repoMapBytes: 4096,
+    firstCallMs: 80,
+    cachedCallMs: 2,
+    secondCallWasCached: true,
+    trimSavedPct: 35,
+    discoveredContextFiles: 0,
+  }), true);
+});
+
 test('eval cases use the backend ok field and bad case payloads reject the run', () => {
   // Rust evals.rs serializes EvalCaseResult as { name, ok, durationMs, detail }.
   assert.equal(isEvalCaseResult(validCase), true);

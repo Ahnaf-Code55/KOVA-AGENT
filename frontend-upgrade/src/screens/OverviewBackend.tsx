@@ -297,6 +297,12 @@ export default function OverviewBackend({
                   </span>
                   <strong>{data.summary.cacheHitPct.toFixed(1)}%</strong>
                 </div>
+                {data.summary.estimatedCacheSavingsUsd !== undefined && (
+                  <div className="ov-usage-row">
+                    <span>Cache savings</span>
+                    <strong>{formatUsdCost(data.summary.estimatedCacheSavingsUsd)}</strong>
+                  </div>
+                )}
               </div>
 
               <div className="ov-usage-agents">
