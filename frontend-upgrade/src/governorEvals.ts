@@ -80,6 +80,48 @@ export type ContextBenchmark = {
   trimSavedPct: number;
 };
 
+export type CandidateProbe = {
+  id: string;
+  passRatePct: number;
+  durationMs: number;
+  costUsd: number;
+  note: string;
+};
+
+export type ContrastiveDecision = {
+  winnerId: string | null;
+  improved: boolean;
+  passRateDeltaPct: number;
+  costDeltaUsd: number;
+  reason: string;
+};
+
+export function contrastivePayload(runs: EvalRun[], baselineId: string, candidateIds: string[], costs: Record<string, string>) {
+  const ids = [baselineId, ...candidateIds];
+  if (!candidateIds.length || new Set(ids).size !== ids.length) return null;
+  const probes: CandidateProbe[] = [];
+  for (const id of ids) {
+    const run = runs.find(r => r.id === id);
+    const raw = costs[id]?.trim();
+    const costUsd = raw ? Number(raw) : NaN;
+    if (!run || !Number.isFinite(costUsd) || costUsd < 0 ||
+      !Number.isFinite(run.passRatePct) || run.passRatePct < 0 || run.passRatePct > 100 ||
+      !Number.isSafeInteger(run.durationMs) || run.durationMs < 0) return null;
+    probes.push({ id, passRatePct: run.passRatePct, durationMs: run.durationMs, costUsd, note: run.label });
+  }
+  return { baseline: probes[0], candidates: probes.slice(1) };
+}
+
+export function isContrastiveDecision(value: unknown, candidateIds: string[]): value is ContrastiveDecision {
+  if (!value || typeof value !== 'object') return false;
+  const d = value as Record<string, unknown>;
+  return typeof d.improved === 'boolean' &&
+    (d.improved ? typeof d.winnerId === 'string' && candidateIds.includes(d.winnerId) : d.winnerId === null) &&
+    typeof d.passRateDeltaPct === 'number' && Number.isFinite(d.passRateDeltaPct) &&
+    typeof d.costDeltaUsd === 'number' && Number.isFinite(d.costDeltaUsd) &&
+    typeof d.reason === 'string';
+}
+
 export function isBreakerState(value: unknown): value is BreakerState {
   return value === 'closed' || value === 'open' || value === 'half_open';
 }

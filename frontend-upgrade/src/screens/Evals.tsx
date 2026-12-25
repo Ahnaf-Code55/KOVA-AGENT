@@ -3,19 +3,24 @@ import type { FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   createRequestGate,
+  contrastivePayload,
   formatBytes,
   formatDelta,
   formatEpochMs,
   isContextBenchmark,
+  isContrastiveDecision,
   isEvalComparison,
   isEvalRun,
 } from '../governorEvals';
-import type { ContextBenchmark, EvalComparison, EvalRun } from '../governorEvals';
+import type { ContextBenchmark, ContrastiveDecision, EvalComparison, EvalRun } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
+import './contrastive.css';
+
+const signedDelta = new Intl.NumberFormat(undefined, { signDisplay: 'exceptZero', maximumFractionDigits: 12 });
 
 export default function Evals() {
   const available = isTauri();
@@ -35,9 +40,23 @@ export default function Evals() {
   const [comparison, setComparison] = useState<EvalComparison | null>(null);
   const [comparing, setComparing] = useState(false);
   const [compareError, setCompareError] = useState('');
+  const [baseline, setBaseline] = useState('');
+  const [candidates, setCandidates] = useState<string[]>([]);
+  const [costs, setCosts] = useState<Record<string, string>>({});
+  const [decision, setDecision] = useState<ContrastiveDecision | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectionError, setSelectionError] = useState('');
 
   const historyGate = useRef(createRequestGate());
   const compareGate = useRef(createRequestGate());
+  const selectionGate = useRef(createRequestGate());
+
+  function resetDecision() {
+    selectionGate.current.invalidate();
+    setSelecting(false);
+    setDecision(null);
+    setSelectionError('');
+  }
 
   const loadHistory = useCallback(async () => {
     if (!available) return;
@@ -49,6 +68,9 @@ export default function Evals() {
       if (!historyGate.current.isCurrent(token)) return;
       const items = Array.isArray(res) ? res.filter(isEvalRun) : [];
       setRuns(items);
+      resetDecision();
+      setBaseline(cur => items.some(r => r.id === cur) ? cur : '');
+      setCandidates(cur => cur.filter(id => items.some(r => r.id === id)));
       setCandidateId(cur => (items.some(r => r.id === cur) ? cur : (items[0]?.id ?? '')));
       setBaseId(cur => (items.some(r => r.id === cur) ? cur : (items[1]?.id ?? items[0]?.id ?? '')));
     } catch (reason) {
@@ -66,6 +88,7 @@ export default function Evals() {
   useEffect(() => () => {
     historyGate.current.invalidate();
     compareGate.current.invalidate();
+    selectionGate.current.invalidate();
   }, []);
 
   async function runEval(event: FormEvent<HTMLFormElement>) {
@@ -85,7 +108,7 @@ export default function Evals() {
       setComparing(false);
       setComparison(null);
       setCompareError('');
-      await loadHistory();
+    await loadHistory();
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -152,6 +175,34 @@ export default function Evals() {
     ? comparison
     : null;
 
+  const payload = contrastivePayload(runs, baseline, candidates, costs);
+  async function selectWinner(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || !payload || selecting) return;
+    const token = selectionGate.current.next();
+    setSelecting(true);
+    setDecision(null);
+    setSelectionError('');
+    try {
+      const res = await invoke<unknown>('harness_contrastive_select', payload);
+      if (!selectionGate.current.isCurrent(token)) return;
+      if (!isContrastiveDecision(res, candidates)) throw new Error('Malformed contrastive decision.');
+      setDecision(res);
+    } catch (reason) {
+      if (selectionGate.current.isCurrent(token)) setSelectionError(String(reason));
+    } finally {
+      if (selectionGate.current.isCurrent(token)) setSelecting(false);
+    }
+  }
+
+  function costField(id: string, name: string) {
+    return <div className="kova-ops-field">
+      <label htmlFor={`contrast-cost-${id}`}>{name} cost (USD)</label>
+      <input id={`contrast-cost-${id}`} type="number" min="0" step="any" value={costs[id] ?? ''}
+        onChange={e => { const value = e.target.value; setCosts(cur => ({ ...cur, [id]: value })); resetDecision(); }} />
+    </div>;
+  }
+
   return <main className="kova-diagnostics kova-ops ops-v1">
     <header>
       <div>
@@ -206,6 +257,60 @@ export default function Evals() {
             <div><small>Cache hit</small><strong>{bench.secondCallWasCached ? 'Yes' : 'No'}</strong></div>
             <div><small>Trim saved</small><strong>{bench.trimSavedPct.toFixed(1)}%</strong></div>
           </div>
+        </div>}
+      </section>
+
+      <section className="kova-ops-panel" aria-labelledby="contrastive-heading">
+        <div className="kova-ops-head">
+          <h2 id="contrastive-heading">Contrastive eval picker</h2>
+          <span className="kova-ops-meta">Propose → Probe → Compose</span>
+        </div>
+        {runs.length < 2 ? <p className="kova-ops-meta">Run at least two evals to select a winner.</p> :
+          <form className="kova-ops-form" onSubmit={selectWinner}>
+            <div className="kova-ops-fields">
+              <div className="kova-ops-field">
+                <label htmlFor="contrast-baseline">Baseline run</label>
+                <select id="contrast-baseline" value={baseline} onChange={e => {
+                  const id = e.target.value;
+                  setBaseline(id);
+                  setCandidates(cur => cur.filter(candidate => candidate !== id));
+                  resetDecision();
+                }}>
+                  <option value="">Choose a baseline</option>
+                  {runs.map(r => <option key={r.id} value={r.id}>{r.label} ({r.passRatePct}% pass)</option>)}
+                </select>
+              </div>
+              {baseline && costField(baseline, 'Baseline')}
+            </div>
+            {baseline && <fieldset className="contrast-candidates">
+              <legend>Candidate runs</legend>
+              {runs.filter(r => r.id !== baseline).map(r => <div key={r.id} className="contrast-candidate">
+                <label><input type="checkbox" aria-label={`Include ${r.label}`} checked={candidates.includes(r.id)}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setCandidates(cur => checked ? [...cur, r.id] : cur.filter(id => id !== r.id));
+                    resetDecision();
+                  }} /> {r.label} · {r.passRatePct}% pass · {r.durationMs} ms</label>
+                {candidates.includes(r.id) && costField(r.id, r.label)}
+              </div>)}
+            </fieldset>}
+            <p className="ops-hint">Enter the measured USD cost for each selected run. Eval history does not record cost.</p>
+            <div className="kova-ops-row">
+              <button type="submit" className="kova-ops-primary" disabled={!payload || selecting}>
+                {selecting ? 'Selecting…' : 'Select contrastive winner'}
+              </button>
+            </div>
+          </form>}
+        {selectionError && <div className="ops-alert" role="alert">{selectionError}</div>}
+        {decision && <div className="ops-metrics-block" role="status">
+          <h3 className="ops-subheading">{decision.improved
+            ? `Winning candidate: ${runs.find(r => r.id === decision.winnerId)?.label}`
+            : 'No candidate beat baseline; keeping baseline'}</h3>
+          {decision.improved && <div className="kova-metrics">
+            <div><small>Pass rate delta</small><strong>{signedDelta.format(decision.passRateDeltaPct)} pp</strong></div>
+            <div><small>Cost delta (USD)</small><strong>{signedDelta.format(decision.costDeltaUsd)} USD</strong></div>
+          </div>}
+          <p className="kova-ops-meta">{decision.reason}</p>
         </div>}
       </section>
 
