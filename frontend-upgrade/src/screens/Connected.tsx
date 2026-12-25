@@ -72,7 +72,7 @@ export default function Connected({ workspaceId, workspace }: { workspaceId: str
 
   async function add(event: FormEvent) {
     event.preventDefault();
-    if (!name.trim() || busy || (desktop && !workspaceId)) return;
+    if (!name.trim() || busy || loading || (desktop && !workspaceId)) return;
     const scope = workspaceId ?? workspace;
     const id = `contact-${crypto.randomUUID()}`;
     setBusy(true); setError('');
@@ -91,11 +91,11 @@ export default function Connected({ workspaceId, workspace }: { workspaceId: str
 
   return <main className="connected-page">
     <header><div><h1>Connected</h1><p>People in your workspace directory.</p></div>
-      <button type="button" onClick={() => setAdding(!adding)} disabled={busy || (desktop && !workspaceId)}>{adding ? 'Cancel' : 'Add contact'}</button>
+      <button type="button" onClick={() => setAdding(!adding)} disabled={busy || loading || (desktop && !workspaceId)}>{adding ? 'Cancel' : 'Add contact'}</button>
     </header>
     {!desktop && <p className="connected-note">Preview contacts · Saved on this device.</p>}
     {desktop && !workspaceId && <p role="status">Connect a workspace in Settings to view contacts.</p>}
-    {error && <p role="alert">{error} {desktop && <button onClick={() => setRevision(value => value + 1)}>Reload contacts</button>}</p>}
+    {error && <p role="alert">{error} {desktop && <button disabled={busy || loading} onClick={() => setRevision(value => value + 1)}>Reload contacts</button>}</p>}
     {adding && <form className="connected-form" onSubmit={event => void add(event)}>
       <label>Name <input required maxLength={256} value={name} onChange={event => setName(event.target.value)} /></label>
       <label>Role <input maxLength={256} value={role} onChange={event => setRole(event.target.value)} /></label>
