@@ -98,3 +98,43 @@ application mark is retained in the app chrome; OQVIAN is the company brand and 
 in company-facing surfaces. Shared Office adds connection and trust controls without replacing the
 local office floor. Preserve upstream art, code, and contributor attribution as described in
 [`ATTRIBUTION.md`](../src/renderer/src/assets/ATTRIBUTION.md).
+
+## Continuous quality loop (Saif \u2014 Issue #116 slice)
+
+`skills/`, `evals/`, and `automations/` form the repo's self-verification loop: every backend
+wave lands with a live, rerunnable QA script instead of hand-waved claims, and every failure
+either becomes a regression check or a linked issue for the owning lane.
+
+```mermaid
+flowchart LR
+    subgraph DEV["Develop (backend waves)"]
+        B["src-tauri waves<br/>scheduler / bundle / LSP / skills_auto"]
+    end
+    subgraph QA["Verify (automations/)"]
+        S["qa-wave-verification.mjs<br/>live CDP IPC matrix"]
+        C["corrupt-json-test.py / relay-auth-fuzz /<br/>cross-workspace-audit-test.mjs"]
+        D["DeskDive + FreeFall<br/>desktop recipes"]
+    end
+    subgraph EVAL["Measure (evals/)"]
+        T["run_evals.py tasks<br/>run_scoreboard.py (weekly)"]
+        CE["cost_efficiency.py<br/>cost per task"]
+        Q["docs/QA-MATRIX.md<br/>per-OS sign-off"]
+    end
+    subgraph SK["Codify (skills/)"]
+        RD["reflection -> skill draft<br/>(skills_suggest_from_reflections)"]
+        PK["starter packs (bug-fixing,<br/>pr-review, release-notes, ...)"]
+    end
+    B --> S --> C
+    C -->|failures| B
+    S --> T
+    T --> CE --> Q
+    Q -->|regression| S
+    B -->|reflections| RD --> PK --> B
+```
+
+- **Rerun any time:** start Vite + the debug app with WebView2 debugging on `9222`, then
+  `node automations/qa-wave-verification.mjs automations/evidence/issue194-199-186-181-qa-wave.json`.
+  Exit code is non-zero while any check fails; other owners' feature gaps are recorded as
+  labelled FAIL rows, never silently skipped (see `automations/QA-WAVE-VERIFICATION.md`).
+- **Evidence convention:** raw JSON under `automations/evidence/`, human-readable matrix in the
+  matching `automations/*.md`, scores only from real runs (blocked paid tiers stay `BLOCKED`).
