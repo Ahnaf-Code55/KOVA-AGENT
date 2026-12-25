@@ -1,6 +1,6 @@
 /*
  * KOVA AGENT v1.0 design tokens — single source of truth for the shell and
- * every screen. Light is the default; [data-theme="dark"] overrides it.
+ * every screen. The document theme selects the shared palette.
  * Screen-scoped v1 CSS layers intentionally keep var(--token, fallback)
  * declarations so they degrade cleanly during upgrades.
  */
@@ -40,29 +40,36 @@
   --radius-xl: 18px;
   --radius-pill: 999px;
 
-  /* Core palette — graphite + teal KOVA identity */
-  --bg: #f7f7f5;
-  --surface: #ffffff;
-  --line: #d9dedc;
+  /* KOVA blue palette */
+  --blue-50: #edf2fb;
+  --blue-100: #e2eafc;
+  --blue-200: #d7e3fc;
+  --blue-300: #ccdbfd;
+  --blue-400: #c1d3fe;
+  --blue-500: #b6ccfe;
+  --blue-600: #abc4ff;
+  --blue-ink: #31569d;
+
+  --bg: var(--blue-50);
+  --surface: #f8faff;
+  --line: var(--blue-400);
   --line-soft: color-mix(in srgb, var(--line) 62%, transparent);
-  --text: #202927;
-  --muted: #56635f;
-  --accent: #21675b;
+  --text: #192641;
+  --muted: #465875;
+  --accent: var(--blue-ink);
   --accent-ink: #ffffff;
-  --soft: #dcece7;
-  --hover: #e9eeeb;
-  --focus: #21675b;
+  --soft: var(--blue-200);
+  --hover: var(--blue-100);
+  --focus: var(--blue-ink);
 
-  /* Shell surfaces */
-  --rail: #e7eeeb;
-  --sidebar: #eff3f0;
-  --shell-active: #dce7e1;
-  --shell-line: #d4dfd9;
-  --shell-ink: #283832;
-  --shell-muted: #52645b;
-  --shell-mark: #21675b;
+  --rail: var(--blue-100);
+  --sidebar: var(--blue-50);
+  --shell-active: var(--blue-200);
+  --shell-line: var(--blue-400);
+  --shell-ink: #192641;
+  --shell-muted: #465875;
+  --shell-mark: var(--blue-ink);
 
-  /* Status accents */
   --success: #157a3b;
   --success-bg: #e5f5e8;
   --warning: #8a5a0a;
@@ -95,24 +102,25 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #111416;
-  --surface: #191d20;
-  --line: #303639;
-  --text: #e8ebec;
-  --muted: #a2aaae;
-  --accent: #8fd4c8;
-  --accent-ink: #0b1514;
-  --soft: #243c39;
-  --hover: #252b2e;
-  --focus: #8fd4c8;
+  --bg: #111a2b;
+  --surface: #19243a;
+  --line: #344563;
+  --line-soft: color-mix(in srgb, var(--line) 62%, transparent);
+  --text: var(--blue-50);
+  --muted: #aabbd9;
+  --accent: var(--blue-600);
+  --accent-ink: #14213b;
+  --soft: #263b60;
+  --hover: #22314a;
+  --focus: var(--blue-500);
 
-  --rail: #181c1f;
-  --sidebar: #101416;
-  --shell-active: #263033;
-  --shell-line: #2b3235;
-  --shell-ink: #d7dddf;
-  --shell-muted: #98a3a7;
-  --shell-mark: #8fd4c8;
+  --rail: #151f32;
+  --sidebar: #131d30;
+  --shell-active: #263b60;
+  --shell-line: #30415f;
+  --shell-ink: var(--blue-100);
+  --shell-muted: #aabbd9;
+  --shell-mark: var(--blue-600);
 
   --success: #7de2a4;
   --success-bg: #123020;

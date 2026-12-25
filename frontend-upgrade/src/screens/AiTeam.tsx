@@ -1599,3 +1599,9 @@ export default function AiTeam(props: AiTeamScreenProps) {
       )
     : <AiTeamDemo {...props} />;
 }
+
+export function demoGroupAgents(workspace: Workspace) {
+  return Object.values(makeDirectory(workspace).teams).flat().map(agent => ({
+    id: agent.id, name: agent.name, kind: 'agent' as const,
+  }));
+}

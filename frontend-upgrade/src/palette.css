@@ -81,6 +81,11 @@
   background: var(--soft);
 }
 
+[data-theme="dark"] .palette-option[aria-selected="true"] .palette-option-icon {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .palette-option-icon {
   display: inline-flex;
   align-items: center;
