@@ -11,6 +11,8 @@ import {
 } from '../liveDashboard';
 import type { Conflict, Handoff, Lease } from '../liveDashboard';
 import type { HarnessEvent } from '../liveEvents';
+import type { EventStreamStatus } from '../liveEvents';
+import { parseEventStreamStatus } from '../liveEvents';
 import {
   createLiveEventBuffer,
   eventKindLabel,
@@ -25,7 +27,7 @@ import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
 
-type StreamStatus = { running: boolean; url: string };
+type StreamStatus = EventStreamStatus;
 const kinds = LIVE_EVENT_KINDS;
 
 export default function LiveDashboard() {
@@ -35,6 +37,8 @@ export default function LiveDashboard() {
   const [events, setEvents] = useState<HarnessEvent[]>([]);
   const [paused, setPaused] = useState(false);
   const [bufferedCount, setBufferedCount] = useState(0);
+  const [droppedEvents, setDroppedEvents] = useState(0);
+  const [subscribers, setSubscribers] = useState(0);
   const [kindFilter, setKindFilter] = useState('all');
   const eventBuffer = useRef(createLiveEventBuffer());
   const pausedRef = useRef(false);
@@ -61,12 +65,15 @@ export default function LiveDashboard() {
     setPaused(false);
     pausedRef.current = false;
     setBufferedCount(0);
+    setDroppedEvents(0);
     eventBuffer.current.clear();
     invoke<StreamStatus>('event_stream_start').then(status => {
       if (!active) return;
       if (!status.running || status.url !== 'http://127.0.0.1:48125/events') {
         throw new Error('The event stream is not available at the expected local address.');
       }
+      setDroppedEvents(status.droppedEvents);
+      setSubscribers(status.subscribers);
       source = new EventSource(status.url);
       source.onopen = () => { if (active) { setConnection('Connected'); setStreamError(''); } };
       source.onerror = () => {
@@ -107,13 +114,20 @@ export default function LiveDashboard() {
     const gate = dataGate.current;
     const token = gate.next();
     setDataLoading(true);
-    Promise.all([invoke<unknown>('harness_lease_list'), invoke<unknown>('harness_handoff_list')])
-      .then(([leaseRaw, handoffRaw]) => {
+    Promise.all([
+      invoke<unknown>('harness_lease_list'),
+      invoke<unknown>('harness_handoff_list'),
+      invoke<StreamStatus>('event_stream_status')
+    ])
+      .then(([leaseRaw, handoffRaw, statusRaw]) => {
         if (!gate.isCurrent(token)) return;
         const nextLeases = parseLeaseList(leaseRaw);
         const nextHandoffs = parseHandoffList(handoffRaw);
+        const status = parseEventStreamStatus(statusRaw);
         setLeases(nextLeases);
         setHandoffs(nextHandoffs);
+        setSubscribers(status.subscribers);
+        setDroppedEvents(status.droppedEvents);
         setDataError('');
       }).catch(error => {
         if (gate.isCurrent(token)) setDataError(String(error));
@@ -208,6 +222,19 @@ export default function LiveDashboard() {
             <span className="ops-stat-value">127.0.0.1:48125</span>
           </div>
           <small>Server-sent harness events · {events.length} received</small>
+        </div>
+        <div className="ops-stat">
+          <span className="ops-stat-label">Stream telemetry</span>
+          <div className="ops-stat-row">
+            <span className="kova-ops-badge" data-state="available">{subscribers} subscribers</span>
+            <span className="kova-ops-badge" data-state={bufferedCount > 0 ? 'half_open' : 'available'}>{bufferedCount} buffered</span>
+            {droppedEvents > 0
+              ? <span className="kova-ops-badge" data-state="open">{droppedEvents} dropped</span>
+              : <span className="kova-ops-badge" data-state="available">{droppedEvents} dropped</span>}
+          </div>
+          <small>{droppedEvents > 0
+            ? 'A slow client dropped frames without stalling producers.'
+            : 'All events delivered.'}</small>
         </div>
         <div className="ops-stat">
           <span className="ops-stat-label">Latest verification</span>

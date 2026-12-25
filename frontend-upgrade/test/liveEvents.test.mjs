@@ -5,9 +5,11 @@ import {
   eventKindLabel,
   filterLiveEvents,
   isHarnessEvent,
+  isEventStreamStatus,
   LIVE_BUFFER_LIMIT,
   LIVE_EVENT_KINDS,
   mergeLiveEvents,
+  parseEventStreamStatus,
 } from '../src/liveEvents.ts';
 
 const event = (id, kind = 'task_started', ts = id * 1000) => ({
@@ -69,4 +71,38 @@ test('paused event buffer preserves events, caps growth and flushes on resume', 
   assert.equal(large.size(), LIVE_BUFFER_LIMIT);
   large.clear();
   assert.equal(large.size(), 0);
+});
+
+const validStatus = {
+  running: true,
+  port: 48125,
+  url: 'http://127.0.0.1:48125/events',
+  subscribers: 1,
+  buffered: 2,
+  droppedEvents: 0,
+};
+
+test('isEventStreamStatus validates droppedEvents and sibling telemetry fields', () => {
+  assert.equal(isEventStreamStatus(validStatus), true);
+  assert.equal(isEventStreamStatus({ ...validStatus, droppedEvents: 3 }), true);
+  assert.equal(isEventStreamStatus({ ...validStatus, droppedEvents: 0 }), true);
+  assert.equal(isEventStreamStatus(null), false);
+  assert.equal(isEventStreamStatus([]), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, running: 'yes' }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, port: 70000 }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, port: 1.5 }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, url: 42 }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, subscribers: -1 }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, buffered: '2' }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, droppedEvents: undefined }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, droppedEvents: -1 }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, droppedEvents: 2.5 }), false);
+  assert.equal(isEventStreamStatus({ ...validStatus, missing: true }), true);
+});
+
+test('parseEventStreamStatus accepts valid payloads and throws on malformed ones', () => {
+  assert.deepEqual(parseEventStreamStatus(validStatus), validStatus);
+  assert.throws(() => parseEventStreamStatus(null), /Malformed event stream status response/);
+  assert.throws(() => parseEventStreamStatus({ ...validStatus, droppedEvents: 'x' }), /Malformed event stream status response/);
+  assert.throws(() => parseEventStreamStatus({ running: true }), /Malformed event stream status response/);
 });

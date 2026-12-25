@@ -6,6 +6,32 @@ export type HarnessEvent = {
   payload: Record<string, unknown>;
 };
 
+export type EventStreamStatus = {
+  running: boolean;
+  port: number;
+  url: string;
+  subscribers: number;
+  buffered: number;
+  droppedEvents: number;
+};
+
+/** Mirrors src-tauri/src/events.rs EventStreamStatus (serde camelCase). */
+export function isEventStreamStatus(value: unknown): value is EventStreamStatus {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const status = value as Record<string, unknown>;
+  return typeof status.running === 'boolean' &&
+    typeof status.port === 'number' && Number.isInteger(status.port) && status.port >= 0 && status.port <= 65535 &&
+    typeof status.url === 'string' &&
+    typeof status.subscribers === 'number' && Number.isInteger(status.subscribers) && status.subscribers >= 0 &&
+    typeof status.buffered === 'number' && Number.isInteger(status.buffered) && status.buffered >= 0 &&
+    typeof status.droppedEvents === 'number' && Number.isInteger(status.droppedEvents) && status.droppedEvents >= 0;
+}
+
+export function parseEventStreamStatus(value: unknown): EventStreamStatus {
+  if (!isEventStreamStatus(value)) throw new Error('Malformed event stream status response.');
+  return value as EventStreamStatus;
+}
+
 export const LIVE_EVENT_KINDS = [
   'task_started', 'task_finished', 'lease_claimed', 'lease_released', 'verify_finished',
   'handoff_write', 'usage_ingested', 'breaker_tripped', 'breaker_recovered',
