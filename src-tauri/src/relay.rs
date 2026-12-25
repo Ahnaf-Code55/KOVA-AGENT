@@ -1000,7 +1000,7 @@ pub fn relay_e2e_generate_key(
             .0
             .lock()
             .map_err(|_| "vault lock poisoned".to_string())?;
-        crate::secrets::write_secret_internal(&name, &encoded)?;
+        crate::secrets::write_new_secret_internal(&name, &encoded)?;
     }
     let safety_number = safety_number_from_key_material(&key);
     Ok(SafetyNumberInfo {
