@@ -1,14 +1,14 @@
 .kova-diagnostics { max-width: 1100px; margin: 0 auto; padding: 28px; color: inherit; }
-.kova-diagnostics header, .kova-diagnostics nav, .kova-metrics { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.kova-diagnostics header, .kova-diagnostics nav, .kova-diagnostics .kova-metrics { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .kova-diagnostics header { justify-content: space-between; }
 .kova-diagnostics h1, .kova-diagnostics h3 { margin: 0 0 8px; }
 .kova-diagnostics button { border: 1px solid currentColor; border-radius: 8px; background: transparent; color: inherit; padding: 8px 14px; cursor: pointer; }
-.kova-diagnostics button[aria-pressed="true"] { font-weight: 700; background: #8882; }
+.kova-diagnostics button[aria-pressed="true"] { font-weight: 700; background: var(--soft); color: var(--text); }
 .kova-diagnostics button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.kova-diagnostics nav, .kova-diagnostics section, .kova-metrics { margin-top: 20px; }
-.kova-metrics > div { border: 1px solid #8886; border-radius: 10px; padding: 14px; min-width: 110px; }
-.kova-metrics strong { display: block; font-size: 1.3em; }
+.kova-diagnostics nav, .kova-diagnostics section, .kova-diagnostics .kova-metrics { margin-top: 20px; }
+:where(.kova-diagnostics) .kova-metrics > div { border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 110px; }
+.kova-diagnostics .kova-metrics strong { display: block; font-size: 1.3em; }
 .kova-diagnostics table { width: 100%; border-collapse: collapse; text-align: left; }
-.kova-diagnostics th, .kova-diagnostics td { padding: 8px; border-bottom: 1px solid #8885; }
+.kova-diagnostics th, .kova-diagnostics td { padding: 8px; border-bottom: 1px solid var(--line); }
 .kova-diagnostics li { margin-bottom: 10px; overflow-wrap: anywhere; }
 .kova-diagnostics pre { white-space: pre-wrap; overflow-wrap: anywhere; }
