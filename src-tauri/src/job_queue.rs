@@ -55,7 +55,10 @@ fn jobs_db_path() -> Result<PathBuf, String> {
 fn open_jobs_db(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("jobs db open failed: {e}"))?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS jobs (
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;
+         CREATE TABLE IF NOT EXISTS jobs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             workspace_id TEXT NOT NULL,
             title TEXT NOT NULL,

@@ -1,4 +1,5 @@
 mod audit;
+mod bundle;
 mod checkpoint;
 mod comms;
 mod config;
@@ -13,6 +14,7 @@ pub mod governor;
 pub mod harness;
 mod hive;
 pub mod job_queue;
+pub mod lsp_diag;
 mod pty;
 pub mod pipeline;
 mod relay;
@@ -168,6 +170,11 @@ pub fn run() {
             router::router_config_write,
             router::router_select_model,
             router::router_estimate_cost,
+            router::router_record_outcome,
+            router::router_health_stats,
+            bundle::workspace_bundle_export,
+            bundle::workspace_bundle_import,
+            lsp_diag::harness_lsp_diagnostics,
             harness::harness_agent_card_match,
             runner::runner_retry_plan,
             workspaces::workspace_list,
