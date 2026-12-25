@@ -16,9 +16,20 @@ import {
   isReflectionEntry,
   isWorkerJob,
   parseBudgetConfig,
+  parseRouterVaultNames,
   parseJobListResult,
   parseWorkerJob,
 } from '../src/governorEvals.ts';
+
+test('router offers only configured vault names supported by route references', () => {
+  assert.deepEqual(parseRouterVaultNames([
+    { name: 'chutes_api_key', present: true }, { name: 'chutes_api_key', present: true },
+    { name: 'unused_key', present: false }, { name: 'a'.repeat(65), present: true },
+    { name: 'bad name', present: true }, { name: 'gemini_api_key', present: true },
+  ]), ['chutes_api_key', 'gemini_api_key']);
+  assert.throws(() => parseRouterVaultNames([{ name: 'key' }]));
+  assert.throws(() => parseRouterVaultNames(null));
+});
 
 const validCase = { name: 'repo_map', ok: true, durationMs: 12, detail: '12 files, 2048 bytes' };
 

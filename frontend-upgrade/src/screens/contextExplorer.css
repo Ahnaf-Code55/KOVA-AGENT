@@ -423,3 +423,28 @@
     transition: none;
   }
 }
+
+.context-explorer .ctx-preview-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.context-explorer .ctx-preview-results {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.context-explorer .ctx-preview-code {
+  padding: 10px 12px;
+  margin: 8px 0 0;
+  white-space: pre;
+}
+
+.context-explorer .ctx-issue-list li[data-severity="warning"] {
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}

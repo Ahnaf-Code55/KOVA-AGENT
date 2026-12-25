@@ -17,6 +17,51 @@ Report privately to the **OQVIAN** team via GitHub Security Advisories or email 
 - **Trusted-Repo Execution Gate:** `harness_verify` executes checks only inside explicitly allowlisted directories in `trusted-repos.json` with a 60s timeout and 256 KB stream caps (`harness.rs`).
 - **Workspace Isolation:** `Company` and `Personal` workspaces use disjoint hive paths and workspace-scoped SQLite queries (`workspaces.rs`, `comms.rs`, `usage.rs`).
 
+## Backend IPC audit — Router, Job Queue & Context (#173)
+
+Audited on 2026-12-25 against `main` (v0.8.14 + the engine branch). Backend scope only; the
+`frontend-upgrade/` form review belongs to the security lane.
+
+### Verified
+
+- **Router `secretName` rejects most raw secrets.** `validate_router_config` (`router.rs`) requires
+  every `secret_name` to pass `valid_id_token` (non-empty, ≤64 chars, only `A-Za-z0-9._-`) and fails
+  with *"must reference a vault key name, not a raw secret"* before `router_config_write` persists
+  anything; the write is atomic and audited. Covered by
+  `validate_router_config_rejects_raw_secret_and_duplicates`.
+- **Job enqueue/list/claim are workspace-scoped and capped.** `enqueue_in_conn` validates
+  `valid_ws_id` and truncates to `MAX_TITLE_CHARS` (160) / `MAX_PROMPT_CHARS` (4096), with
+  `max_retries` clamped to `0..=5`. `job_list` validates `workspace_id`, every `SELECT` is
+  `WHERE workspace_id = ?` with `LIMIT 200`, and `job_claim_next` → `claim_next_in_conn` validates
+  and selects only `WHERE workspace_id = ?1`.
+- **Context IPC contains paths.** `ox_outline` and `ox_related_files` (`context.rs`) reject empty
+  paths, `..` components and NUL via `has_traversal`, and absolute paths with `invalid relative
+  path`; they then `fs::canonicalize(root.join(path))` and require `abs.starts_with(&root)`, so a
+  symlink pointing outside the repo fails with `escapes repository root`. Rejection messages are
+  static strings or Rust `io::Error` text and do not echo host paths.
+
+### Findings
+
+1. **[Medium] Job mutations are not workspace-scoped.** `job_complete(id)`, `job_fail(id, error)`
+   and `job_cancel(id)` accept only the numeric id; their statements are
+   `WHERE id = ? AND status = …` and they return `fetch_job(id)`, which includes the job `prompt`.
+   A caller that knows (or guesses) an id can read, complete, fail or cancel a job belonging to
+   another workspace. Enqueue/list/claim are correctly scoped, so this is the odd one out.
+   Follow-up: #188.
+2. **[Medium] `secretName` validation is a heuristic, not an allowlist.** `valid_id_token` accepts
+   any ≤64-char `A-Za-z0-9._-` string, and the Governor form is a free-text input
+   (`Governor.tsx`), so a short raw key such as a 56-char `sk-proj-…` is accepted and written in
+   plaintext to `router.json` instead of the vault. Long keys and those containing `/`, `+`, `=`
+   or whitespace are rejected — which is what the existing test exercises — so the guard catches
+   obvious pastes but not all of them. Follow-up: #189.
+
+### Design note (no change proposed)
+
+`resolve_repo` canonicalizes whatever `repo_cwd` the caller supplies, so a caller passing `/` makes
+everything under `/` in scope for `ox_outline` / `ox_related_files`. That is correct for a local
+single-user tool where the operator is the user, but it means these commands inherit the trust of
+whoever can invoke IPC — consistent with the renderer never being the trust boundary.
+
 ## Frontend security review
 
 Audited on 2026-12-23 against `frontend-upgrade/` and `src-tauri/tauri.conf.json`:
@@ -33,3 +78,20 @@ Audited on 2026-12-23 against `frontend-upgrade/` and `src-tauri/tauri.conf.json
 After retiring legacy Electron (`src/main/` and root Electron packages) on 2026-12-23, `npm audit` (including `npm audit --omit=dev`) reports **0 vulnerabilities** in the repository root, `frontend-upgrade/`, and `relay/`. The relay lockfile also pins `ws` 8.23.4 to clear GHSA-37g9-w4hg-h9qr. The previous advisory history is retained in [the dependency advisory report](docs/DEPENDENCY-ADVISORIES.md).
 
 Run `npm audit` and `npm audit --omit=dev` in the root, `frontend-upgrade/`, and `relay/` after dependency changes. Audit results change as advisories are updated.
+
+## Router, job queue and context review (#173)
+
+Status · Pending owner verification. This checklist records the requested acceptance criteria and does not certify the endpoints.
+
+| Area | Acceptance criteria | Owner |
+| --- | --- | --- |
+| Router | `secretName` contains a vault key name only. The UI and configuration do not accept or persist raw API keys in this field. | @Ahnaf-Code55 and @TRahman2414 |
+| Job queue | Enqueue and list stay scoped to the requested workspace. Payload sizes are bounded. | @Ahnaf-Code55 |
+| Context | Related files and outlines reject parent traversal, absolute paths and paths outside the repository, including symlinks. UI errors do not disclose host paths. | @Ahnaf-Code55 and @TRahman2414 |
+
+Record verification results and the tested commit on #173 before closing it. Report any sensitive findings privately through the channel above and track remediation with the appropriate owner.
+
+## Workspace bundle review (#185)
+
+Status · Pending backend owner security sign-off for `bundle.rs`.
+The required review covers the bundle allowlist and secret-value scanning on both import and export, including relay tokens and API keys. Record the reviewed commit and sign-off on #185. Report sensitive findings privately using the channel above.
