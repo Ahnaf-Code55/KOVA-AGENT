@@ -244,7 +244,7 @@ impl RelayState {
         let db_path: PathBuf = dir.join("relay.db");
         let conn = Connection::open(db_path).map_err(|e| format!("relay db open failed: {e}"))?;
         let _ = conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
         );
         init_schema(&conn).map_err(|e| format!("relay schema init failed: {e}"))?;
         Ok(Self {
@@ -271,8 +271,8 @@ impl RelayState {
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA busy_timeout = 5000;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
 
          CREATE TABLE IF NOT EXISTS relay_rooms (
            workspace_id TEXT NOT NULL,
@@ -1542,13 +1542,53 @@ mod fuzz_and_concurrency_tests {
         assert!(valid_workspace_id("CON") && valid_room_id("CON"));
     }
 
+    fn execute_with_busy_retry<F>(mut op: F) -> Result<(), rusqlite::Error>
+    where
+        F: FnMut() -> Result<usize, rusqlite::Error>,
+    {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut backoff = Duration::from_millis(5);
+        loop {
+            match op() {
+                Ok(_) => return Ok(()),
+                Err(rusqlite::Error::SqliteFailure(err, msg))
+                    if matches!(
+                        err.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) && Instant::now() < deadline =>
+                {
+                    let _ = msg;
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    #[test]
+    fn busy_retry_never_swallows_real_sqlite_errors() {
+        let mut attempts = 0usize;
+        let err = execute_with_busy_retry(|| {
+            attempts += 1;
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("unique constraint failed".to_string()),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1, "non-busy error must fail immediately");
+        assert!(err.to_string().contains("unique constraint failed"), "{err}");
+    }
+
     #[test]
     fn concurrent_writers_no_drops_or_duplicates() {
         let path = tmp_db_path();
-        {
-            let conn = Connection::open(&path).unwrap();
-            init_schema(&conn).unwrap();
-        }
+        // Keep the WAL-initializing connection open while worker threads run so
+        // Windows does not tear down/recreate `-wal`/`-shm` mid-burst (which can
+        // bypass SQLite's busy_timeout with SQLITE_BUSY/ERROR_SHARING_VIOLATION).
+        let setup_conn = Connection::open(&path).unwrap();
+        init_schema(&setup_conn).unwrap();
 
         const THREADS: usize = 8;
         const PER: usize = 50;
@@ -1558,25 +1598,21 @@ mod fuzz_and_concurrency_tests {
             let ws = if t % 2 == 0 { "company" } else { "personal" };
             handles.push(std::thread::spawn(move || {
                 let conn = Connection::open(&p).unwrap();
-                // Schema already exists (created before spawning). Re-running
-                // init_schema here raced on `PRAGMA journal_mode` and returned
-                // SQLITE_BUSY on Windows; only the per-connection busy timeout
-                // and the inserts are needed.
-                conn.busy_timeout(std::time::Duration::from_secs(10))
+                // Schema already exists (created before spawning). Keep
+                // busy_timeout set per connection and retry only transient
+                // SQLITE_BUSY / SQLITE_LOCKED while propagating real errors.
+                conn.busy_timeout(Duration::from_secs(10))
                     .expect("busy timeout");
                 for i in 0..PER {
-                    conn.execute(
-                        "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            format!("rel-{t}-{i}"),
-                            ws,
-                            "room-a",
-                            "alice",
-                            "hello",
-                            now_epoch_ms()
-                        ],
-                    )
+                    let id = format!("rel-{t}-{i}");
+                    let ts = now_epoch_ms();
+                    execute_with_busy_retry(|| {
+                        conn.execute(
+                            "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![id, ws, "room-a", "alice", "hello", ts],
+                        )
+                    })
                     .unwrap();
                 }
             }));
@@ -1585,11 +1621,10 @@ mod fuzz_and_concurrency_tests {
             h.join().unwrap();
         }
 
-        let conn = Connection::open(&path).unwrap();
-        let total: i64 = conn
+        let total: i64 = setup_conn
             .query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))
             .unwrap();
-        let unique: i64 = conn
+        let unique: i64 = setup_conn
             .query_row("SELECT COUNT(DISTINCT id) FROM relay_messages", [], |r| {
                 r.get(0)
             })
@@ -1597,14 +1632,14 @@ mod fuzz_and_concurrency_tests {
         assert_eq!(total, (THREADS * PER) as i64, "message dropped");
         assert_eq!(unique, total, "duplicate message ids");
 
-        let comp: i64 = conn
+        let comp: i64 = setup_conn
             .query_row(
                 "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'company'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        let pers: i64 = conn
+        let pers: i64 = setup_conn
             .query_row(
                 "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'personal'",
                 [],
@@ -1613,6 +1648,7 @@ mod fuzz_and_concurrency_tests {
             .unwrap();
         assert_eq!(comp, (THREADS / 2 * PER) as i64);
         assert_eq!(pers, (THREADS / 2 * PER) as i64);
+        drop(setup_conn);
         tmp_cleanup(&path);
     }
 
