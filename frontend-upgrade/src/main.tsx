@@ -43,6 +43,7 @@ import type { ReportTask } from './reportTasks';
 import MeetingRoom from './screens/MeetingRoom';
 import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
+import Extensions from './screens/Extensions';
 
 type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
@@ -51,11 +52,12 @@ const pageIcons: Record<string, WorkIconName> = {
   'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
   'Harness tools': 'shield', 'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
+  'Extensions': 'cube',
 };
 const menuGroups: { label: string; icon: WorkIconName; pages: string[] }[] = [
   { label: 'Workspace', icon: 'home', pages: ['KOVA Agent', 'Report'] },
   { label: 'Communications', icon: 'message', pages: ['Recent', 'Connected', 'Groups', 'Meetings'] },
-  { label: 'Work', icon: 'check-square', pages: ['Tasks', 'AI Team', 'Jobs', 'Context explorer', 'Swarm graph'] },
+  { label: 'Work', icon: 'check-square', pages: ['Tasks', 'AI Team', 'Extensions', 'Jobs', 'Context explorer', 'Swarm graph'] },
   { label: 'Operations', icon: 'activity', pages: [...operationCards.map(card => card.page), 'Harness tools'] },
 ];
 const sections = Object.keys(pageIcons);
@@ -244,6 +246,7 @@ function App() {
       {section === 'Evals' && <Evals />}
 {section === 'Audit log' && <AuditLog />}
       {section === 'Context explorer' && <ContextExplorer />}
+      {section === 'Extensions' && <Extensions onOpenVault={() => navigateSection('Vault')} />}
       {section === 'Jobs' && <Jobs workspaceId={workspaceId} />}
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
@@ -272,6 +275,7 @@ function App() {
           onHideBot={()=>changeBot(false)}
           onModelChange={setHomeModel}
           onEffortChange={setHomeEffort}
+          workspaceId={workspaceId}
         />
       </div>
     </main>}

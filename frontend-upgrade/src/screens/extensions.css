@@ -1,0 +1,161 @@
+/* Extensions (Issue #261) — scoped to the extensions screen and using semantic tokens. */
+.extensions-screen {
+  align-content: start;
+}
+
+.extensions-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+
+.extensions-tabs [role="tab"][aria-selected="true"] {
+  border-color: var(--accent);
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.extensions-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.extensions-tabpanel {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.extensions-list {
+  margin-top: 12px;
+}
+
+.extensions-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.extensions-id {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.extensions-version {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.extensions-command {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.extensions-command code,
+.extensions-id,
+.extensions-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.extensions-actions {
+  margin-top: 10px;
+}
+
+.extensions-danger {
+  border-color: color-mix(in srgb, var(--danger, var(--accent)) 55%, var(--line));
+  color: var(--danger, var(--accent));
+}
+
+.extensions-inline-error {
+  margin: 8px 0 0;
+  color: var(--danger, var(--accent));
+  overflow-wrap: anywhere;
+}
+
+.extensions-tools {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.extensions-tools ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+
+.extensions-tools li {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+}
+
+.extensions-empty,
+.extensions-preview-list {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.extensions-preview-list {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.extensions-confirm {
+  border-color: color-mix(in srgb, var(--danger, var(--accent)) 45%, var(--line));
+}
+
+.extensions-confirm p {
+  margin: 0 0 10px;
+}
+
+.extensions-manifest {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.extensions-manifest h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.extensions-manifest pre {
+  margin: 10px 0 0;
+  padding: 12px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .extensions-card-head {
+    flex-direction: column;
+  }
+}

@@ -5,7 +5,7 @@ import { Icon } from './work-icons';
 import WorkspaceBundle from './WorkspaceBundle';
 import { ModelRouterPanel, BudgetsPanel } from './settings/SettingsModelsPanels';
 import { TrustedReposPanel, CliRuntimePanel, SchedulesPanel } from './settings/SettingsHarnessPanels';
-import { LocalServersPanel, IntegrationsPanel } from './settings/SettingsServicesPanels';
+import { LocalServersPanel, IntegrationsPanel, ExtensionsSettingsPanel } from './settings/SettingsServicesPanels';
 import { SecretVaultPanel, ContextCachePanel } from './settings/SettingsStoragePanels';
 import { previewWorkspaceInvoke } from '../previewWorkspaces';
 import { parseWorkspaceSnapshot, type WorkspaceRecord } from '../workspace';
@@ -1104,6 +1104,7 @@ export default function Settings({
               {activeSection === 'schedules' && <SchedulesPanel onNavigate={onNavigate} />}
               {activeSection === 'services' && <LocalServersPanel onNavigate={onNavigate} />}
               {activeSection === 'integrations' && <IntegrationsPanel onNavigate={onNavigate} />}
+              {activeSection === 'extensions' && <ExtensionsSettingsPanel onNavigate={onNavigate} />}
               {activeSection === 'vault' && <SecretVaultPanel onNavigate={onNavigate} />}
               {activeSection === 'cache' && <ContextCachePanel onNavigate={onNavigate} />}
 

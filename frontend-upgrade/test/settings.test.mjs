@@ -123,8 +123,10 @@ test('hash parsing, theme resolution, byte formatting, and meta parsing work cle
   assert.equal(parseSettingsSectionFromHash('#other'), null);
   assert.equal(formatSettingsHash('services'), '#settings=services');
   assert.equal(SETTINGS_GROUPS.length, 5);
-  assert.equal(SETTINGS_SECTIONS.length, 16);
+  assert.equal(SETTINGS_SECTIONS.length, 17);
+  assert.equal(parseSettingsSectionFromHash('#settings=extensions'), 'extensions');
   assert.ok(filterSettingsSections('smtp').some((s) => s.id === 'integrations'));
+  assert.ok(filterSettingsSections('mcp').some((s) => s.id === 'extensions'));
   assert.ok(filterSettingsSections('router').some((s) => s.id === 'models'));
   assert.ok(filterSettingsSections('ox-ctx').some((s) => s.id === 'cache'));
   assert.equal(filterSettingsSections('zzzz-no-match').length, 0);
