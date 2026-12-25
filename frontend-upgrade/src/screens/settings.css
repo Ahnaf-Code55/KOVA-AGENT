@@ -85,3 +85,23 @@
 @media (prefers-reduced-motion: reduce) { .kova-settings button { transition: none; } }
 
 .kova-settings button:not(:disabled):active { border-color: var(--settings-focus); }
+
+
+/* Stress-safety and responsive details for Diagnostics / Checkpoints */
+.kova-settings li { overflow-wrap: anywhere; }
+.kova-settings pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kova-settings .settings-truncation {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--settings-line);
+  border-radius: 8px;
+  color: var(--settings-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+@media (max-width: 640px) {
+  .kova-settings { padding: 16px; }
+  .kova-settings .settings-heading { margin-bottom: 16px; }
+  .kova-settings .settings-form > button { flex: 1 1 100%; }
+  .kova-settings .kova-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

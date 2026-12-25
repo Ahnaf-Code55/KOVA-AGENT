@@ -36,6 +36,7 @@ import type {
   RunnerRetryPlanResult,
 } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { GOVERNOR_REFLECTION_LIMIT, capList } from '../stressLimits';
 import { parseRouteHealthStats } from '../desktopIpc';
 import type { RouteHealthStats } from '../desktopIpc';
 import { parseRetryStepResult } from '../retryTimeline';
@@ -103,6 +104,7 @@ export default function Governor() {
   const [checkingBudget, setCheckingBudget] = useState(false);
 
   const [reflections, setReflections] = useState<ReflectionEntry[]>([]);
+  const [reflectionsTotal, setReflectionsTotal] = useState(0);
   const [reflectionsLoading, setReflectionsLoading] = useState(false);
   const [reflectionsError, setReflectionsError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -259,10 +261,13 @@ export default function Governor() {
       const res = await invoke<unknown>('harness_reflection_search', {
         query: query.trim() || null,
         domain: domainFilter.trim() || null,
-        limit: 25,
+        limit: GOVERNOR_REFLECTION_LIMIT,
       });
       if (!reflectionsGate.current.isCurrent(token)) return;
-      setReflections(Array.isArray(res) ? res.filter(isReflectionEntry) : []);
+      const validated = Array.isArray(res) ? res.filter(isReflectionEntry) : [];
+      const bounded = capList(validated, GOVERNOR_REFLECTION_LIMIT);
+      setReflections(bounded.items);
+      setReflectionsTotal(bounded.total);
     } catch (reason) {
       if (!reflectionsGate.current.isCurrent(token)) return;
       setReflectionsError(String(reason));
@@ -1289,7 +1294,7 @@ export default function Governor() {
       <section className="kova-ops-panel" aria-labelledby="gov-reflections-heading">
         <div className="kova-ops-head">
           <h2 id="gov-reflections-heading">Harness² reflections</h2>
-          <span className="kova-ops-meta">{reflections.length} shown</span>
+          <span className="kova-ops-meta">{reflections.length} shown{reflectionsTotal > reflections.length ? ` of ${reflectionsTotal}` : ''}</span>
         </div>
         {reflectionsError && <div className="ops-alert" role="alert">
           <span>{reflectionsError}</span>
