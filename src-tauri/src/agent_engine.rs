@@ -51,7 +51,7 @@ const HTTP_TURN_TIMEOUT_SECS: u64 = 90;
 
 const ALLOWED_EXEC_BINS: &[&str] = &[
     "cargo", "rustc", "npm", "npx", "node", "git", "pytest", "python3", "ruff", "tsc", "eslint",
-    "rg", "ls", "cat", "wc", "go",
+    "rg", "ls", "cat", "head", "tail", "wc", "pwd", "mkdir", "go",
 ];
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -148,10 +148,41 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "write_file",
-            "description": "Write or create a UTF-8 file strictly inside the trusted repository.",
+            "description": "Write or create a UTF-8 file strictly inside the trusted repository (creates parent directories).",
             "parameters": { "type": "object", "required": ["path", "content"], "properties": {
                 "path": { "type": "string" },
                 "content": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "edit_file",
+            "description": "Replace an exact target snippet inside an existing UTF-8 file in the trusted repository.",
+            "parameters": { "type": "object", "required": ["path", "target", "replacement"], "properties": {
+                "path": { "type": "string" },
+                "target": { "type": "string" },
+                "replacement": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "create_dir",
+            "description": "Create a directory (and missing parent folders) strictly inside the trusted repository.",
+            "parameters": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "delete_file",
+            "description": "Delete a single regular file (never directories, symlinks, or .git internals) inside the trusted repository.",
+            "parameters": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "move_file",
+            "description": "Move or rename a file or folder strictly inside the trusted repository.",
+            "parameters": { "type": "object", "required": ["from", "to"], "properties": {
+                "from": { "type": "string" },
+                "to": { "type": "string" }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -463,6 +494,92 @@ pub(crate) fn execute_tool_with_mcp(
             }
             fs::write(&target, content.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
             Ok(format!("Wrote {} bytes to {}", content.len(), rel))
+        })(),
+        "edit_file" => (|| -> Result<String, String> {
+            let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
+            let target_str = call.args.get("target").and_then(Value::as_str).unwrap_or("");
+            let replacement = call.args.get("replacement").and_then(Value::as_str).unwrap_or("");
+            if target_str.is_empty() {
+                return Err("edit_file requires non-empty target text".into());
+            }
+            let path = resolve_contained_path(repo_root, rel, false)?;
+            if fs::symlink_metadata(&path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err("Refusing to edit through symlink".into());
+            }
+            let mut text = String::new();
+            File::open(&path)
+                .map_err(|e| format!("open failed: {e}"))?
+                .take(MAX_WRITE_BYTES as u64)
+                .read_to_string(&mut text)
+                .map_err(|e| format!("read failed: {e}"))?;
+            let count = text.matches(target_str).count();
+            if count == 0 {
+                return Err(format!("Target text not found in {rel}"));
+            }
+            let updated = text.replace(target_str, replacement);
+            if updated.len() > MAX_WRITE_BYTES {
+                return Err(format!("Edited file exceeds {MAX_WRITE_BYTES} byte limit"));
+            }
+            fs::write(&path, updated.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
+            Ok(format!("Replaced {count} occurrence(s) in {rel}"))
+        })(),
+        "create_dir" => (|| -> Result<String, String> {
+            let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
+            if rel.trim().is_empty() {
+                return Err("create_dir requires a relative path".into());
+            }
+            let target = resolve_contained_path(repo_root, rel, true)?;
+            fs::create_dir_all(&target).map_err(|e| format!("create_dir failed: {e}"))?;
+            Ok(format!("Created directory {rel}"))
+        })(),
+        "delete_file" => (|| -> Result<String, String> {
+            let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
+            if rel.trim().is_empty() {
+                return Err("delete_file requires a relative file path".into());
+            }
+            let normalized = rel.replace('\\', "/");
+            if normalized == ".git" || normalized.starts_with(".git/") {
+                return Err("Refusing to delete .git internals".into());
+            }
+            let target = resolve_contained_path(repo_root, rel, false)?;
+            let meta = fs::symlink_metadata(&target).map_err(|e| format!("stat failed: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("Refusing to delete symlink".into());
+            }
+            if !meta.is_file() {
+                return Err("delete_file only removes regular files".into());
+            }
+            fs::remove_file(&target).map_err(|e| format!("delete failed: {e}"))?;
+            Ok(format!("Deleted {rel}"))
+        })(),
+        "move_file" => (|| -> Result<String, String> {
+            let from_rel = call.args.get("from").and_then(Value::as_str).unwrap_or("");
+            let to_rel = call.args.get("to").and_then(Value::as_str).unwrap_or("");
+            if from_rel.trim().is_empty() || to_rel.trim().is_empty() {
+                return Err("move_file requires non-empty from and to paths".into());
+            }
+            for p in [from_rel, to_rel] {
+                let norm = p.replace('\\', "/");
+                if norm == ".git" || norm.starts_with(".git/") {
+                    return Err("Refusing to move .git internals".into());
+                }
+            }
+            let src = resolve_contained_path(repo_root, from_rel, false)?;
+            let dst = resolve_contained_path(repo_root, to_rel, true)?;
+            if fs::symlink_metadata(&src)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err("Refusing to move symlink".into());
+            }
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+            }
+            fs::rename(&src, &dst).map_err(|e| format!("move failed: {e}"))?;
+            Ok(format!("Moved {from_rel} -> {to_rel}"))
         })(),
         "list_dir" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or(".");
@@ -2006,13 +2123,18 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 10);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 11);
-        assert!(base_tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["function"]["name"] == "lsp_diagnostics"));
+        assert_eq!(base_tools.as_array().unwrap().len(), 14);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 15);
+        for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics"] {
+            assert!(
+                base_tools
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == required),
+                "missing tool {required}"
+            );
+        }
 
         // After teardown (empty slice), dynamic MCP tool is no longer callable.
         let repo = temp_repo("mcp-teardown");
@@ -2025,6 +2147,22 @@ mod tests {
         );
         assert!(!after_drop.ok);
         assert!(after_drop.output.contains("Unknown tool"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn file_tools_create_edit_move_delete_and_block_git_internals() {
+        let repo = temp_repo("fileops");
+        assert!(execute_tool(&repo, "company", None, &ToolCall { id: "d1".into(), name: "create_dir".into(), args: json!({ "path": "src/sub" }) }).ok);
+        assert!(execute_tool(&repo, "company", None, &ToolCall { id: "w1".into(), name: "write_file".into(), args: json!({ "path": "src/sub/a.txt", "content": "hello world" }) }).ok);
+        let edit_ok = execute_tool(&repo, "company", None, &ToolCall { id: "e1".into(), name: "edit_file".into(), args: json!({ "path": "src/sub/a.txt", "target": "world", "replacement": "kova" }) });
+        assert!(edit_ok.ok && edit_ok.output.contains("1 occurrence"));
+        assert!(execute_tool(&repo, "company", None, &ToolCall { id: "m1".into(), name: "move_file".into(), args: json!({ "from": "src/sub/a.txt", "to": "src/b.txt" }) }).ok);
+        let rd = execute_tool(&repo, "company", None, &ToolCall { id: "r1".into(), name: "read_file".into(), args: json!({ "path": "src/b.txt" }) });
+        assert!(rd.ok && rd.output.contains("hello kova"));
+        assert!(!execute_tool(&repo, "company", None, &ToolCall { id: "g1".into(), name: "delete_file".into(), args: json!({ "path": ".git/config" }) }).ok);
+        assert!(execute_tool(&repo, "company", None, &ToolCall { id: "del".into(), name: "delete_file".into(), args: json!({ "path": "src/b.txt" }) }).ok);
+        assert!(!repo.join("src/b.txt").exists());
         let _ = fs::remove_dir_all(&repo);
     }
 

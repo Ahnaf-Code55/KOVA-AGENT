@@ -465,7 +465,7 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     <PromptBar value={draft} onChange={setDraft} placeholder="Ask anything · @ for context · / for commands"
-      sources={sources} commands={promptCommands} models={promptModels} defaultModel="opencode-zen::x-preview-f-free" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+      sources={sources} commands={promptCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling}
       onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
       onStop={() => void cancelRun()}

@@ -140,10 +140,10 @@ function App() {
   const [menu,setMenu] = useState(false);
   const [homeDraft,setHomeDraft] = useState('');
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
-  const [homeModel,setHomeModel] = useState('OpenCode Zen · Auto Free');
+  const [homeModel,setHomeModel] = useState('OpenRouter API · Claude Sonnet 4');
   const [homeProviderId,setHomeProviderId] = useState('claude-sub');
-  const [homeEngineProviderId,setHomeEngineProviderId] = useState('opencode-zen');
-  const [homeEngineModel,setHomeEngineModel] = useState('x-preview-f-free');
+  const [homeEngineProviderId,setHomeEngineProviderId] = useState('openrouter-api');
+  const [homeEngineModel,setHomeEngineModel] = useState('anthropic/claude-sonnet-4');
   const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>('engine');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
@@ -492,7 +492,7 @@ function App() {
           pendingPrompt={homeRunPrompt}
           resetKey={sessionResetTick}
           onClearPending={() => setHomeRunPrompt('')}
-          onOpenSettings={() => navigateSection('Workspace settings')}
+          onOpenSettings={() => openSettingsSection('repos')}
           onForkPrompt={prompt => {
             const added = prependChatSession(chatSessions, prompt);
             if (added) {

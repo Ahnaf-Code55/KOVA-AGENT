@@ -120,7 +120,6 @@ export default function KovaWorkRun({
   runMode = 'engine',
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
-  onEngineModelChange,
   pendingPrompt,
   resetKey,
   onClearPending,
@@ -142,13 +141,11 @@ export default function KovaWorkRun({
   onRevertPrompt: (prompt: string) => void;
 }) {
   const available = isTauri();
-  const [repos, setRepos] = useState<string[]>([]);
   const [repoCwd, setRepoCwd] = useState('');
   const [internalProviderId] = useState('openrouter-api');
-  const [internalModel, setInternalModel] = useState('anthropic/claude-sonnet-4');
+  const [internalModel] = useState('anthropic/claude-sonnet-4');
   const engineProviderId = controlledProviderId ?? internalProviderId;
   const engineModel = controlledModel ?? internalModel;
-  const setEngineModel = onEngineModelChange ?? setInternalModel;
   const [activeRun, setActiveRun] = useState<{ runId: string; mode: 'cli' | 'engine' } | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [turns, setTurns] = useState<MessageTurn[]>([]);
@@ -167,9 +164,8 @@ export default function KovaWorkRun({
   useEffect(() => {
     if (!available) return;
     invoke<string[]>('harness_trusted_repos_list').then(list => {
-      if (Array.isArray(list)) {
-        setRepos(list);
-        if (list.length > 0 && !repoCwd) setRepoCwd(list[0]);
+      if (Array.isArray(list) && list.length > 0 && !repoCwd) {
+        setRepoCwd(list[0]);
       }
     }, () => {});
   }, [available, repoCwd]);
@@ -364,48 +360,16 @@ export default function KovaWorkRun({
 
   const running = activeTurnId !== null;
   const lastTurn = turns[turns.length - 1];
-  const showControls = available || running;
-  if (!showControls && turns.length === 0) return null;
+  if (!running && turns.length === 0) return null;
 
   return (
     <section className="kova-run" aria-label="Live agent output">
-      {showControls && (
+      {running && (
         <div className="kova-run-controls">
-          {available && (repos.length > 0 ? (
-            <select aria-label="Trusted repo" value={repoCwd} disabled={running} onChange={e => setRepoCwd(e.target.value)}>
-              {repos.map(r => <option key={r} value={r}>{r}</option>)}
-            </select>
-          ) : (
-            <button type="button" onClick={onOpenSettings}>Add trusted repo</button>
-          ))}
-          {available && (
-            <>
-              <input
-                type="text"
-                className="kova-run-model"
-                aria-label="Engine model"
-                list="kova-engine-model-presets"
-                placeholder="Model ID"
-                value={engineModel}
-                disabled={running}
-                onChange={e => setEngineModel(e.target.value)}
-                maxLength={128}
-              />
-              <datalist id="kova-engine-model-presets">
-                <option value="anthropic/claude-sonnet-4" />
-                <option value="x-preview-f-free" />
-                <option value="nemotron-3-ultra-free" />
-                <option value="deepseek-chat" />
-                <option value="llama-3.3-70b-versatile" />
-              </datalist>
-            </>
-          )}
-          {running && (
-            <button type="button" className="kova-run-stop" onClick={() => void cancelRun()}>Stop</button>
-          )}
+          <button type="button" className="kova-run-stop" onClick={() => void cancelRun()}>Stop</button>
           {lastTurn && (
             <span className="kova-run-state" data-state={lastTurn.status}>
-              {lastTurn.status === 'running' ? `Running ${lastTurn.bin || ''}…` : lastTurn.status === 'done' ? 'Done' : 'Error'}
+              Running {lastTurn.bin || ''}…
             </span>
           )}
         </div>
@@ -449,7 +413,17 @@ export default function KovaWorkRun({
                 </div>
               )}
 
-              {turn.error && <p className="kova-run-error" role="alert">{turn.error}</p>}
+              {turn.error && (
+                <p className="kova-run-error" role="alert">
+                  {turn.error}
+                  {turn.error.includes('Trusted repos') && (
+                    <>
+                      {' '}
+                      <button type="button" className="kova-run-link" onClick={onOpenSettings}>Open Trusted repos</button>
+                    </>
+                  )}
+                </p>
+              )}
 
               {turn.output && (
                 <div className="kova-msg kova-msg-ai">

@@ -395,3 +395,14 @@
   gap: 6px;
   flex-wrap: wrap;
 }
+
+.kova-run-link {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #93c5fd;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
