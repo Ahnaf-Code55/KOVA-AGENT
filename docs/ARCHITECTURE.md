@@ -87,13 +87,107 @@ skills/                    Reusable agent skills
 automations/               Playwright/CDP verification & stress seed scripts
 ```
 
-## @TRahman2414 — Security boundary diagram (pending owner section)
+## @TRahman2414 — Security boundary diagram
 
-Covers OS keychain/vault, CSP, exact `Origin` allowlist, and `relay_token` isolation.
+```mermaid
+flowchart TB
+    subgraph Renderer["Untrusted Renderer (Tauri main window, core:default only)"]
+        UI["frontend-upgrade (React text nodes, zero HTML/eval sinks)"]
+        CSP["CSP (tauri.conf.json): default-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:48125 http://localhost:48125; object-src 'none'; frame-src 'none'; frame-ancestors 'none'"]
+    end
 
-## @rahat010122 — Frontend architecture diagram (pending owner section)
+    subgraph IPC["Tauri v2 IPC Trust Boundary (src-tauri/src/)"]
+        SEC["secrets.rs (write-only IPC: secrets_list returns metadata only)"]
+        RTR["router.rs (validate_router_config_strict on write: <=48 chars, '_' or '.', denylist on every path)"]
+        BND["bundle.rs (ALLOWED_TOP_KEYS + 2 MiB cap + case-insensitive SECRET_VALUE_MARKERS + budgets Shannon entropy >= 4.6)"]
+    end
 
-Covers `frontend-upgrade/`, `relayChatReducer`, and async request gates.
+    subgraph Vault["Secret Isolation (Rust-only read_secret_internal)"]
+        KC["OS Keychain (secret-tool on Linux / /usr/bin/security on macOS)"]
+        FV["secrets.vault.json (atomic write, Unix mode 0o600)"]
+        RT["relay_token (never returned by relay_status or secrets_list)"]
+    end
+
+    subgraph Loopback["Local Loopback Listeners (bounded headers, bodies & timeouts)"]
+        SSE["events.rs (127.0.0.1:48125): exact Host & Origin allowlists (403 on mismatch; duplicate Host/Origin -> 400)"]
+        RLY["relay.rs (127.0.0.1:48120): loopback-only or fail-closed without relay_token; constant-time Bearer/bearer auth (401); dup Auth/Host/Content-Length -> 400"]
+        WHK["webhooks.rs (127.0.0.1:47821): exact Host allowlist (403), 1 MiB cap (413), constant-time x-md-webhook-secret (vault-first, fail-closed)"]
+    end
+
+    UI -->|"enforced by WebView"| CSP
+    UI <-->|"core:default invoke() only"| IPC
+    UI -->|"EventSource /events (exact Origin)"| SSE
+    SEC --> KC
+    SEC --> FV
+    KC --> RT
+    FV --> RT
+    RT -.->|"Rust-only read_secret_internal"| RLY
+    FV -.->|"webhook_{hook_id} lookup"| WHK
+    KC -.->|"webhook_{hook_id} lookup"| WHK
+    RTR -->|"vault key names only -> router.json"| BND
+    BND -->|"strict import re-validates routerConfig"| RTR
+```
+
+- **Keychain & vault boundary (`src-tauri/src/secrets.rs`):** Prefers the OS keychain (`secret-tool` on Linux, `/usr/bin/security` on macOS) and falls back to `secrets.vault.json` written atomically with `0o600` permissions on Unix. `secrets_list` exposes metadata only; raw values (including `relay_token` and `webhook_<hook_id>`) are read strictly in Rust via `read_secret_internal`.
+- **CSP & capability boundary (`src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`):** Only window `main` receives `core:default`. `script-src` is `'self'` with no unsafe keywords, `connect-src` allows only `'self'` plus `http://127.0.0.1:48125` and `http://localhost:48125`, and `object-src`, `frame-src`, and `frame-ancestors` are `'none'`. Regression-tested by `frontend-upgrade/test/security.test.mjs`.
+- **Loopback HTTP boundaries:**
+  - `events.rs` (`48125`): exact `Host` allowlist (`127.0.0.1:48125`, `localhost:48125`, `127.0.0.1`, `localhost`) and exact `Origin` allowlist (`http://127.0.0.1:5173`, `http://localhost:5173`, `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`), returning `403 Forbidden` on mismatches and `400 Bad Request` on malformed or duplicate headers.
+  - `relay.rs` (`48120`): refuses non-loopback binds (`relay_start`) unless `relay_token` exists in the vault; rejects duplicate `Host`/`Content-Length`/`Authorization` headers and invalid UTF-8 (`400 Bad Request`); requires constant-time `Bearer`/`bearer` auth on non-`/health` routes whenever `relay_token` is configured (`401 Unauthorized`).
+  - `webhooks.rs` (`47821`): exact `Host` allowlist (`403 Forbidden`), `1 MiB` body limit (`413 Payload Too Large`), duplicate header rejection (`400 Bad Request`), and constant-time `x-md-webhook-secret` verification (vault-first, fail-closed).
+- **Bundle & router write boundaries (`src-tauri/src/bundle.rs`, `src-tauri/src/router.rs`):** `bundle.rs` restricts exports and imports to `ALLOWED_TOP_KEYS` (`schemaVersion`, `exportedAt`, `budgets`, `reflections`, `routerConfig`) with `deny_unknown_fields`, a `2 MiB` cap, case-insensitive `SECRET_VALUE_MARKERS` plus forbidden key checks (`api_key`, `relay_token`, `authorization`, etc.), and a Shannon entropy check (`>= 40` chars, upper + lower + digit, entropy `>= 4.6`) on free-form `budgets` values. `router.rs` runs `SECRET_NAME_DENYLIST` on every path and enforces `validate_router_config_strict` (`<= 48` chars, containing `_` or `.`) at both write boundaries (`router_config_write` and `workspace_bundle_import`).
+
+## @rahat010122 — Frontend architecture diagram
+
+```mermaid
+flowchart TB
+    subgraph Shell["App Shell (frontend-upgrade/src/)"]
+        MAIN["main.tsx (rail, sidebar, WorkspaceSwitcher, screen router)"]
+        CMD["CommandPalette.tsx (Ctrl/Cmd+K modal via paletteNavigation.ts)"]
+        ACT["ActivityCenter.tsx + activityCenterLogic.ts (polls event_stream_recent, cap 50)"]
+        STORE["storage.ts (safeGetItem / safeSetItem for non-secret UI prefs)"]
+    end
+
+    subgraph Screens["Core Connected Screens (frontend-upgrade/src/screens/)"]
+        LIVE["LiveDashboard.tsx (EventSource :48125/events, leases, handoffs, flamegraph)"]
+        SWARM["SwarmGraph.tsx (live/replay DAG via swarm_events_replay + swarmGraph.ts)"]
+        GOV["Governor.tsx (breakers, budgets, BM25 reflections, router config, scheduler)"]
+        EVAL["Evals.tsx (eval runs, context benchmarks, comparison, contrastive pick)"]
+        RELAY["RelayChat.tsx + relayChat.ts (relayChatReducer, per-room cache & drafts)"]
+        BND["WorkspaceBundle.tsx (export download + mandatory dry-run import preview)"]
+    end
+
+    subgraph Guards["Client Boundary & Async Safety"]
+        GATE["createRequestGate() (governorEvals.ts): drops stale out-of-order IPC replies"]
+        TAURI["isTauri() + invoke() / listen() (@tauri-apps/api) + desktopIpc.ts camelCase payloads"]
+    end
+
+    subgraph Backend["Rust Desktop Backend"]
+        IPC["src-tauri/src/* Tauri commands & relay:message events"]
+        SSE["events.rs loopback SSE (http://127.0.0.1:48125/events)"]
+    end
+
+    MAIN --> CMD
+    MAIN --> ACT
+    MAIN --> STORE
+    MAIN --> Screens
+    ACT -->|"navigate to targetScreen"| MAIN
+    RELAY --> STORE
+    LIVE --> GATE
+    SWARM --> GATE
+    GOV --> GATE
+    EVAL --> GATE
+    GATE --> TAURI
+    ACT --> TAURI
+    RELAY --> TAURI
+    BND --> TAURI
+    TAURI <--> IPC
+    SSE -->|"text/event-stream"| LIVE
+```
+
+- **Shell & navigation (`frontend-upgrade/src/main.tsx`):** Hosts the left rail, collapsible sidebar, `WorkspaceSwitcher`, `CommandPalette.tsx` (`Ctrl+K` / `Cmd+K`), and `ActivityCenter.tsx` (which normalizes and deduplicates `event_stream_recent` entries in `activityCenterLogic.ts` and routes clicks to `Relay chat`, `Governor`, `Swarm graph`, or `Live dashboard`).
+- **Reducer-isolated relay state (`RelayChat.tsx` + `relayChat.ts`):** `relayChatReducer` keys room lists, message histories, drafts, send flags, errors, and unread counts by `(workspaceId, roomId)` so delayed responses or live `relay:message` events from an inactive room or workspace never overwrite the active view.
+- **Async race protection (`createRequestGate()` in `governorEvals.ts`):** Used by `SwarmGraph.tsx`, `LiveDashboard.tsx`, `Governor.tsx`, `Evals.tsx`, `Vault.tsx`, `WebhookServer.tsx`, `ContextExplorer.tsx`, `TasksBackend.tsx`, `AiTeamBackend.tsx`, `MeetingRoomBackend.tsx`, `OverviewBackend.tsx`, `LspDiagnosticsPanel.tsx`, `peopleController.ts`, and `workspaceController.ts` to invalidate stale in-flight requests on refresh, filter changes, or unmount.
+- **Tauri boundary & safe storage:** Every connected screen checks `isTauri()` before invoking backend commands (browser preview stays explicitly gated), uses `camelCase` payload builders such as `bundleImportPayload()` (`desktopIpc.ts`) for `WorkspaceBundle.tsx`, and reads/writes non-secret UI preferences (`kova-bot-enabled`, `kova-sidebar-hidden`, `kova-relay-sender`) exclusively via `safeGetItem` / `safeSetItem` (`storage.ts`).
 
 ## Continuous quality loop (Saif \u2014 Issue #116 slice)
 

@@ -1,0 +1,626 @@
+{
+  "version": 1,
+  "description": "Deterministic 10-case BM25 reflection retrieval benchmark mirroring src-tauri/src/governor.rs (k1=1.5, b=0.75). Each case places generic same-domain distractors at newer timestamps and later list indices than the exact rare-token technical lesson, plus a cross-domain distractor.",
+  "cases": [
+    {
+      "id": "case-01-git-refname",
+      "domain": "git",
+      "query": "fix error refname custom refs",
+      "expectedLessonId": "ref-01-target",
+      "reflections": [
+        {
+          "id": "ref-01-target",
+          "taskId": "task-git-101",
+          "agentId": "atlas",
+          "domain": "git",
+          "outcome": "fixed",
+          "lesson": "Use %(refname) instead of %(refname:short) in git for-each-ref when matching custom refs under refs/kova/.",
+          "createdAt": 1766650001000
+        },
+        {
+          "id": "ref-01-dist-1",
+          "taskId": "task-git-102",
+          "agentId": "atlas",
+          "domain": "git",
+          "outcome": "fixed",
+          "lesson": "Fix merge conflict error by inspecting staged hunks and retrying git status check.",
+          "createdAt": 1766650002000
+        },
+        {
+          "id": "ref-01-dist-2",
+          "taskId": "task-git-103",
+          "agentId": "atlas",
+          "domain": "git",
+          "outcome": "fixed",
+          "lesson": "Fix detached HEAD error before pushing commits by verifying local branch config.",
+          "createdAt": 1766650003000
+        },
+        {
+          "id": "ref-01-dist-3",
+          "taskId": "task-git-104",
+          "agentId": "atlas",
+          "domain": "git",
+          "outcome": "fixed",
+          "lesson": "Fix hook exit error by checking executable permissions and line endings in repo scripts.",
+          "createdAt": 1766650004000
+        },
+        {
+          "id": "ref-01-dist-4",
+          "taskId": "task-git-105",
+          "agentId": "atlas",
+          "domain": "git",
+          "outcome": "fixed",
+          "lesson": "Fix push rejection error after rebase by fetching upstream updates and reviewing log output.",
+          "createdAt": 1766650005000
+        },
+        {
+          "id": "ref-01-dist-5",
+          "taskId": "task-git-106",
+          "agentId": "atlas",
+          "domain": "rust",
+          "outcome": "fixed",
+          "lesson": "Avoid panic on empty vector indexing when parsing stdout lines.",
+          "createdAt": 1766650006000
+        }
+      ]
+    },
+    {
+      "id": "case-02-rust-e0425",
+      "domain": "rust",
+      "query": "fix rust error E0425 module",
+      "expectedLessonId": "ref-02-target",
+      "reflections": [
+        {
+          "id": "ref-02-target",
+          "taskId": "task-rust-201",
+          "agentId": "atlas",
+          "domain": "rust",
+          "outcome": "fixed",
+          "lesson": "E0425 cannot find value in #[cfg(test)] submodules happens when use super::*; is omitted above the test helper.",
+          "createdAt": 1766650011000
+        },
+        {
+          "id": "ref-02-dist-1",
+          "taskId": "task-rust-202",
+          "agentId": "atlas",
+          "domain": "rust",
+          "outcome": "fixed",
+          "lesson": "Fix rust build error by running cargo check cleanly after updating workspace features.",
+          "createdAt": 1766650012000
+        },
+        {
+          "id": "ref-02-dist-2",
+          "taskId": "task-rust-203",
+          "agentId": "atlas",
+          "domain": "rust",
+          "outcome": "fixed",
+          "lesson": "Fix compiler warning error by removing unused imports and formatting changed files.",
+          "createdAt": 1766650013000
+        },
+        {
+          "id": "ref-02-dist-3",
+          "taskId": "task-rust-204",
+          "agentId": "atlas",
+          "domain": "rust",
+          "outcome": "fixed",
+          "lesson": "Fix serde parse error by validating incoming JSON fields against the expected struct shape.",
+          "createdAt": 1766650014000
+        },
+        {
+          "id": "ref-02-dist-4",
+          "taskId": "task-rust-205",
+          "agentId": "atlas",
+          "domain": "rust",
+          "outcome": "fixed",
+          "lesson": "Fix cargo link error by checking system library paths and retrying clean compilation.",
+          "createdAt": 1766650015000
+        },
+        {
+          "id": "ref-02-dist-5",
+          "taskId": "task-rust-206",
+          "agentId": "atlas",
+          "domain": "git",
+          "outcome": "fixed",
+          "lesson": "Stage only tracked files before running pre-commit format checks.",
+          "createdAt": 1766650016000
+        }
+      ]
+    },
+    {
+      "id": "case-03-tauri-cors",
+      "domain": "security",
+      "query": "fix error CORS preflight origin",
+      "expectedLessonId": "ref-03-target",
+      "reflections": [
+        {
+          "id": "ref-03-target",
+          "taskId": "task-sec-301",
+          "agentId": "sentinel",
+          "domain": "security",
+          "outcome": "fixed",
+          "lesson": "Allowlist tauri://localhost explicitly in CORS Access-Control-Allow-Origin instead of using wildcard credentials.",
+          "createdAt": 1766650021000
+        },
+        {
+          "id": "ref-03-dist-1",
+          "taskId": "task-sec-302",
+          "agentId": "sentinel",
+          "domain": "security",
+          "outcome": "fixed",
+          "lesson": "Fix auth header error by rotating expired local session tokens and checking expiry config.",
+          "createdAt": 1766650022000
+        },
+        {
+          "id": "ref-03-dist-2",
+          "taskId": "task-sec-303",
+          "agentId": "sentinel",
+          "domain": "security",
+          "outcome": "fixed",
+          "lesson": "Fix path validation error by rejecting parent traversal segments before reading files.",
+          "createdAt": 1766650023000
+        },
+        {
+          "id": "ref-03-dist-3",
+          "taskId": "task-sec-304",
+          "agentId": "sentinel",
+          "domain": "security",
+          "outcome": "fixed",
+          "lesson": "Fix log redaction error by masking secret prefixes before persisting diagnostic output.",
+          "createdAt": 1766650024000
+        },
+        {
+          "id": "ref-03-dist-4",
+          "taskId": "task-sec-305",
+          "agentId": "sentinel",
+          "domain": "security",
+          "outcome": "fixed",
+          "lesson": "Fix rate limit error by verifying per-client quota reset timestamps and retrying later.",
+          "createdAt": 1766650025000
+        },
+        {
+          "id": "ref-03-dist-5",
+          "taskId": "task-sec-306",
+          "agentId": "sentinel",
+          "domain": "network",
+          "outcome": "fixed",
+          "lesson": "Verify TLS certificate expiration dates before pinning host endpoints.",
+          "createdAt": 1766650026000
+        }
+      ]
+    },
+    {
+      "id": "case-04-sqlite-busy",
+      "domain": "sqlite",
+      "query": "fix error SQLITE_BUSY WAL timeout",
+      "expectedLessonId": "ref-04-target",
+      "reflections": [
+        {
+          "id": "ref-04-target",
+          "taskId": "task-db-401",
+          "agentId": "atlas",
+          "domain": "sqlite",
+          "outcome": "fixed",
+          "lesson": "Enable PRAGMA journal_mode=WAL and busy_timeout=5000 on connection init to prevent SQLITE_BUSY during parallel ingest.",
+          "createdAt": 1766650031000
+        },
+        {
+          "id": "ref-04-dist-1",
+          "taskId": "task-db-402",
+          "agentId": "atlas",
+          "domain": "sqlite",
+          "outcome": "fixed",
+          "lesson": "Fix schema migration error by applying versioned SQL scripts in order on startup.",
+          "createdAt": 1766650032000
+        },
+        {
+          "id": "ref-04-dist-2",
+          "taskId": "task-db-403",
+          "agentId": "atlas",
+          "domain": "sqlite",
+          "outcome": "fixed",
+          "lesson": "Fix query binding error by checking column counts against prepared statement parameters.",
+          "createdAt": 1766650033000
+        },
+        {
+          "id": "ref-04-dist-3",
+          "taskId": "task-db-404",
+          "agentId": "atlas",
+          "domain": "sqlite",
+          "outcome": "fixed",
+          "lesson": "Fix file permission error on the local database folder before retrying startup checks.",
+          "createdAt": 1766650034000
+        },
+        {
+          "id": "ref-04-dist-4",
+          "taskId": "task-db-405",
+          "agentId": "atlas",
+          "domain": "sqlite",
+          "outcome": "fixed",
+          "lesson": "Fix slow lookup error by adding a composite index matching the timestamp filter column.",
+          "createdAt": 1766650035000
+        },
+        {
+          "id": "ref-04-dist-5",
+          "taskId": "task-db-406",
+          "agentId": "atlas",
+          "domain": "ci",
+          "outcome": "fixed",
+          "lesson": "Cache toolchain artifacts between workflow runs to speed up verification jobs.",
+          "createdAt": 1766650036000
+        }
+      ]
+    },
+    {
+      "id": "case-05-linux-secret-tool",
+      "domain": "linux",
+      "query": "fix error secret-tool stdin hang",
+      "expectedLessonId": "ref-05-target",
+      "reflections": [
+        {
+          "id": "ref-05-target",
+          "taskId": "task-lin-501",
+          "agentId": "atlas",
+          "domain": "linux",
+          "outcome": "fixed",
+          "lesson": "Pipe credentials over stdin when calling secret-tool store so non-interactive shells never hang waiting for TTY input.",
+          "createdAt": 1766650041000
+        },
+        {
+          "id": "ref-05-dist-1",
+          "taskId": "task-lin-502",
+          "agentId": "atlas",
+          "domain": "linux",
+          "outcome": "fixed",
+          "lesson": "Fix socket permission error by checking user group membership and retrying service start.",
+          "createdAt": 1766650042000
+        },
+        {
+          "id": "ref-05-dist-2",
+          "taskId": "task-lin-503",
+          "agentId": "atlas",
+          "domain": "linux",
+          "outcome": "fixed",
+          "lesson": "Fix missing binary error by verifying PATH exports in the non-login shell profile.",
+          "createdAt": 1766650043000
+        },
+        {
+          "id": "ref-05-dist-3",
+          "taskId": "task-lin-504",
+          "agentId": "atlas",
+          "domain": "linux",
+          "outcome": "fixed",
+          "lesson": "Fix locale parsing error by setting LC_ALL=C before invoking line-oriented shell tools.",
+          "createdAt": 1766650044000
+        },
+        {
+          "id": "ref-05-dist-4",
+          "taskId": "task-lin-505",
+          "agentId": "atlas",
+          "domain": "linux",
+          "outcome": "fixed",
+          "lesson": "Fix temp cleanup error by ensuring scratch directories are created under XDG_RUNTIME_DIR.",
+          "createdAt": 1766650045000
+        },
+        {
+          "id": "ref-05-dist-5",
+          "taskId": "task-lin-506",
+          "agentId": "atlas",
+          "domain": "security",
+          "outcome": "fixed",
+          "lesson": "Redact authorization headers before persisting structured application logs.",
+          "createdAt": 1766650046000
+        }
+      ]
+    },
+    {
+      "id": "case-06-ts-ts2322",
+      "domain": "typescript",
+      "query": "fix type error TS2322 readonly tuple",
+      "expectedLessonId": "ref-06-target",
+      "reflections": [
+        {
+          "id": "ref-06-target",
+          "taskId": "task-ts-601",
+          "agentId": "pixel",
+          "domain": "typescript",
+          "outcome": "fixed",
+          "lesson": "TS2322 occurs when a readonly tuple created with as const is returned where a mutable array signature is expected; annotate explicitly.",
+          "createdAt": 1766650051000
+        },
+        {
+          "id": "ref-06-dist-1",
+          "taskId": "task-ts-602",
+          "agentId": "pixel",
+          "domain": "typescript",
+          "outcome": "fixed",
+          "lesson": "Fix type error after refactor by running typecheck across dependent project references.",
+          "createdAt": 1766650052000
+        },
+        {
+          "id": "ref-06-dist-2",
+          "taskId": "task-ts-603",
+          "agentId": "pixel",
+          "domain": "typescript",
+          "outcome": "fixed",
+          "lesson": "Fix import resolution error by aligning tsconfig path aliases with Vite config.",
+          "createdAt": 1766650053000
+        },
+        {
+          "id": "ref-06-dist-3",
+          "taskId": "task-ts-604",
+          "agentId": "pixel",
+          "domain": "typescript",
+          "outcome": "fixed",
+          "lesson": "Fix stale declaration error by cleaning dist output files before rerunning tsc.",
+          "createdAt": 1766650054000
+        },
+        {
+          "id": "ref-06-dist-4",
+          "taskId": "task-ts-605",
+          "agentId": "pixel",
+          "domain": "typescript",
+          "outcome": "fixed",
+          "lesson": "Fix implicit any error by typing callback parameters on exported helper functions.",
+          "createdAt": 1766650055000
+        },
+        {
+          "id": "ref-06-dist-5",
+          "taskId": "task-ts-606",
+          "agentId": "pixel",
+          "domain": "frontend",
+          "outcome": "fixed",
+          "lesson": "Memoize derived selector arrays to avoid redundant component re-renders.",
+          "createdAt": 1766650056000
+        }
+      ]
+    },
+    {
+      "id": "case-07-jsdom-resizeobserver",
+      "domain": "testing",
+      "query": "fix test error ResizeObserver jsdom",
+      "expectedLessonId": "ref-07-target",
+      "reflections": [
+        {
+          "id": "ref-07-target",
+          "taskId": "task-test-701",
+          "agentId": "pixel",
+          "domain": "testing",
+          "outcome": "fixed",
+          "lesson": "Register a lightweight ResizeObserver stub on globalThis in test setup because jsdom omits layout observer APIs.",
+          "createdAt": 1766650061000
+        },
+        {
+          "id": "ref-07-dist-1",
+          "taskId": "task-test-702",
+          "agentId": "pixel",
+          "domain": "testing",
+          "outcome": "fixed",
+          "lesson": "Fix flaky test error by resetting fake timers and clearing mocks between specs.",
+          "createdAt": 1766650062000
+        },
+        {
+          "id": "ref-07-dist-2",
+          "taskId": "task-test-703",
+          "agentId": "pixel",
+          "domain": "testing",
+          "outcome": "fixed",
+          "lesson": "Fix snapshot drift error by reviewing diff output after intentional layout copy updates.",
+          "createdAt": 1766650063000
+        },
+        {
+          "id": "ref-07-dist-3",
+          "taskId": "task-test-704",
+          "agentId": "pixel",
+          "domain": "testing",
+          "outcome": "fixed",
+          "lesson": "Fix async assertion error by awaiting pending promise flushes before checking UI text.",
+          "createdAt": 1766650064000
+        },
+        {
+          "id": "ref-07-dist-4",
+          "taskId": "task-test-705",
+          "agentId": "pixel",
+          "domain": "testing",
+          "outcome": "fixed",
+          "lesson": "Fix fixture load error by resolving sample files relative to the test module path.",
+          "createdAt": 1766650065000
+        },
+        {
+          "id": "ref-07-dist-5",
+          "taskId": "task-test-706",
+          "agentId": "pixel",
+          "domain": "rust",
+          "outcome": "fixed",
+          "lesson": "Use in-memory SQLite connections inside isolated unit test modules.",
+          "createdAt": 1766650066000
+        }
+      ]
+    },
+    {
+      "id": "case-08-ci-inotify",
+      "domain": "ci",
+      "query": "fix error max_user_watches ENOSPC",
+      "expectedLessonId": "ref-08-target",
+      "reflections": [
+        {
+          "id": "ref-08-target",
+          "taskId": "task-ci-801",
+          "agentId": "atlas",
+          "domain": "ci",
+          "outcome": "fixed",
+          "lesson": "Raise fs.inotify.max_user_watches on Linux runners or disable file watching in headless builds to avoid ENOSPC.",
+          "createdAt": 1766650071000
+        },
+        {
+          "id": "ref-08-dist-1",
+          "taskId": "task-ci-802",
+          "agentId": "atlas",
+          "domain": "ci",
+          "outcome": "fixed",
+          "lesson": "Fix runner cache error by checking lockfile hash keys and pruning stale directories.",
+          "createdAt": 1766650072000
+        },
+        {
+          "id": "ref-08-dist-2",
+          "taskId": "task-ci-803",
+          "agentId": "atlas",
+          "domain": "ci",
+          "outcome": "fixed",
+          "lesson": "Fix workflow permission error by declaring minimal contents read scope on the job.",
+          "createdAt": 1766650073000
+        },
+        {
+          "id": "ref-08-dist-3",
+          "taskId": "task-ci-804",
+          "agentId": "atlas",
+          "domain": "ci",
+          "outcome": "fixed",
+          "lesson": "Fix artifact upload error by confirming output paths exist before the final step runs.",
+          "createdAt": 1766650074000
+        },
+        {
+          "id": "ref-08-dist-4",
+          "taskId": "task-ci-805",
+          "agentId": "atlas",
+          "domain": "ci",
+          "outcome": "fixed",
+          "lesson": "Fix flaky job timeout error by pinning single-run flags and checking step logs.",
+          "createdAt": 1766650075000
+        },
+        {
+          "id": "ref-08-dist-5",
+          "taskId": "task-ci-806",
+          "agentId": "atlas",
+          "domain": "linux",
+          "outcome": "fixed",
+          "lesson": "Use atomic temp-file write plus rename when updating local JSON state files.",
+          "createdAt": 1766650076000
+        }
+      ]
+    },
+    {
+      "id": "case-09-vite-node-crypto",
+      "domain": "frontend",
+      "query": "fix bundle error optimizeDeps node:crypto",
+      "expectedLessonId": "ref-09-target",
+      "reflections": [
+        {
+          "id": "ref-09-target",
+          "taskId": "task-fe-901",
+          "agentId": "pixel",
+          "domain": "frontend",
+          "outcome": "fixed",
+          "lesson": "Replace node:crypto imports in renderer code with Web Crypto subtle.digest so Vite optimizeDeps bundles cleanly for browsers.",
+          "createdAt": 1766650081000
+        },
+        {
+          "id": "ref-09-dist-1",
+          "taskId": "task-fe-902",
+          "agentId": "pixel",
+          "domain": "frontend",
+          "outcome": "fixed",
+          "lesson": "Fix CSS layout error by checking flex container overflow rules on narrow viewports.",
+          "createdAt": 1766650082000
+        },
+        {
+          "id": "ref-09-dist-2",
+          "taskId": "task-fe-903",
+          "agentId": "pixel",
+          "domain": "frontend",
+          "outcome": "fixed",
+          "lesson": "Fix bundle size warning error by lazy-loading secondary panels with dynamic import.",
+          "createdAt": 1766650083000
+        },
+        {
+          "id": "ref-09-dist-3",
+          "taskId": "task-fe-904",
+          "agentId": "pixel",
+          "domain": "frontend",
+          "outcome": "fixed",
+          "lesson": "Fix stale cache error after dependency upgrade by clearing build temp directories.",
+          "createdAt": 1766650084000
+        },
+        {
+          "id": "ref-09-dist-4",
+          "taskId": "task-fe-905",
+          "agentId": "pixel",
+          "domain": "frontend",
+          "outcome": "fixed",
+          "lesson": "Fix focus trap error in modal dialog by restoring active element reference on close.",
+          "createdAt": 1766650085000
+        },
+        {
+          "id": "ref-09-dist-5",
+          "taskId": "task-fe-906",
+          "agentId": "pixel",
+          "domain": "typescript",
+          "outcome": "fixed",
+          "lesson": "Avoid non-null assertions on optional parsed IPC response fields.",
+          "createdAt": 1766650086000
+        }
+      ]
+    },
+    {
+      "id": "case-10-http-econnreset",
+      "domain": "network",
+      "query": "fix error ECONNRESET keepAlive retry",
+      "expectedLessonId": "ref-10-target",
+      "reflections": [
+        {
+          "id": "ref-10-target",
+          "taskId": "task-net-1001",
+          "agentId": "atlas",
+          "domain": "network",
+          "outcome": "fixed",
+          "lesson": "Retry idempotent GET once on ECONNRESET caused by an upstream closing a pooled keepAlive socket mid-reuse.",
+          "createdAt": 1766650091000
+        },
+        {
+          "id": "ref-10-dist-1",
+          "taskId": "task-net-1002",
+          "agentId": "atlas",
+          "domain": "network",
+          "outcome": "fixed",
+          "lesson": "Fix DNS lookup error by checking resolver config and retrying transient failures once.",
+          "createdAt": 1766650092000
+        },
+        {
+          "id": "ref-10-dist-2",
+          "taskId": "task-net-1003",
+          "agentId": "atlas",
+          "domain": "network",
+          "outcome": "fixed",
+          "lesson": "Fix proxy routing error by confirming NO_PROXY entries cover local loopback addresses.",
+          "createdAt": 1766650093000
+        },
+        {
+          "id": "ref-10-dist-3",
+          "taskId": "task-net-1004",
+          "agentId": "atlas",
+          "domain": "network",
+          "outcome": "fixed",
+          "lesson": "Fix request timeout error by setting explicit connect and read deadlines on client calls.",
+          "createdAt": 1766650094000
+        },
+        {
+          "id": "ref-10-dist-4",
+          "taskId": "task-net-1005",
+          "agentId": "atlas",
+          "domain": "network",
+          "outcome": "fixed",
+          "lesson": "Fix redirect loop error by capping hop counts and logging resolved response location headers.",
+          "createdAt": 1766650095000
+        },
+        {
+          "id": "ref-10-dist-5",
+          "taskId": "task-net-1006",
+          "agentId": "atlas",
+          "domain": "sqlite",
+          "outcome": "fixed",
+          "lesson": "Use parameterized SQL queries to keep untrusted identifiers out of statement text.",
+          "createdAt": 1766650096000
+        }
+      ]
+    }
+  ]
+}
