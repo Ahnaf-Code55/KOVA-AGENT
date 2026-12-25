@@ -321,9 +321,7 @@ pub fn build_http_request(
 
     let (url, body) = match protocol {
         ApiProtocol::Anthropic => {
-            let key = secret.filter(|s| !s.is_empty()).ok_or_else(|| {
-                "Missing Vault API key for Anthropic route. Save it in Settings → Providers or Vault."
-            })?;
+            let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Vault API key for Anthropic route. Save it in Settings → Providers or Vault.")?;
             headers.push(("x-api-key".into(), key.to_string()));
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
             (
@@ -338,9 +336,7 @@ pub fn build_http_request(
             )
         }
         ApiProtocol::Gemini => {
-            let key = secret.filter(|s| !s.is_empty()).ok_or_else(|| {
-                "Missing Vault API key for Gemini route. Save it in Settings → Providers or Vault."
-            })?;
+            let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Vault API key for Gemini route. Save it in Settings → Providers or Vault.")?;
             if route
                 .model
                 .bytes()

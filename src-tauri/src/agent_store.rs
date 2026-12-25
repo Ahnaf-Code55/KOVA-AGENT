@@ -402,10 +402,9 @@ pub fn verify_session_chain(
 ) -> Result<ChainVerification, String> {
     let events = list_events(conn, session_id)?;
     let mut expected_prev = GENESIS_HASH.to_string();
-    let mut expected_seq = 1i64;
     let mut expected_parent: Option<i64> = None;
 
-    for ev in &events {
+    for (expected_seq, ev) in (1i64..).zip(&events) {
         let recomputed = compute_entry_hash(
             &ev.session_id,
             ev.seq,
@@ -428,7 +427,6 @@ pub fn verify_session_chain(
         }
         expected_prev = ev.entry_hash.clone();
         expected_parent = Some(ev.seq);
-        expected_seq += 1;
     }
 
     Ok(ChainVerification {

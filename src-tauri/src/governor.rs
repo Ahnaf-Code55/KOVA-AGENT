@@ -765,6 +765,16 @@ mod tests {
                 created_at: 2,
             },
         ];
+        let mut entries = entries;
+        entries.push(ReflectionEntry {
+            id: "3".into(),
+            task_id: "t3".into(),
+            agent_id: "a".into(),
+            domain: "git".into(),
+            outcome: "win".into(),
+            lesson: "Check git stash create exit status before falling back".into(),
+            created_at: 3,
+        });
         let hits = filter_reflections(entries, Some("stash exit"), Some("rust"), 5);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "1");
