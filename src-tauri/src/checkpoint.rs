@@ -849,24 +849,27 @@ mod tests {
     #[test]
     fn checkpoint_diff_preserves_unicode_and_whitespace_paths() {
         let dir = init_temp_repo("kova-cp-diff-paths");
-        // All of these are C-quoted by git's default (`-z`-less) format and were
-        // returned under the wrong name before Issue #253.
-        let names = [
-            "résumé.txt",     // non-ASCII -> "r\303\251sum\303\251.txt"
-            "বাংলা.txt", // Bengali
-            " leading.txt",     // leading space must survive
-            "tab\tname.txt",    // tab inside the filename
-            "plain.txt",
-        ];
-        for n in names {
-            fs::write(dir.join(n), "v1\n").expect("write");
+        // Non-ASCII names are C-quoted by git's default format and used to come
+        // back as "r\303\251sum\303\251.txt" (Issue #253).
+        let mut names: Vec<&str> = vec!["résumé.txt", "বাংলা.txt"];
+        // Whitespace in filenames is Unix-only here: a tab (0x09) is a control
+        // character and is not a legal Windows filename, and leading spaces are
+        // mangled by parts of the Win32 layer.
+        if cfg!(unix) {
+            names.push(" leading.txt");
+            names.push("tab\tname.txt");
+        }
+        names.push("plain.txt");
+
+        for n in &names {
+            fs::write(dir.join(*n), "v1\n").expect("write");
         }
         git_run(&dir, &["add", "-A"]);
         git_run(&dir, &["commit", "-q", "-m", "init"]);
         let cp = checkpoint_save(Some("base".into()), Some(dir.to_string_lossy().to_string()))
             .expect("save");
 
-        for n in names.iter().take(4) {
+        for n in names.iter().filter(|n| **n != "plain.txt") {
             fs::write(dir.join(*n), "v2\n").expect("edit");
         }
         fs::remove_file(dir.join("plain.txt")).expect("rm");
@@ -874,9 +877,9 @@ mod tests {
 
         let d = checkpoint_diff(cp.id.clone(), Some(dir.to_string_lossy().to_string()))
             .expect("diff");
-        assert_eq!(d.file_count, 5, "four edits plus one deletion");
+        assert_eq!(d.file_count, names.len(), "every edited file plus the deletion");
         let paths: Vec<&str> = d.files.iter().map(|f| f.path.as_str()).collect();
-        for n in names.iter().take(4) {
+        for n in names.iter().filter(|n| **n != "plain.txt") {
             assert!(paths.contains(n), "path {n:?} came back mangled; got {paths:?}");
         }
         assert!(paths.contains(&"plain.txt"), "deleted plain.txt missing: {paths:?}");
@@ -884,8 +887,10 @@ mod tests {
         // Statuses still resolve when the key is a raw (possibly odd) path.
         let by_path: HashMap<&str, &str> =
             d.files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect();
+        if cfg!(unix) {
+            assert_eq!(by_path.get(" leading.txt"), Some(&"modified"), "{by_path:?}");
+        }
         assert_eq!(by_path.get("résumé.txt"), Some(&"modified"), "{by_path:?}");
-        assert_eq!(by_path.get(" leading.txt"), Some(&"modified"), "{by_path:?}");
         assert_eq!(by_path.get("plain.txt"), Some(&"deleted"), "{by_path:?}");
     }
 
