@@ -126,7 +126,7 @@ fn trusted_repos_path() -> Result<PathBuf, String> {
     Ok(base.join("kova-agent").join("trusted-repos.json"))
 }
 
-fn read_trusted_repos() -> Result<Vec<String>, String> {
+pub(crate) fn read_trusted_repos() -> Result<Vec<String>, String> {
     let path = trusted_repos_path()?;
     let val = read_json_value(&path, json!({ "repos": [] }))?;
     let arr = required_json_field(&val, &path, "repos")?;
@@ -319,7 +319,7 @@ pub struct WorktreeInfo {
     pub branch: String,
 }
 
-fn resolve_trusted_repo_with_list(
+pub(crate) fn resolve_trusted_repo_with_list(
     repo_cwd: Option<String>,
     trusted: &[String],
 ) -> Result<PathBuf, String> {
@@ -362,7 +362,7 @@ fn ensure_worktree_root_contained(repo_dir: &Path, create: bool) -> Result<PathB
     Ok(canon_root)
 }
 
-fn strip_windows_verbatim(path: &Path) -> PathBuf {
+pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
     let stripped = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")

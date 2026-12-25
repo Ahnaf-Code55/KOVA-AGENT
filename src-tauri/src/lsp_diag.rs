@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 const MAX_DIAGNOSTICS: usize = 60;
@@ -388,39 +388,22 @@ fn run_python_diag(root: &Path) -> Option<(String, bool, Vec<LspDiagnostic>)> {
     None
 }
 
-/// Runs available local compiler checks (`rust`, `ts`, `python`, or `all`) and
-/// returns normalized line-accurate diagnostics (capped at 60 items).
-#[tauri::command]
-pub fn harness_lsp_diagnostics(
+fn run_lsp_diagnostics_with_trusted(
     repo_cwd: Option<String>,
     lang: Option<String>,
     file_filter: Option<String>,
     severity_filter: Option<String>,
+    trusted: &[String],
 ) -> Result<LspDiagnosticsReport, String> {
-    let root = match repo_cwd {
-        Some(ref raw) if !raw.trim().is_empty() => {
-            fs::canonicalize(raw.trim()).map_err(|e| format!("invalid repo_cwd: {e}"))?
-        }
-        _ => std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?,
-    };
+    // Subprocess trust gate (#198): `cargo check` (build.rs), `node tsc`,
+    // `ruff`, and `pyright` can execute repo-controlled config/build code, so
+    // require explicit allowlisting in `trusted-repos.json` just like `harness_verify`.
+    let root = crate::harness::resolve_trusted_repo_with_list(repo_cwd, trusted)?;
     // Windows: fs::canonicalize returns verbatim paths (`\\?\C:\...`) which
     // break child tools that realpath their arguments (node/tsc dies with
     // EISDIR on 'C:' and produces no diagnostics). Strip the prefix so
     // subprocesses (cargo/node/ruff) receive ordinary absolute paths.
-    let root = {
-        let s = root.to_string_lossy();
-        let stripped = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{rest}")
-        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-            rest.to_string()
-        } else {
-            s.to_string()
-        };
-        PathBuf::from(stripped)
-    };
-    if !root.is_dir() {
-        return Err("repo_cwd is not a directory".to_string());
-    }
+    let root = crate::harness::strip_windows_verbatim(&root);
     let mode = lang.unwrap_or_else(|| "all".to_string()).to_ascii_lowercase();
     let mut tools_run = Vec::new();
     let mut tools_skipped = Vec::new();
@@ -484,6 +467,20 @@ pub fn harness_lsp_diagnostics(
     })
 }
 
+/// Runs available local compiler checks (`rust`, `ts`, `python`, or `all`) ONLY
+/// inside explicitly trusted repositories (`trusted-repos.json`), returning
+/// normalized line-accurate diagnostics capped at 60 items.
+#[tauri::command]
+pub fn harness_lsp_diagnostics(
+    repo_cwd: Option<String>,
+    lang: Option<String>,
+    file_filter: Option<String>,
+    severity_filter: Option<String>,
+) -> Result<LspDiagnosticsReport, String> {
+    let trusted = crate::harness::read_trusted_repos()?;
+    run_lsp_diagnostics_with_trusted(repo_cwd, lang, file_filter, severity_filter, &trusted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +528,25 @@ mod tests {
         let errors_only = filter_diagnostics(excerpt, Some("check.py"), Some("error"));
         assert_eq!(errors_only.len(), 1);
         assert_eq!(errors_only[0].line, 12);
+    }
+
+    #[test]
+    fn lsp_diagnostics_rejects_untrusted_repo_before_spawning_toolchains() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova-lsp-untrusted-{}-{}",
+            std::process::id(),
+            crate::util::now_epoch_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let err = run_lsp_diagnostics_with_trusted(
+            Some(dir.to_string_lossy().to_string()),
+            Some("all".to_string()),
+            None,
+            None,
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("repository is not trusted"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
