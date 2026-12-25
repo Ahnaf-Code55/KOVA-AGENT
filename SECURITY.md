@@ -33,3 +33,15 @@ Audited on 2026-12-23 against `frontend-upgrade/` and `src-tauri/tauri.conf.json
 After retiring legacy Electron (`src/main/` and root Electron packages) on 2026-12-23, `npm audit` (including `npm audit --omit=dev`) reports **0 vulnerabilities** in the repository root, `frontend-upgrade/`, and `relay/`. The relay lockfile also pins `ws` 8.23.4 to clear GHSA-37g9-w4hg-h9qr. The previous advisory history is retained in [the dependency advisory report](docs/DEPENDENCY-ADVISORIES.md).
 
 Run `npm audit` and `npm audit --omit=dev` in the root, `frontend-upgrade/`, and `relay/` after dependency changes. Audit results change as advisories are updated.
+
+## Router, job queue and context review (#173)
+
+Status · Pending owner verification. This checklist records the requested acceptance criteria and does not certify the endpoints.
+
+| Area | Acceptance criteria | Owner |
+| --- | --- | --- |
+| Router | `secretName` contains a vault key name only. The UI and configuration do not accept or persist raw API keys in this field. | @Ahnaf-Code55 and @TRahman2414 |
+| Job queue | Enqueue and list stay scoped to the requested workspace. Payload sizes are bounded. | @Ahnaf-Code55 |
+| Context | Related files and outlines reject parent traversal, absolute paths and paths outside the repository, including symlinks. UI errors do not disclose host paths. | @Ahnaf-Code55 and @TRahman2414 |
+
+Record verification results and the tested commit on #173 before closing it. Report any sensitive findings privately through the channel above and track remediation with the appropriate owner.
