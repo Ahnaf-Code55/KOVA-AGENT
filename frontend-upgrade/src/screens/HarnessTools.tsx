@@ -108,6 +108,7 @@ export default function HarnessTools() {
         : 'Not installed'} {!tool.installed && tool.installHint}</li>)}</ul>
     </section>
     <section className="kova-ops-panel"><h2>Skill drafts</h2>
+      <p>Suggestions use global reflection history. Review each draft for project-specific or sensitive content before saving.</p>
       <button disabled={busy} onClick={() => void run(async () => {
         setDrafts(await invoke<Draft[]>('skills_suggest_from_reflections', { minWins: 2 })); setDraft(null);
         setNotice('Skill suggestions refreshed.');
