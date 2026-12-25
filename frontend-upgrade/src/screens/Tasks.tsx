@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import TasksBackend from './TasksBackend';
+import type { ReportTask } from '../reportTasks';
 import './work.css';
 import './work-v1.css';
 import { Icon, type WorkIconName } from './work-icons';
@@ -20,7 +21,7 @@ import elenaPhoto from '../assets/avatars/elena.png';
 import rafiPhoto from '../assets/avatars/rafi.png';
 
 export type Workspace = 'company' | 'personal';
-export type TasksScreenProps = { workspace: Workspace; workspaceId?: string | null };
+export type TasksScreenProps = { workspace: Workspace; workspaceId?: string | null; onPreviewTasksChange?: (tasks: ReportTask[]) => void };
 
 type Status = 'todo' | 'progress' | 'review' | 'done';
 type ProgressItem = { id: string; label: string; done: boolean };
@@ -589,7 +590,7 @@ function TaskCreateDialog({
   );
 }
 
-function TasksDemo({ workspace }: TasksScreenProps) {
+function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
   const isCompany = workspace === 'company';
   const areas = isCompany ? COMPANY_AREAS : PERSONAL_AREAS;
   const areaHeading = isCompany ? 'DEPARTMENTS' : 'LISTS';
@@ -599,6 +600,7 @@ function TasksDemo({ workspace }: TasksScreenProps) {
   const subtitle = isCompany ? 'Track assignments across departments' : 'Track your own private tasks and reminders';
 
   const [tasks, setTasks] = useState<Task[]>(() => makeTasks(workspace));
+  useEffect(() => { onPreviewTasksChange?.(tasks); }, [tasks, onPreviewTasksChange]);
   const [view, setView] = useState<'board' | 'list'>('board');
   const [filterArea, setFilterArea] = useState('all');
   const [filterAssignee, setFilterAssignee] = useState('all');

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import PeopleBackend from './PeopleBackend';
+import CommunicationActions from './CommunicationActions';
 import AiTeam from './AiTeam';
 import './people.css';
 import './people-v1.css';
@@ -586,40 +587,12 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
               </div>
             </div>
           </div>
-          <div className="people-chat-actions">
-            <button
-              type="button"
-              className="people-btn"
-              onClick={() =>
-                setNotice('Voice calling is a visual demo only — no external call is placed.')
-              }
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
-              </svg>
-              Call
-            </button>
-            <button
-              type="button"
-              className="people-btn primary"
-              aria-expanded={profileOpen}
-              onClick={() => {
-                setProfileId(profileOpen ? null : workspace + ':' + active.id);
-              }}
-            >
-              View profile
-            </button>
-            <button
-              type="button"
-              className="people-btn icon-only"
-              aria-label="More conversation options"
-              onClick={() =>
-                setNotice('More conversation options are not connected in this local demo.')
-              }
-            >
-              •••
-            </button>
-          </div>
+          <CommunicationActions
+            context={active.isGroup ? 'Team profile' : 'Profile'}
+            members={active.isGroup ? [] : [active]}
+            contextExpanded={profileOpen} onContext={() => setProfileId(profileOpen ? null : workspace + ':' + active.id)}
+            actions={[{ label: 'Call (preview)', run: () => setNotice('Voice calling is a visual demo only — no external call is placed.') }]}
+          />
         </header>
 
         <div className="people-thread" role="log" aria-live="polite">

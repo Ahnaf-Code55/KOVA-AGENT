@@ -8,6 +8,7 @@ import { safeGetItem, safeSetItem } from '../storage';
 import { demoGroupMembers, type Workspace } from './People';
 import { demoGroupAgents } from './AiTeam';
 import RelayChat from './RelayChat';
+import CommunicationActions from './CommunicationActions';
 import './groups.css';
 
 const memberKey = (member: GroupMember) => member.kind + ':' + member.id;
@@ -129,9 +130,10 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
       </aside>
       <section className="group-conversation">
         {current ? <>
-          <header><h2>{current.name}</h2><p>{current.members.length
-            ? current.members.map(member => member.name + (member.kind === 'agent' ? ' · Agent' : '')).join(', ')
-            : 'No listed members.'}</p></header>
+          <header className="group-conversation-head">
+            <div><h2>{current.name}</h2><p>Group conversation</p></div>
+            <CommunicationActions context="Members" members={current.members.map(member => ({ name: member.name, isAgent: member.kind === 'agent' }))} />
+          </header>
           {desktop ? <RelayChat key={current.id} workspaceId={workspaceId} fixedRoom={current.roomId} /> : <>
             <div className="group-messages" role="log" aria-label="Preview messages">
               {current.messages.map((text, index) => <p key={index}><strong>You</strong> {text}</p>)}

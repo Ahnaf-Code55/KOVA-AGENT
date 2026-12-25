@@ -17,6 +17,7 @@ import {
 } from '../meetings';
 import type { MeetingRecord } from '../meetings';
 import { createRequestGate } from '../governorEvals';
+import CommunicationActions from './CommunicationActions';
 import './people.css';
 import './people-v1.css';
 
@@ -352,9 +353,8 @@ export default function MeetingRoomBackend({
             </div>
             <p className="people-meet-sub">Created {formatMeetingTime(selected.createdAt)}</p>
           </div>
-          <div className="people-chat-actions">
-            <button type="button" className="people-btn" onClick={refresh} disabled={loading}>Refresh</button>
-          </div>
+          <CommunicationActions context="Participants" members={selected.participants.map(name => ({ name }))}
+            actions={loading ? [] : [{ label: 'Refresh meetings', run: refresh }]} />
         </header>
 
         <div className="people-meeting-panel">

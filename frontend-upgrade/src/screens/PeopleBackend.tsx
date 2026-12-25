@@ -12,6 +12,7 @@ import {
 } from '../comms';
 import type { CommsChannel } from '../comms';
 import { createPeopleController, recordKey } from '../peopleController';
+import CommunicationActions from './CommunicationActions';
 import './people.css';
 import './people-v1.css';
 
@@ -209,11 +210,11 @@ export default function PeopleBackend({
               </div>
             </div>
           </div>
-          <div className="people-chat-actions">
-            <button type="button" className="people-btn" onClick={() => void controller.refreshContacts()} disabled={peopleLoading}>Refresh</button>
-            <button type="button" className="people-btn primary" aria-expanded={profileOpen}
-              onClick={() => setProfileKey(profileOpen ? null : recordKey(selected.workspaceId, selected.id))}>View profile</button>
-          </div>
+          <CommunicationActions context="Profile" members={[selected]}
+            contextExpanded={profileOpen} onContext={() => setProfileKey(profileOpen ? null : recordKey(selected.workspaceId, selected.id))}
+            onAdd={() => { if (!adding) controller.toggleAdding(); }}
+            actions={[{ label: 'Refresh contacts', run: () => { if (!peopleLoading) void controller.refreshContacts(); } }]}
+          />
         </header>
 
         <div className="people-thread" role="log" aria-live="polite">

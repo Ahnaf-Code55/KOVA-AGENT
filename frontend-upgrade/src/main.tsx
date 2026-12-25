@@ -24,7 +24,9 @@ import './tokens.css';
 import './style.css';
 import './shell.css';
 import './polish.css';
+import './branched-sidebar.css';
 import HomeComposer from './HomeComposer';
+import BranchedMenu, { type BranchedMenuItem } from './components/BranchedMenu';
 import FloatingAgent from './FloatingAgent';
 import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
@@ -33,19 +35,33 @@ import kovaLogo from './assets/kova-logo.png';
 import './screens/settings.css';
 import People from './screens/People';
 import Report from './screens/Report';
+import { operationCards } from './screens/Operations';
+import type { ReportTask } from './reportTasks';
 import MeetingRoom from './screens/MeetingRoom';
 import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
+import TeamActivity from './screens/TeamActivity';
 
 type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
   'KOVA Agent': 'home', 'Report': 'file-text', 'Relay chat': 'message',
-  'People': 'user', 'Agents': 'sparkle', 'Groups': 'users', 'Meetings': 'calendar',
+  'People': 'user', 'Agents': 'sparkle', 'Groups': 'users', 'Meetings': 'calendar', 'Team Activity': 'users',
   'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
   'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
 };
+const menuGroups: { label: string; icon: WorkIconName; pages: string[] }[] = [
+  { label: 'Workspace', icon: 'home', pages: ['KOVA Agent', 'Report', 'Workspace settings'] },
+  { label: 'Communications', icon: 'message', pages: ['Team Activity'] },
+  { label: 'Work', icon: 'check-square', pages: ['Tasks', 'AI Team', 'Jobs', 'Context explorer', 'Swarm graph'] },
+  { label: 'Operations', icon: 'activity', pages: operationCards.map(card => card.page) },
+];
 const sections = Object.keys(pageIcons);
+const menuItems: BranchedMenuItem[] = menuGroups.map(group => group.label === 'Communications'
+  ? { label: group.label, value: 'Team Activity' } : ({
+  label: group.label,
+  children: group.pages.map(page => ({ value: page, label: page === 'Workspace settings' ? 'Settings' : page, icon: <PageIcon name={pageIcons[page]} size={16} /> })),
+}));
 const paths: Record<string, string> = {
   home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
   chat: 'M4 5h16v11H9l-5 4z',
@@ -60,6 +76,7 @@ function Icon({ name }: { name: string }) {
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
+  const [previewTasks,setPreviewTasks] = useState<ReportTask[] | null>(null);
   const available = isTauri();
   const [section,setSection] = useState('KOVA Agent');
   const [menu,setMenu] = useState(false);
@@ -70,6 +87,7 @@ function App() {
     safeSetItem('kova-bot-enabled', String(enabled));
   }
   const [sidebarHidden,setSidebarHidden] = useState(() => safeGetItem('kova-sidebar-hidden') === 'true');
+  const [revealGroup,setRevealGroup] = useState<number | null>(null);
   const [paletteOpen,setPaletteOpen] = useState(false);
   const [paletteStatus,setPaletteStatus] = useState('');
   const [shortcutsOpen,setShortcutsOpen] = useState(false);
@@ -133,26 +151,28 @@ function App() {
   return <div className="app" data-sidebar-hidden={sidebarHidden}>
     <a className="skip-link" href="#kova-main-content">Skip to content</a>
     <nav className="app-rail" aria-label="KOVA navigation">
-      {sidebarHidden && <button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>}
+      {sidebarHidden && <button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setRevealGroup(null);setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>}
       <WorkspaceSwitcher onChange={selected => {
-        if (workspaceId !== selected.id) setHomeDraft('');
+        if (workspaceId !== selected.id) { setHomeDraft(''); setPreviewTasks(null); }
         setWorkspaceId(selected.id);
         setWorkspace(selected.kind);
       }} />
       {sidebarHidden && <div className="rail-pages">
-        {sections.map(page => <button key={page} title={page} aria-label={page} aria-current={section === page ? 'page' : undefined} onClick={() => setSection(page)}><PageIcon name={pageIcons[page]} size={19}/></button>)}
+        {menuGroups.map((group, index) => <button key={group.label} title={group.label} aria-label={`Open ${group.label} menu`}
+          onClick={() => { if (group.label === 'Communications') setSection('Team Activity'); setRevealGroup(index); setSidebarHidden(false); safeSetItem('kova-sidebar-hidden', 'false'); }}>
+          <PageIcon name={group.icon} size={19}/>
+        </button>)}
       </div>}
       <div className="rail-bottom"><button title="Search pages" aria-label="Search pages" onClick={()=>setPaletteOpen(true)}><Icon name="search"/></button>
       <div className="profile rail-profile"><button title="Profile" aria-label="Profile" aria-expanded={menu} onClick={()=>setMenu(!menu)}><span className="rail-avatar"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span></button>{menu && <div className="menu"><strong>KOVA Agent</strong><button onClick={()=>{changeBot(!botEnabled);setMenu(false);}}>{botEnabled ? 'Hide agent bot' : 'Show agent bot'}</button><button onClick={()=>{setSection('Workspace settings');setMenu(false)}}>Workspace settings</button></div>}</div></div>
     </nav>
     <aside className="app-sidebar" id="kova-sidebar" hidden={sidebarHidden}>
-      <div className="sidebar-brand"><div><strong>KOVA</strong><span>Agent workspace</span></div><button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
+      <div className="sidebar-brand"><div><strong>KOVA</strong><span>Agent workspace</span></div><button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setRevealGroup(null);setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
       <div className="sidebar-scroll">
-        <nav aria-label="KOVA sections">
-          {sections.map(page=><button key={page} className="sidebar-item" aria-current={section===page?'page':undefined} onClick={()=>setSection(page)}>
-            <PageIcon name={pageIcons[page]} size={18} strokeWidth={1.6}/><span>{page}</span>
-          </button>)}
-        </nav>
+        <BranchedMenu items={menuItems} defaultOpen={[0]} active={section} revealGroup={revealGroup}
+          onSelect={setSection} color="var(--shell-ink)" accentColor="var(--shell-mark)" lineColor="var(--shell-line)"
+          width={240} rowHeight={32} indent={18} trunk={3} radius={5} lineWidth={1.5} fontSize={12}
+          drawDuration={400} foldDuration={300} />
       </div>
     </aside>
     <div className="shell-content">
@@ -177,8 +197,8 @@ function App() {
         <WorkspaceBundle />
       </div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
-      {section === 'Live dashboard' && <LiveDashboard key={`live-${refreshTick}`} />}
-      {section === 'Swarm graph' && <SwarmGraph key={`swarm-${refreshTick}`} />}
+      {section === 'Live dashboard' && <LiveDashboard />}
+      {section === 'Team Activity' && <TeamActivity onNavigate={setSection} />}
       {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}
       {section === 'Groups' && <Groups key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
@@ -190,12 +210,12 @@ function App() {
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Report'}>
-        {section === 'Report' && <Report workspaceId={workspaceId} onNavigate={setSection} />}
+        {section === 'Report' && <Report workspaceId={workspaceId} previewTasks={previewTasks} onNavigate={setSection} />}
       </div>
       <div hidden={section !== 'People'}><People key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
       {section === 'Agents' && <People key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} mode="agents" />}
       <div hidden={section !== 'Meetings'}><MeetingRoom key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
-      <div hidden={section !== 'Tasks'}><Tasks key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
+      <div hidden={section !== 'Tasks'}><Tasks key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onPreviewTasksChange={setPreviewTasks} /></div>
       <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => setSection('Tasks')} /></div>
     </div>
     {section==='KOVA Agent' && <main className="agent-home chat-home">

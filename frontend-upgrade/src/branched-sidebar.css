@@ -1,0 +1,4 @@
+.sidebar-scroll .branched-menu__head { padding: 10px 4px 10px 0; }
+.sidebar-scroll .branched-menu__item { gap: 6px; padding-left: calc(var(--bm-indent) + 4px); padding-right: 3px; }
+.sidebar-scroll .branched-menu__item:focus-visible,
+.sidebar-scroll .branched-menu__head:focus-visible { outline: 2px solid var(--focus); }
