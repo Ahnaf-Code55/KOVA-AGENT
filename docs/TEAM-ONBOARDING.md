@@ -21,7 +21,7 @@ Read this once when you join and you'll have the full picture in 2 minutes.
 ## Team Lanes (Stay in Your Lane)
 | Member | Role | Primary Folders |
 | --- | --- | --- |
-| **`@Ahnaf-Code55`** | Backend & Agent Harness Lead | `src-tauri/`, `docs/BACKEND-API.md`, `.github/`, releases |
+| **`@Ahnaf-Code55`** | Backend, Agent Harness, Context Engine & Releases Lead | `src-tauri/`, `docs/BACKEND-API.md`, `.github/`, releases |
 | **`@TRahman2414`** | Frontend UI & Security Lead | `frontend-upgrade/`, `SECURITY.md` |
 | **`@rahat010122`** | Frontend UI | `frontend-upgrade/` (Relay Chat, Governor, Evals, Polish — Issue #18) |
 | **`@hsaif2208-a11y`** | Skills/Evals Lab & Automations | `skills/`, `evals/`, `automations/`, `docs/DESKTOP-CONTROL.md` (Issue #4) |
