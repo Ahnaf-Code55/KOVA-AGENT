@@ -17,6 +17,18 @@ import {
   validateSyntaxContent,
 } from '../contextExplorer';
 import type { OutlineResult, RelatedFilesResult, SyntaxCheckResult } from '../contextExplorer';
+import {
+  FS_DIR_DISPLAY_LIMIT,
+  parseConfigObject,
+  parseDirEntries,
+  parseStatInfo,
+  stringifyConfig,
+  validateConfigPatchText,
+  validateFileWriteContent,
+  validateFsPath,
+} from '../fileBrowser';
+import type { DirEntryInfo, StatInfo } from '../fileBrowser';
+import { capList } from '../stressLimits';
 import { createRequestGate, formatBytes } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
@@ -27,7 +39,7 @@ import './ops.css';
 import './ops-v1.css';
 import './contextExplorer.css';
 
-type TabId = 'graph' | 'outline' | 'syntax' | 'preview' | 'diagnostics';
+type TabId = 'graph' | 'outline' | 'syntax' | 'preview' | 'diagnostics' | 'files';
 
 const TABS: { id: TabId; label: string; icon: 'layers' | 'file-text' | 'check-square' }[] = [
   { id: 'graph', label: 'Dependency graph', icon: 'layers' },
@@ -35,6 +47,7 @@ const TABS: { id: TabId; label: string; icon: 'layers' | 'file-text' | 'check-sq
   { id: 'syntax', label: 'Syntax gate', icon: 'check-square' },
   { id: 'preview', label: 'Project context', icon: 'file-text' },
   { id: 'diagnostics', label: 'Compiler diagnostics', icon: 'check-square' },
+  { id: 'files', label: 'Files & config', icon: 'file-text' },
 ];
 
 const EXTENSIONS = ['rs', 'ts', 'tsx', 'js', 'jsx', 'py', 'json'];
@@ -536,6 +549,247 @@ function SyntaxGatePanel() {
   );
 }
 
+function FilesConfigPanel() {
+  const [dir, setDir] = useState('');
+  const [loadedDir, setLoadedDir] = useState('');
+  const [entries, setEntries] = useState<DirEntryInfo[]>([]);
+  const [totalEntries, setTotalEntries] = useState(0);
+  const [selectedPath, setSelectedPath] = useState('');
+  const [stat, setStat] = useState<StatInfo | null>(null);
+  const [content, setContent] = useState('');
+  const [originalContent, setOriginalContent] = useState('');
+  const [listBusy, setListBusy] = useState(false);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [formError, setFormError] = useState('');
+  const [configText, setConfigText] = useState('');
+  const [configBusy, setConfigBusy] = useState(false);
+  const [configError, setConfigError] = useState('');
+  const [configNotice, setConfigNotice] = useState('');
+  const dirGate = useRef(createRequestGate());
+  const fileGate = useRef(createRequestGate());
+  const configGate = useRef(createRequestGate());
+
+  useEffect(() => () => {
+    dirGate.current.invalidate();
+    fileGate.current.invalidate();
+    configGate.current.invalidate();
+  }, []);
+
+  async function loadDirectory(target: string) {
+    if (listBusy) return;
+    setFormError('');
+    setError('');
+    setNotice('');
+    let cleanDir: string;
+    try {
+      cleanDir = validateFsPath(target, 'Directory path');
+    } catch (reason) {
+      setFormError(String(reason));
+      return;
+    }
+    const token = dirGate.current.next();
+    setListBusy(true);
+    try {
+      const raw = await invoke<unknown>('fs_list_dir', { dir: cleanDir });
+      if (!dirGate.current.isCurrent(token)) return;
+      const parsed = parseDirEntries(raw);
+      const bounded = capList(parsed, FS_DIR_DISPLAY_LIMIT);
+      setEntries(bounded.items);
+      setTotalEntries(bounded.total);
+      setLoadedDir(cleanDir);
+      setDir(cleanDir);
+      setNotice(`Loaded ${bounded.total} ${bounded.total === 1 ? 'entry' : 'entries'} from ${cleanDir}.`);
+    } catch (reason) {
+      if (!dirGate.current.isCurrent(token)) return;
+      setEntries([]);
+      setTotalEntries(0);
+      setLoadedDir('');
+      setError(`Could not list directory: ${String(reason)}`);
+    } finally {
+      if (dirGate.current.isCurrent(token)) setListBusy(false);
+    }
+  }
+
+  async function openFile(target: string) {
+    if (fileBusy) return;
+    setFormError('');
+    setError('');
+    setNotice('');
+    let cleanPath: string;
+    try {
+      cleanPath = validateFsPath(target, 'File path');
+    } catch (reason) {
+      setFormError(String(reason));
+      return;
+    }
+    const token = fileGate.current.next();
+    setFileBusy(true);
+    try {
+      const [rawContent, rawStat] = await Promise.all([
+        invoke<unknown>('fs_read_text', { path: cleanPath }),
+        invoke<unknown>('fs_stat', { path: cleanPath }),
+      ]);
+      if (!fileGate.current.isCurrent(token)) return;
+      if (typeof rawContent !== 'string') throw new Error('The backend returned non-text file content.');
+      setStat(parseStatInfo(rawStat));
+      setSelectedPath(cleanPath);
+      setContent(rawContent);
+      setOriginalContent(rawContent);
+      setNotice(`Opened ${cleanPath}.`);
+    } catch (reason) {
+      if (!fileGate.current.isCurrent(token)) return;
+      setError(`Could not open file: ${String(reason)}`);
+    } finally {
+      if (fileGate.current.isCurrent(token)) setFileBusy(false);
+    }
+  }
+
+  async function saveFile() {
+    if (fileBusy || !selectedPath) return;
+    setError('');
+    setNotice('');
+    let cleanContent: string;
+    let cleanPath: string;
+    try {
+      cleanPath = validateFsPath(selectedPath, 'File path');
+      cleanContent = validateFileWriteContent(content);
+    } catch (reason) {
+      setFormError(String(reason));
+      return;
+    }
+    setFormError('');
+    const token = fileGate.current.next();
+    setFileBusy(true);
+    try {
+      await invoke('fs_write_text', { path: cleanPath, content: cleanContent });
+      const rawStat = await invoke<unknown>('fs_stat', { path: cleanPath });
+      if (!fileGate.current.isCurrent(token)) return;
+      setStat(parseStatInfo(rawStat));
+      setOriginalContent(cleanContent);
+      setNotice(`Saved ${cleanPath} to disk.`);
+    } catch (reason) {
+      if (fileGate.current.isCurrent(token)) setError(`Could not save file: ${String(reason)}`);
+    } finally {
+      if (fileGate.current.isCurrent(token)) setFileBusy(false);
+    }
+  }
+
+  async function loadConfig() {
+    if (configBusy) return;
+    setConfigError('');
+    setConfigNotice('');
+    const token = configGate.current.next();
+    setConfigBusy(true);
+    try {
+      const raw = await invoke<unknown>('config_read');
+      if (!configGate.current.isCurrent(token)) return;
+      setConfigText(stringifyConfig(parseConfigObject(raw)));
+      setConfigNotice('Loaded config.json.');
+    } catch (reason) {
+      if (configGate.current.isCurrent(token)) setConfigError(`Could not read config: ${String(reason)}`);
+    } finally {
+      if (configGate.current.isCurrent(token)) setConfigBusy(false);
+    }
+  }
+
+  async function saveConfig(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (configBusy) return;
+    setConfigError('');
+    setConfigNotice('');
+    let patch: Record<string, unknown>;
+    try {
+      patch = validateConfigPatchText(configText);
+    } catch (reason) {
+      setConfigError(String(reason));
+      return;
+    }
+    const token = configGate.current.next();
+    setConfigBusy(true);
+    try {
+      const raw = await invoke<unknown>('config_write', { patch });
+      if (!configGate.current.isCurrent(token)) return;
+      setConfigText(stringifyConfig(parseConfigObject(raw)));
+      setConfigNotice('Config patch merged and audited. Typed settings must be changed in Workspace settings.');
+    } catch (reason) {
+      if (configGate.current.isCurrent(token)) setConfigError(`Could not write config: ${String(reason)}`);
+    } finally {
+      if (configGate.current.isCurrent(token)) setConfigBusy(false);
+    }
+  }
+
+  const dirty = content !== originalContent;
+
+  return <div className="ctx-panel">
+    <section className="kova-ops-panel" aria-labelledby="ctx-files-heading">
+      <div className="kova-ops-head">
+        <div>
+          <h2 id="ctx-files-heading">File browser &amp; editor</h2>
+          <p className="ops-hint">Read and write local files through the Rust filesystem IPC. Paths use your OS permissions; there is no sandbox.</p>
+        </div>
+      </div>
+      <form className="settings-form" onSubmit={event => { event.preventDefault(); void loadDirectory(dir); }} noValidate>
+        <label>Directory path <input value={dir} maxLength={1024} disabled={listBusy} onChange={event => { setDir(event.target.value); setFormError(''); }} placeholder="~/project/src" autoComplete="off" spellCheck={false} /></label>
+        <button type="submit" className="ops-btn ctx-primary" disabled={listBusy || !dir.trim()}>{listBusy ? 'Loading…' : 'Load directory'}</button>
+      </form>
+      <FormError message={formError} />
+      {error && <p role="alert">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+      {loadedDir && <p className="ops-hint">Showing {entries.length} of {totalEntries} entries in <code>{loadedDir}</code>. Folders first; “..” navigation is blocked.</p>}
+      {totalEntries > entries.length && <p className="ops-hint">Only the first {entries.length} entries are listed; narrow the directory to see the rest.</p>}
+      {entries.length ? <ul className="ctx-path-list" aria-label={`Entries in ${loadedDir}`}>
+        {entries.map(entry => <li key={entry.path}>
+          <button type="button" onClick={() => { if (entry.isDir) void loadDirectory(entry.path); else void openFile(entry.path); }} disabled={listBusy || fileBusy}>
+            <Icon name={entry.isDir ? 'folder' : 'file-text'} size={14} />
+            {entry.isDir ? 'Open folder' : 'Open file'}: {entry.name}{!entry.isDir && ` · ${formatBytes(entry.size)}`}
+          </button>
+        </li>)}
+      </ul> : loadedDir && <p className="ops-hint">This directory has no entries.</p>}
+    </section>
+
+    <section className="kova-ops-panel" aria-labelledby="ctx-editor-heading">
+      <div className="kova-ops-head">
+        <div>
+          <h2 id="ctx-editor-heading">Text file editor</h2>
+          <p className="ops-hint">Writes happen only when you choose Save. Files over 10 MB are rejected; symlink targets are refused by the backend.</p>
+        </div>
+      </div>
+      <div className="settings-form">
+        <label>Selected file <input value={selectedPath} readOnly placeholder="Choose a file from the listing above" /></label>
+        {stat && <span className="ops-hint">{stat.isFile ? 'File' : stat.isDir ? 'Directory' : 'Entry'} · {formatBytes(stat.size)} · {stat.exists ? 'exists' : 'missing'}</span>}
+      </div>
+      <label htmlFor="ctx-file-content">File content</label>
+      <textarea id="ctx-file-content" rows={14} value={content} disabled={fileBusy || !selectedPath} spellCheck={false} onChange={event => { setContent(event.target.value); setError(''); setNotice(''); }} />
+      <div className="kova-ops-row">
+        <button type="button" className="ops-btn ctx-primary" onClick={() => void saveFile()} disabled={fileBusy || !selectedPath || !dirty}>{fileBusy ? 'Saving…' : 'Save file'}</button>
+        {dirty && <span className="ops-hint">Unsaved changes · {formatBytes(new TextEncoder().encode(content).length)}</span>}
+        {!dirty && selectedPath && <span className="ops-hint">No unsaved changes.</span>}
+      </div>
+    </section>
+
+    <section className="kova-ops-panel" aria-labelledby="ctx-config-heading">
+      <div className="kova-ops-head">
+        <div>
+          <h2 id="ctx-config-heading">Core config (config.json)</h2>
+          <p className="ops-hint">Read and deep-merge non-settings top-level keys through <code>config_write</code>. Writes are audited; credential-shaped keys and values are refused, and typed settings must be changed in Workspace settings.</p>
+        </div>
+      </div>
+      <form onSubmit={saveConfig} noValidate>
+        <label htmlFor="ctx-config-text">Config JSON patch</label>
+        <textarea id="ctx-config-text" rows={12} value={configText} disabled={configBusy} spellCheck={false} placeholder={'{\n  "ui": { "density": "compact" }\n}'} onChange={event => { setConfigText(event.target.value); setConfigError(''); setConfigNotice(''); }} />
+        <div className="kova-ops-row">
+          <button type="button" className="ops-btn" disabled={configBusy} onClick={() => void loadConfig()}>{configBusy ? 'Working…' : 'Load config'}</button>
+          <button type="submit" className="ops-btn ctx-primary" disabled={configBusy || !configText.trim()}>Save config patch</button>
+        </div>
+      </form>
+      {configError && <p role="alert">{configError}</p>}
+      {configNotice && <p role="status">{configNotice}</p>}
+    </section>
+  </div>;
+}
+
 export default function ContextExplorer() {
   const available = isTauri();
   const [tab, setTab] = useState<TabId>('graph');
@@ -563,7 +817,7 @@ export default function ContextExplorer() {
           <h1>Context explorer</h1>
           <p>Inspect repository structure, syntax, project context and compiler diagnostics.</p>
         </div>
-        <span className="kova-ops-badge">{tab === 'diagnostics' ? 'Local workspace' : 'Read-only · local files'}</span>
+        <span className="kova-ops-badge">{tab === 'diagnostics' ? 'Local workspace' : tab === 'files' ? 'Local files · explicit writes' : 'Read-only · local files'}</span>
       </header>
 
       {!available ? (
@@ -602,6 +856,7 @@ export default function ContextExplorer() {
             {tab === 'syntax' && <SyntaxGatePanel />}
             {tab === 'preview' && <ContextPreviewPanel />}
             {tab === 'diagnostics' && <LspDiagnosticsPanel />}
+            {tab === 'files' && <FilesConfigPanel />}
           </div>
         </>
       )}
