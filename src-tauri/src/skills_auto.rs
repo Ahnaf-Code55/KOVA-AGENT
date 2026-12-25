@@ -21,6 +21,11 @@ pub struct SkillDraft {
     pub win_count: usize,
     pub relative_path: String,
     pub markdown: String,
+    /// Provenance of the lessons behind this draft. Reflections are currently
+    /// drawn from the *global* reflection store (up to 200 entries) with no
+    /// workspace/repository filter, so users must review before exporting into a
+    /// trusted repository. See issue #231.
+    pub provenance: String,
 }
 
 fn sanitize_slug(raw: &str) -> String {
@@ -111,6 +116,10 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
                 domain,
                 win_count: lessons.len(),
                 markdown,
+                provenance: format!(
+                    "global reflection store ({} winning lesson(s); no workspace/repo filter - review before exporting)",
+                    lessons.len()
+                ),
             });
         }
     }
@@ -122,6 +131,14 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
     drafts
 }
 
+/// Skill suggestions are intentionally **global**: `search_reflections_internal`
+/// reads the shared reflection store (up to 200 entries) with no workspace or
+/// repository filter, so a draft may mix lessons from unrelated projects. Each
+/// `SkillDraft` carries a `provenance` string stating this; callers must surface
+/// it (and the markdown's lesson list) for user review before writing into a
+/// trusted repository. Workspace/repository scoping is tracked as a possible
+/// future enhancement (issue #231) and would require a scoped reflection query
+/// plus frontend payload coordination.
 pub fn suggest_skills_internal(min_wins: usize) -> Result<Vec<SkillDraft>, String> {
     let entries = search_reflections_internal(None, None, 200)?;
     Ok(draft_skill_candidates(&entries, min_wins))
