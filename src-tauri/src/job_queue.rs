@@ -105,12 +105,15 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerJob> {
     })
 }
 
-fn fetch_job(conn: &Connection, id: i64) -> Result<WorkerJob, String> {
+/// Reads one job **only from the caller's workspace**. A row that belongs to
+/// another workspace is reported exactly like a missing id, so job ids cannot be
+/// probed across workspaces (Issue #188).
+fn fetch_job(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob, String> {
     conn.query_row(
         "SELECT id, workspace_id, title, prompt, status, priority, attempts, max_retries,
                 assigned_agent, routed_model, last_error, created_at, updated_at
-         FROM jobs WHERE id = ?1",
-        params![id],
+         FROM jobs WHERE id = ?1 AND workspace_id = ?2",
+        params![id, workspace_id],
         row_to_job,
     )
     .map_err(|e| format!("job {id} not found: {e}"))
@@ -141,7 +144,7 @@ fn enqueue_in_conn(
         params![workspace_id, clean_title, clean_prompt, priority, retries, routed_model, now],
     )
     .map_err(|e| format!("job enqueue failed: {e}"))?;
-    fetch_job(conn, conn.last_insert_rowid())
+    fetch_job(conn, workspace_id, conn.last_insert_rowid())
 }
 
 fn claim_next_in_conn(
@@ -179,11 +182,16 @@ fn claim_next_in_conn(
     if updated == 0 {
         return Ok(None);
     }
-    fetch_job(conn, id).map(Some)
+    fetch_job(conn, workspace_id, id).map(Some)
 }
 
-fn fail_in_conn(conn: &Connection, id: i64, error: &str) -> Result<WorkerJob, String> {
-    let job = fetch_job(conn, id)?;
+fn fail_in_conn(
+    conn: &Connection,
+    workspace_id: &str,
+    id: i64,
+    error: &str,
+) -> Result<WorkerJob, String> {
+    let job = fetch_job(conn, workspace_id, id)?;
     if job.status != "running" {
         return Err(format!("job {id} is not running (status: {})", job.status));
     }
@@ -195,11 +203,54 @@ fn fail_in_conn(conn: &Connection, id: i64, error: &str) -> Result<WorkerJob, St
     let now = now_epoch_ms_i64();
     let err_clean: String = error.trim().chars().take(500).collect();
     conn.execute(
-        "UPDATE jobs SET status = ?1, last_error = ?2, updated_at = ?3 WHERE id = ?4",
-        params![next_status, err_clean, now, id],
+        "UPDATE jobs SET status = ?1, last_error = ?2, updated_at = ?3
+         WHERE id = ?4 AND workspace_id = ?5",
+        params![next_status, err_clean, now, id, workspace_id],
     )
     .map_err(|e| format!("job fail update failed: {e}"))?;
-    fetch_job(conn, id)
+    fetch_job(conn, workspace_id, id)
+}
+
+/// Marks a job completed, but only if it is this workspace's running job.
+fn complete_in_conn(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob, String> {
+    if !valid_ws_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let now = now_epoch_ms_i64();
+    let updated = conn
+        .execute(
+            "UPDATE jobs SET status = 'completed', updated_at = ?1
+             WHERE id = ?2 AND workspace_id = ?3 AND status = 'running'",
+            params![now, id, workspace_id],
+        )
+        .map_err(|e| format!("job complete failed: {e}"))?;
+    if updated == 0 {
+        // Distinguish "missing/other workspace" from "wrong status" without
+        // leaking whether the id exists elsewhere.
+        fetch_job(conn, workspace_id, id)?;
+        return Err(format!("job {id} is not running"));
+    }
+    fetch_job(conn, workspace_id, id)
+}
+
+/// Cancels a job, but only if it is this workspace's queued/running job.
+fn cancel_in_conn(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob, String> {
+    if !valid_ws_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let now = now_epoch_ms_i64();
+    let updated = conn
+        .execute(
+            "UPDATE jobs SET status = 'cancelled', updated_at = ?1
+             WHERE id = ?2 AND workspace_id = ?3 AND status IN ('queued', 'running')",
+            params![now, id, workspace_id],
+        )
+        .map_err(|e| format!("job cancel failed: {e}"))?;
+    if updated == 0 {
+        fetch_job(conn, workspace_id, id)?;
+        return Err(format!("job {id} cannot be cancelled"));
+    }
+    fetch_job(conn, workspace_id, id)
 }
 
 impl JobQueueState {
@@ -304,29 +355,27 @@ pub fn job_claim_next(
 }
 
 #[tauri::command]
-pub fn job_complete(state: State<'_, JobQueueState>, id: i64) -> Result<WorkerJob, String> {
+pub fn job_complete(
+    state: State<'_, JobQueueState>,
+    workspace_id: String,
+    id: i64,
+) -> Result<WorkerJob, String> {
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    let now = now_epoch_ms_i64();
-    let updated = conn
-        .execute(
-            "UPDATE jobs SET status = 'completed', updated_at = ?1 WHERE id = ?2 AND status = 'running'",
-            params![now, id],
-        )
-        .map_err(|e| format!("job complete failed: {e}"))?;
-    if updated == 0 {
-        return Err(format!("job {id} is not running"));
-    }
-    fetch_job(&conn, id)
+    complete_in_conn(&conn, &workspace_id, id)
 }
 
 #[tauri::command]
 pub fn job_fail(
     state: State<'_, JobQueueState>,
+    workspace_id: String,
     id: i64,
     error: String,
 ) -> Result<WorkerJob, String> {
+    if !valid_ws_id(&workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    fail_in_conn(&conn, id, &error)
+    fail_in_conn(&conn, &workspace_id, id, &error)
 }
 
 /// Maps a GitHub issue webhook payload into a prioritized worker job inside
@@ -387,19 +436,13 @@ pub fn job_enqueue_from_webhook(
 }
 
 #[tauri::command]
-pub fn job_cancel(state: State<'_, JobQueueState>, id: i64) -> Result<WorkerJob, String> {
+pub fn job_cancel(
+    state: State<'_, JobQueueState>,
+    workspace_id: String,
+    id: i64,
+) -> Result<WorkerJob, String> {
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    let now = now_epoch_ms_i64();
-    let updated = conn
-        .execute(
-            "UPDATE jobs SET status = 'cancelled', updated_at = ?1 WHERE id = ?2 AND status IN ('queued', 'running')",
-            params![now, id],
-        )
-        .map_err(|e| format!("job cancel failed: {e}"))?;
-    if updated == 0 {
-        return Err(format!("job {id} cannot be cancelled"));
-    }
-    fetch_job(&conn, id)
+    cancel_in_conn(&conn, &workspace_id, id)
 }
 
 #[cfg(test)]
@@ -422,7 +465,7 @@ mod tests {
         assert_eq!(claimed.attempts, 1);
 
         // First failure (attempts=1 <= max_retries=1) requeues cleanly.
-        let requeued = fail_in_conn(&conn, high.id, "transient timeout").expect("fail 1");
+        let requeued = fail_in_conn(&conn, "company", high.id, "transient timeout").expect("fail 1");
         assert_eq!(requeued.status, "queued");
 
         let reclaimed = claim_next_in_conn(&conn, "company", "kova-worker")
@@ -432,7 +475,7 @@ mod tests {
         assert_eq!(reclaimed.attempts, 2);
 
         // Second failure (attempts=2 > max_retries=1) marks failed.
-        let dead = fail_in_conn(&conn, high.id, "still broken").expect("fail 2");
+        let dead = fail_in_conn(&conn, "company", high.id, "still broken").expect("fail 2");
         assert_eq!(dead.status, "failed");
 
         // Next claim picks `low`, never `personal`.
@@ -440,5 +483,44 @@ mod tests {
             .expect("claim next")
             .expect("low");
         assert_eq!(next.id, low.id);
+    }
+
+    #[test]
+    fn mutations_reject_cross_workspace_ids() {
+        let conn = open_jobs_db(Path::new(":memory:")).expect("mem db");
+        let job =
+            enqueue_in_conn(&conn, "company", "secret", "prompt with a secret", 100, 2, None)
+                .expect("enqueue");
+
+        // Another workspace must not be able to read, complete, fail or cancel it.
+        let err = complete_in_conn(&conn, "personal", job.id).expect_err("cross complete");
+        assert!(err.contains("not found"), "{err}");
+        let err = cancel_in_conn(&conn, "personal", job.id).expect_err("cross cancel");
+        assert!(err.contains("not found"), "{err}");
+        let err = fail_in_conn(&conn, "personal", job.id, "boom").expect_err("cross fail");
+        assert!(err.contains("not found"), "{err}");
+        assert!(
+            fetch_job(&conn, "personal", job.id).is_err(),
+            "cross-workspace fetch must not return the row"
+        );
+
+        // Row untouched by the failed attempts.
+        let row = fetch_job(&conn, "company", job.id).expect("own fetch");
+        assert_eq!(row.status, "queued");
+        assert_eq!(row.prompt, "prompt with a secret");
+
+        // Same-workspace mutations still work.
+        let claimed = claim_next_in_conn(&conn, "company", "agent-1")
+            .expect("claim")
+            .expect("a queued job");
+        assert_eq!(claimed.id, job.id);
+        let done = complete_in_conn(&conn, "company", job.id).expect("complete");
+        assert_eq!(done.status, "completed");
+        let err = cancel_in_conn(&conn, "company", job.id).expect_err("cancel completed");
+        assert!(err.contains("cannot be cancelled"), "{err}");
+
+        // Invalid workspace ids are rejected outright.
+        assert!(complete_in_conn(&conn, "", job.id).is_err());
+        assert!(cancel_in_conn(&conn, "../evil", job.id).is_err());
     }
 }
