@@ -139,16 +139,30 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
 /// trusted repository. Workspace/repository scoping is tracked as a possible
 /// future enhancement (issue #231) and would require a scoped reflection query
 /// plus frontend payload coordination.
-pub fn suggest_skills_internal(min_wins: usize) -> Result<Vec<SkillDraft>, String> {
-    let entries = search_reflections_internal(None, None, 200)?;
+///
+/// When `domain` is `Some`, only reflections from that domain are considered,
+/// enabling auto-selection of the right skill for the current task domain
+/// (issue #258 — Agent Skills lane).
+pub fn suggest_skills_internal(
+    min_wins: usize,
+    domain: Option<&str>,
+) -> Result<Vec<SkillDraft>, String> {
+    let entries = search_reflections_internal(None, domain, 200)?;
     Ok(draft_skill_candidates(&entries, min_wins))
 }
 
 /// Scans stored Harness² reflections and suggests reusable `SKILL.md` drafts
 /// for domains with repeated winning outcomes (default `min_wins = 2`).
+///
+/// When `domain` is provided, only reflections from that domain are considered,
+/// enabling the agent to auto-select the right skill for the current task domain
+/// (issue #258 — Agent Skills lane).
 #[tauri::command]
-pub fn skills_suggest_from_reflections(min_wins: Option<usize>) -> Result<Vec<SkillDraft>, String> {
-    suggest_skills_internal(min_wins.unwrap_or(2))
+pub fn skills_suggest_from_reflections(
+    min_wins: Option<usize>,
+    domain: Option<String>,
+) -> Result<Vec<SkillDraft>, String> {
+    suggest_skills_internal(min_wins.unwrap_or(2), domain.as_deref())
 }
 
 /// Writes an auto-drafted skill safely under `<repo_cwd>/skills/auto/<slug>/SKILL.md`.
