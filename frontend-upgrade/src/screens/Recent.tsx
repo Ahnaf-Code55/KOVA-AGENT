@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { COMMS_MAX_BODY, channelLabel, formatCommsTime, messageUtf8Bytes, personInitials, type MessageRecord, type PersonRecord } from '../comms';
 import { activePersonFor, createPeopleController, recordKey } from '../peopleController';
@@ -8,7 +8,7 @@ import './recent.css';
 import { readPreviewContacts } from '../previewContacts';
 import { previewAvatars } from '../previewAvatars';
 
-type IconName = 'audio' | 'video' | 'attach' | 'send' | 'relay' | 'close';
+type IconName = 'audio' | 'video' | 'attach' | 'send' | 'relay' | 'close' | 'refresh';
 const paths: Record<IconName, string> = {
   audio: 'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.5 2.9a2 2 0 0 1-.6 1.7L7.7 9.6a16 16 0 0 0 6.7 6.7l1.3-1.3a2 2 0 0 1 1.7-.6l2.9.5a2 2 0 0 1 1.7 2z',
   video: 'M3 6h12v12H3z M15 10l6-4v12l-6-4',
@@ -16,6 +16,7 @@ const paths: Record<IconName, string> = {
   send: 'M22 2 9 15 M22 2l-7 20-6-7-7-6z',
   relay: 'M4 5h16v12H9l-5 4z',
   close: 'M6 6l12 12M18 6 6 18',
+  refresh: 'M20 7v5h-5 M4 17v-5h5 M5 9a8 8 0 0 1 14-2l1 5 M4 12l1 5a8 8 0 0 0 14-2',
 };
 function Glyph({ name }: { name: IconName }) {
   return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
@@ -40,6 +41,9 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   const [fileError, setFileError] = useState('');
   const urls = useRef(new Set<string>());
   const fileInput = useRef<HTMLInputElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const previousThread = useRef('');
 
   useEffect(() => {
     if (!desktop) return;
@@ -62,6 +66,15 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   const sending = !!state.sendStates[key]?.sending;
   const sendError = state.sendStates[key]?.error;
   const messageError = desktop && state.messageState.key === key ? state.messageState.error : '';
+  const lastMessageId = messages?.[messages.length - 1]?.id;
+
+  useLayoutEffect(() => {
+    if (previousThread.current !== key) {
+      previousThread.current = key;
+      stickToBottom.current = true;
+    }
+    if (!shared && stickToBottom.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [key, lastMessageId, shared]);
 
   function setDraft(value: string) {
     if (desktop) controller.updateDraft(value);
@@ -92,6 +105,7 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   function send(event: FormEvent) {
     event.preventDefault();
     if (!selected || sending || (!draft.trim() && !pending.length)) return;
+    stickToBottom.current = true;
     if (desktop) {
       if (pending.length) { setFileError('File sending requires a backend upload service. Remove attachments to send text.'); return; }
       void controller.sendMessage(); return;
@@ -110,6 +124,9 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   return <main className="recent-workspace">
     <nav className="recent-rail" aria-label="Contact conversations">
       <span className="recent-rail-label">Chats</span>
+      {desktop && <button type="button" aria-label="Refresh contacts" title="Refresh contacts"
+        disabled={state.peopleLoading || Object.values(state.sendStates).some(status => status.sending)}
+        onClick={() => void controller.refreshContacts()}><Glyph name="refresh" /></button>}
       {people.map(person => <button key={person.id} type="button" title={person.name}
         aria-label={`Open chat with ${person.name}`} aria-current={!shared && selected?.id === person.id ? 'true' : undefined}
         onClick={() => selectPerson(person)}><span>{!desktop && previewAvatars[person.id]
@@ -117,13 +134,15 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
       <button type="button" className="recent-shared" title="Shared relay" aria-label="Shared relay"
         aria-current={shared ? 'true' : undefined} onClick={() => { setShared(true); setCall(null); }}><Glyph name="relay" /></button>
     </nav>
-    <section className="recent-panel" aria-label={shared ? 'Shared relay' : 'Conversation'}>
+    <section className={`recent-panel ${shared ? 'recent-panel-shared' : ''}`} aria-label={shared ? 'Shared relay' : 'Conversation'}>
       {shared ? <RelayChat workspaceId={workspaceId} incomingDraft={incomingDraft} onDraftImported={onDraftImported} /> : <>
         {selected ? <>
           <header className="recent-header"><span className="recent-avatar" aria-hidden="true">{!desktop && previewAvatars[selected.id]
             ? <img src={previewAvatars[selected.id]} alt="" /> : personInitials(selected.name)}</span>
             <div><h1>{selected.name}</h1><p>{selected.role || 'Workspace contact'} · {channelLabel(selected.channel)}</p></div>
             <div className="recent-call-actions">
+              {desktop && <button type="button" aria-label="Refresh messages" title="Refresh messages"
+                disabled={messages === null || sending} onClick={() => void controller.retryThreadMessages()}><Glyph name="refresh" /></button>}
               <button type="button" aria-label="Audio call" title="Audio call" onClick={() => setCall('audio')}><Glyph name="audio" /></button>
               <button type="button" aria-label="Video call" title="Video call" onClick={() => setCall('video')}><Glyph name="video" /></button>
             </div>
@@ -132,7 +151,10 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
             {call === 'audio' ? 'Audio' : 'Video'} calls need a connected calling service. No call was started.
             <button type="button" aria-label="Close call notice" onClick={() => setCall(null)}><Glyph name="close" /></button>
           </div>}
-          <div className="recent-messages" role="log" aria-live="polite">
+          <div ref={log} className="recent-messages" role="log" aria-live="polite" onScroll={event => {
+            const el = event.currentTarget;
+            stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          }}>
             {!desktop && <p className="recent-preview-label">Local preview</p>}
             {messageError ? <p role="alert">{messageError} <button onClick={() => void controller.retryThreadMessages()}>Retry</button></p>
               : messages === null ? <p role="status">Loading conversation…</p>
@@ -154,7 +176,7 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
               <input ref={fileInput} type="file" multiple hidden onChange={event => { attach(event.target.files); event.target.value = ''; }} />
               <button type="button" aria-label="Attach files or pictures" title="Attach files or pictures" onClick={() => fileInput.current?.click()}><Glyph name="attach" /></button>
               <input aria-label="Message" placeholder={`Message ${selected.name}…`} value={draft} onChange={event => setDraft(event.target.value)} />
-              <button type="submit" aria-label={`Send via ${channelLabel(selected.channel)}`} title={`Send via ${channelLabel(selected.channel)}`} disabled={sending || (!draft.trim() && !pending.length)}><Glyph name="send" /></button>
+              <button type="submit" aria-label={`Send via ${channelLabel(selected.channel)}`} title={`Send via ${channelLabel(selected.channel)}`} disabled={sending || (desktop && messages === null) || (!draft.trim() && !pending.length)}><Glyph name="send" /></button>
             </div>
             {(fileError || sendError) && <p role="alert">{fileError || sendError}</p>}
             {desktop && pending.length > 0 && <p role="status">Attachments are local previews until an upload service is connected.</p>}
