@@ -36,10 +36,13 @@ import type {
   RunnerRetryPlanResult,
 } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { parseRetryStepResult } from '../retryTimeline';
+import type { RetryStepResult } from '../retryTimeline';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
+import './page2.css';
 
 export default function Governor() {
   const available = isTauri();
@@ -77,6 +80,13 @@ export default function Governor() {
   const [addingReflection, setAddingReflection] = useState(false);
   const [reflectionNotice, setReflectionNotice] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [loopHistory, setLoopHistory] = useState<RetryStepResult[]>([]);
+  const [loopRunning, setLoopRunning] = useState(false);
+  const [loopPaused, setLoopPaused] = useState(false);
+  const [loopError, setLoopError] = useState('');
+  const [loopPrompt, setLoopPrompt] = useState('');
+  const [loopRepoCwd, setLoopRepoCwd] = useState('');
+  const [loopMessage, setLoopMessage] = useState('');
 
   /* ---------- Smart Model Router state ---------- */
   const [routerConfig, setRouterConfig] = useState<RouterConfig | null>(null);
@@ -484,6 +494,47 @@ export default function Governor() {
     { id: 'frontier', label: 'Frontier' },
   ];
 
+  async function runSelfHealingStep() {
+    if (!available || loopRunning || loopPaused || !loopPrompt.trim()) return;
+    setLoopRunning(true);
+    setLoopError('');
+    setLoopMessage('');
+    const prev = loopHistory[loopHistory.length - 1];
+    try {
+      const raw = await invoke<unknown>('runner_retry_step', {
+        taskId: (taskId.trim() || 'self-heal-task'),
+        agentId: (agentId.trim() || 'kova-lead'),
+        prompt: loopPrompt.trim(),
+        domain: domain.trim() || null,
+        repoCwd: loopRepoCwd.trim() || null,
+        attempt: prev ? prev.attempt : 0,
+        maxAttempts: 3,
+        usedTurns: Math.max(0, Math.trunc(Number(usedTurns) || 0)),
+        usedMinutes: Math.max(0, Number(usedMinutes) || 0),
+        usedCostUsd: Math.max(0, Number(usedCost) || 0),
+        lastError: prev?.handoffPacket.summary ?? null,
+      });
+      const step = parseRetryStepResult(raw);
+      setLoopHistory(cur => [...cur, step]);
+      setLoopMessage(`Attempt ${step.attempt}/${step.maxAttempts}: ${step.status} — ${step.reason}`);
+    } catch (reason) {
+      setLoopError(String(reason));
+    } finally {
+      setLoopRunning(false);
+    }
+  }
+
+  async function rollbackCheckpoint(cpId: string) {
+    if (!available || !cpId) return;
+    setLoopError('');
+    try {
+      await invoke('checkpoint_restore', { id: cpId, repoCwd: loopRepoCwd.trim() || null });
+      setLoopMessage(`Rolled back to checkpoint ${cpId}.`);
+    } catch (reason) {
+      setLoopError(String(reason));
+    }
+  }
+
   return <main className="kova-diagnostics kova-ops ops-v1">
     <header>
       <div>
@@ -884,6 +935,56 @@ export default function Governor() {
               </div>
             </div>
           </div>
+        )}
+      </section>
+
+      {/* ---------- Autonomous Self-Healing Retry Loop (#104) ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-loop-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-loop-heading">Autonomous self-healing loop (Harness²)</h2>
+          <span className="kova-ops-meta">{loopHistory.length} attempt{loopHistory.length === 1 ? '' : 's'}</span>
+        </div>
+        {loopError && <div className="ops-alert" role="alert">{loopError}</div>}
+        {loopMessage && <p className="ops-success" role="status">{loopMessage}</p>}
+        <div className="kova-ops-fields">
+          <div className="kova-ops-field">
+            <label htmlFor="loop-prompt">Task prompt</label>
+            <input id="loop-prompt" value={loopPrompt} placeholder="Fix failing check using BM25 reflections…" onChange={e => setLoopPrompt(e.target.value)} />
+          </div>
+          <div className="kova-ops-field">
+            <label htmlFor="loop-cwd">Repo CWD (optional for checkpoint/verify)</label>
+            <input id="loop-cwd" value={loopRepoCwd} placeholder="/path/to/repo" onChange={e => setLoopRepoCwd(e.target.value)} />
+          </div>
+        </div>
+        <div className="kova-ops-row">
+          <button type="button" className="kova-ops-primary" disabled={!available || loopRunning || loopPaused || !loopPrompt.trim()} onClick={() => void runSelfHealingStep()}>
+            <Icon name="play" size={14} />
+            {loopRunning ? 'Running step…' : 'Run retry step'}
+          </button>
+          <button type="button" className="ops-btn" aria-pressed={loopPaused} onClick={() => setLoopPaused(p => !p)}>
+            {loopPaused ? 'Resume loop' : 'Pause'}
+          </button>
+          <button type="button" className="ops-btn" disabled={!loopHistory.length} onClick={() => { setLoopHistory([]); setLoopMessage('Retry timeline cleared (aborted).'); }}>
+            Abort &amp; clear
+          </button>
+        </div>
+        {loopHistory.length > 0 && (
+          <ul className="p2-timeline">
+            {loopHistory.map((step, idx) => (
+              <li key={`${step.taskId}-${step.attempt}-${idx}`}>
+                <div className="kova-ops-card-head">
+                  <strong>Attempt {step.attempt}/{step.maxAttempts} · {step.status}</strong>
+                  <span className="kova-ops-meta">{step.reflectionsUsed} reflection{step.reflectionsUsed === 1 ? '' : 's'} · {step.handoffPacket.diagnostics.length} diagnostic{step.handoffPacket.diagnostics.length === 1 ? '' : 's'}</span>
+                </div>
+                <p>{step.reason}</p>
+                {step.checkpoint && (
+                  <button type="button" className="ops-btn ops-btn--sm" onClick={() => void rollbackCheckpoint(step.checkpoint!.id)}>
+                    Rollback to {step.checkpoint.id}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 
