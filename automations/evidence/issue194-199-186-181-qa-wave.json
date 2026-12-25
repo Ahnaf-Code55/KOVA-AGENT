@@ -1,0 +1,399 @@
+{
+  "issues": [
+    194,
+    199,
+    186,
+    181,
+    115,
+    112
+  ],
+  "startedAt": "2026-12-25T09:57:12.886Z",
+  "checks": [
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'every 15m'",
+      "pass": true,
+      "detail": "{\"raw\":\"every 15m\",\"kind\":\"interval\",\"intervalSecs\":900,\"hour\":null,\"minute\":null,\"weekday\":null,\"summary\":\"Every 900s\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'every 2h'",
+      "pass": true,
+      "detail": "{\"raw\":\"every 2h\",\"kind\":\"interval\",\"intervalSecs\":7200,\"hour\":null,\"minute\":null,\"weekday\":null,\"summary\":\"Every 7200s\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'every 1d'",
+      "pass": true,
+      "detail": "{\"raw\":\"every 1d\",\"kind\":\"interval\",\"intervalSecs\":86400,\"hour\":null,\"minute\":null,\"weekday\":null,\"summary\":\"Every 86400s\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'daily at 09:00'",
+      "pass": true,
+      "detail": "{\"raw\":\"daily at 09:00\",\"kind\":\"daily\",\"intervalSecs\":86400,\"hour\":9,\"minute\":0,\"weekday\":null,\"summary\":\"Daily at 09:00 UTC\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'weekdays at 08:30'",
+      "pass": true,
+      "detail": "{\"raw\":\"weekdays at 08:30\",\"kind\":\"weekdays\",\"intervalSecs\":86400,\"hour\":8,\"minute\":30,\"weekday\":null,\"summary\":\"Weekdays at 08:30 UTC\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'weekly on monday 10:00'",
+      "pass": true,
+      "detail": "{\"raw\":\"weekly on monday 10:00\",\"kind\":\"weekly\",\"intervalSecs\":604800,\"hour\":10,\"minute\":0,\"weekday\":\"monday\",\"summary\":\"Every monday at 10:00 UTC\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'EVERY 15M'",
+      "pass": true,
+      "detail": "{\"raw\":\"EVERY 15M\",\"kind\":\"interval\",\"intervalSecs\":900,\"hour\":null,\"minute\":null,\"weekday\":null,\"summary\":\"Every 900s\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "valid 'Daily At 09:00'",
+      "pass": true,
+      "detail": "{\"raw\":\"Daily At 09:00\",\"kind\":\"daily\",\"intervalSecs\":86400,\"hour\":9,\"minute\":0,\"weekday\":null,\"summary\":\"Daily at 09:00 UTC\"}"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "invalid '' rejected",
+      "pass": true,
+      "detail": "schedule must be 1..=80 chars"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "invalid 'xxxxxxxxxxxxxxxxxxxxxxxx' rejected",
+      "pass": true,
+      "detail": "schedule must be 1..=80 chars"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "invalid 'every 0m' rejected",
+      "pass": true,
+      "detail": "interval quantity must be 1..=365"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "invalid 'every 366d' rejected",
+      "pass": true,
+      "detail": "interval quantity must be 1..=365"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "invalid 'daily at 25:00' rejected",
+      "pass": true,
+      "detail": "time out of range in '25:00'"
+    },
+    {
+      "area": "194/scheduler-parse",
+      "check": "invalid 'weekly on funday 10:00' rejected",
+      "pass": true,
+      "detail": "invalid weekday 'funday'"
+    },
+    {
+      "area": "199/scheduler-weekdays",
+      "check": "weekdays next run lands Mon-Fri (UTC) at 08:30",
+      "pass": true,
+      "detail": "next=2026-12-28T08:30:00.000Z day=1"
+    },
+    {
+      "area": "199/scheduler-weekly",
+      "check": "weekly next run is a Wednesday 10:00 UTC",
+      "pass": true,
+      "detail": "next=2026-12-30T10:00:00.000Z"
+    },
+    {
+      "area": "199/scheduler-weekly",
+      "check": "due at exact boundary advances +7 days",
+      "pass": true,
+      "detail": "deltaDays=7"
+    },
+    {
+      "area": "199/scheduler-daily",
+      "check": "due advance +1 day, returned only due+unpaused",
+      "pass": true,
+      "detail": "deltaMs=86400000 dueIds=qa199-daily"
+    },
+    {
+      "area": "199/scheduler-cleanup",
+      "check": "QA missions paused after verification",
+      "pass": true,
+      "detail": "qa199-* toggled paused (no delete API)"
+    },
+    {
+      "area": "194/bm25",
+      "check": "rare token 'refname' outranks repeated generic terms",
+      "pass": true,
+      "detail": "[\"Use %(refname) instead of %(refname:shor\",\"Use %(refname) instead of %(refname:shor\",\"Use %(refname) instead of %(refname:shor\",\"Use %(refname) instead of %(refname:shor\",\"Use %(refname) instead of %(refname:shor\"]"
+    },
+    {
+      "area": "194/bm25",
+      "check": "hyphenated/substring fallback search returns results without error",
+      "pass": true,
+      "detail": "count=0"
+    },
+    {
+      "area": "194/bm25",
+      "check": "domain filter excludes qa-wave entries",
+      "pass": true,
+      "detail": "count=0"
+    },
+    {
+      "area": "194/webhook-jobs",
+      "check": "unlabeled issue -> null (not enqueued)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "194/webhook-jobs",
+      "check": "kova-auto -> priority 80",
+      "pass": true,
+      "detail": "80"
+    },
+    {
+      "area": "194/webhook-jobs",
+      "check": "kova-auto+bug -> priority 20",
+      "pass": true,
+      "detail": "20"
+    },
+    {
+      "area": "194/webhook-jobs",
+      "check": "allowed_labels override excludes kova-auto",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "area": "194/webhook-jobs",
+      "check": "created jobs cancelled in cleanup",
+      "pass": true,
+      "detail": "cancelled=2"
+    },
+    {
+      "area": "186/lsp",
+      "check": "rust diagnostic reported on broken main.rs line 2",
+      "pass": true,
+      "detail": "{\"file\":\"src/main.rs\",\"line\":2,\"column\":18,\"severity\":\"error\",\"message\":\"error[E0308]: mismatched types: expected `i32`, found `&str`\",\"source\":\"rustc\"}"
+    },
+    {
+      "area": "186/lsp",
+      "check": "ts diagnostic reported on broken.ts line 1",
+      "pass": true,
+      "detail": "{\"file\":\"broken.ts\",\"line\":1,\"column\":7,\"severity\":\"error\",\"message\":\"TS2322: Type 'string' is not assignable to type 'number'.\",\"source\":\"tsc\"}"
+    },
+    {
+      "area": "186/lsp",
+      "check": "rustc+tsc actually ran (app PATH must include cargo/node; tsc via local node_modules)",
+      "pass": true,
+      "detail": "run=rustc,tsc skipped=python"
+    },
+    {
+      "area": "186/lsp",
+      "check": "file+severity filters narrow diagnostics to rust errors",
+      "pass": true,
+      "detail": "count=1"
+    },
+    {
+      "area": "186/bundle-export",
+      "check": "export parses with allowlisted top-level keys only",
+      "pass": true,
+      "detail": "schemaVersion,exportedAt,budgets,reflections,routerConfig"
+    },
+    {
+      "area": "186/bundle-export",
+      "check": "export contains no relay_token/secret-like values",
+      "pass": true,
+      "detail": "scanned export text"
+    },
+    {
+      "area": "186/bundle-tamper",
+      "check": "unknown top-level key relay_token rejected (dry-run)",
+      "pass": true,
+      "detail": "rejected disallowed bundle key: 'relay_token'"
+    },
+    {
+      "area": "186/bundle-tamper",
+      "check": "secret-like sk- value in budgets rejected (dry-run)",
+      "pass": true,
+      "detail": "bundle rejected: contains secret-like key or token value"
+    },
+    {
+      "area": "186/bundle-tamper",
+      "check": "KOVA_CANARY value in reflection lesson rejected (dry-run)",
+      "pass": true,
+      "detail": "bundle rejected: contains secret-like key or token value"
+    },
+    {
+      "area": "186/bundle-tamper",
+      "check": "wrong schemaVersion rejected (dry-run)",
+      "pass": true,
+      "detail": "invalid bundle schema: missing field `version`"
+    },
+    {
+      "area": "186/bundle-tamper",
+      "check": "oversized >2MB payload rejected (dry-run)",
+      "pass": true,
+      "detail": "bundle exceeds 2097152 byte safety cap"
+    },
+    {
+      "area": "186/bundle-tamper",
+      "check": "non-object root rejected (dry-run)",
+      "pass": true,
+      "detail": "bundle root must be a JSON object"
+    },
+    {
+      "area": "186/bundle-import",
+      "check": "valid self-export imports as dry-run preview",
+      "pass": true,
+      "detail": "{\"dryRun\":true,\"schemaVersion\":1,\"budgetsUpdated\":true,\"reflectionsImported\":27,\"routesCount\":5}"
+    },
+    {
+      "area": "181/skills-suggest",
+      "check": "draft suggested for seeded domain with >=3 wins",
+      "pass": true,
+      "detail": "[[\"qa-wave\",3],[\"qa-wave-skills\",3]]"
+    },
+    {
+      "area": "181/skills-suggest",
+      "check": "draft is agentskills-compatible (frontmatter name+description, no duplicate lessons)",
+      "pass": true,
+      "detail": "slug=qa-wave-skills path=skills/auto/qa-wave-skills/SKILL.md"
+    },
+    {
+      "area": "181/skills-write",
+      "check": "draft writes to skills/auto/<slug>/SKILL.md and refuses overwrite",
+      "pass": true,
+      "detail": "first=true/true secondRejected=true (skill file already exists or cannot be created: The file exists. (os error 80))"
+    },
+    {
+      "area": "181/outline",
+      "check": "ox_outline on 5 real files returns outlines with byte savings",
+      "pass": true,
+      "detail": "[\"context.rs:94.3%\",\"relay.rs:94.4%\",\"governor.rs:94.4%\",\"router.rs:91.9%\",\"RelayChat.tsx:97.7%\"]"
+    },
+    {
+      "area": "199/outline-cache",
+      "check": "second ox_outline call is cached for all 5 files",
+      "pass": true,
+      "detail": "[[true,true],[true,true],[true,true],[true,true],[true,true]]"
+    },
+    {
+      "area": "199/related-graph",
+      "check": "ox_related_files runs and cache stats recorded",
+      "pass": true,
+      "detail": "related={\"target\":\"src-tauri/src/relay.rs\",\"imports\":[\"src-tauri/src/util.rs\"],\"importedBy\":[\"src-tauri/src/lib.rs\"],\"transitive\":[\"src-tauri/src/audit.rs\",\"src-tauri/s cacheBefore={\"cacheDir\":\"C:\\\\Users\\\\User\\\\AppData\\\\Local\\\\kova-agent\\\\ox-ctx\",\"files\":9,\"bytes\":133336} cacheAfter={\"cacheDir\":\"C:\\\\Users\\\\User\\\\AppData\\\\Local\\\\kova-agent\\\\ox-ctx\",\"files\":9,\"bytes\":133336}"
+    },
+    {
+      "area": "199/evals-benchmark",
+      "check": "evals_benchmark_context records cold vs cached + trim savings",
+      "pass": true,
+      "detail": "files=194 bytes=12215 first=162ms cached=97ms trim=90.54%"
+    },
+    {
+      "area": "112/offline",
+      "check": "Live dashboard loads with backend up",
+      "pass": true,
+      "detail": "dashboard visible"
+    },
+    {
+      "area": "112/offline",
+      "check": "stopping SSE leaves no stuck blank/spinner (dashboard content remains)",
+      "pass": true,
+      "detail": "alerts=[] statusRunning=false len=1372"
+    },
+    {
+      "area": "112/offline-alert",
+      "check": "explicit error/retry/alert state surfaced when SSE stopped (Rahat #112 slice)",
+      "pass": false,
+      "detail": "alerts=[] statusRunning=false visible=false"
+    },
+    {
+      "area": "112/offline",
+      "check": "restarting SSE recovers without app restart",
+      "pass": true,
+      "detail": "statusRunning=true"
+    },
+    {
+      "area": "115/palette-keyboard",
+      "check": "Ctrl+K opens palette with a focused search input",
+      "pass": true,
+      "detail": "{\"activeTag\":\"INPUT\",\"placeholder\":\"Jump to a view…\",\"inputLike\":true,\"bodyHasSearch\":true}"
+    },
+    {
+      "area": "115/palette-keyboard",
+      "check": "typing + ArrowDown + Enter navigates (Evals)",
+      "pass": true,
+      "detail": "{\"active\":[\"Evals\"],\"hasEvalsText\":true}"
+    },
+    {
+      "area": "115/palette-actions",
+      "check": "palette exposes quick actions beyond navigation (start relay/run eval/save checkpoint)",
+      "pass": false,
+      "detail": "not present in current palette (navigation only) - feature gap for #115 owners"
+    }
+  ],
+  "result": "FAIL",
+  "outlineBenchmarks": [
+    {
+      "file": "src-tauri/src/context.rs",
+      "sizeBytes": 71568,
+      "outlineBytes": 4072,
+      "savedPct": 94.31031,
+      "firstCached": true,
+      "secondCached": true
+    },
+    {
+      "file": "src-tauri/src/relay.rs",
+      "sizeBytes": 52506,
+      "outlineBytes": 2951,
+      "savedPct": 94.379684,
+      "firstCached": true,
+      "secondCached": true
+    },
+    {
+      "file": "src-tauri/src/governor.rs",
+      "sizeBytes": 33169,
+      "outlineBytes": 1874,
+      "savedPct": 94.35014,
+      "firstCached": true,
+      "secondCached": true
+    },
+    {
+      "file": "src-tauri/src/router.rs",
+      "sizeBytes": 25763,
+      "outlineBytes": 2080,
+      "savedPct": 91.92641,
+      "firstCached": true,
+      "secondCached": true
+    },
+    {
+      "file": "frontend-upgrade/src/screens/RelayChat.tsx",
+      "sizeBytes": 24459,
+      "outlineBytes": 551,
+      "savedPct": 97.747246,
+      "firstCached": true,
+      "secondCached": true
+    }
+  ],
+  "benchmark": {
+    "repoCwd": "\\\\?\\C:\\Users\\User\\Documents\\important shiii\\KOVA-AGENT",
+    "filesScanned": 194,
+    "repoMapBytes": 12215,
+    "firstCallMs": 162,
+    "cachedCallMs": 97,
+    "secondCallWasCached": true,
+    "trimSavedPct": 90.53607,
+    "outlineBytes": 1096,
+    "outlineSavedPct": 89.26963,
+    "outlineFirstCallMs": 0,
+    "outlineCachedCallMs": 0,
+    "outlineSecondCallWasCached": true,
+    "discoveredContextFiles": 1
+  },
+  "paletteOpenText": "Skip to content\nC\nP\nKOVA\nAgent work pace\nKOVA Agent\nReport\nRelay chat\nPeople\nAgent \nGroup \nMeeting \nTa k \nAI Team\nContext explorer\nLive da hboard\nGovernor\nEval \nJob \nAudit log\nDiagno tic \nWebhook  erver\nWork pace  etting \nCheckpoint \nVault\nLive da hboard\nSearch page \nCtrl K\nOperation  · Global harne \nLive mi ion da hboard\n\nGlobal harne  activity and file owner hip acro  work pace \n\nRefre h data\nEvent  tream\nEvent  tream · Connected\nConnected\n127.0.0.1:48125\nServer- ent harne  event  · 0 received\nLate t verification\nNo recent re ult\nWaiting for a verify_fini hed event\nActive ta k \n0\nStarted ta k  in the recent event buffer\nFile lea e \n0\n0 handoff  recorded\nRecently ob erved ta k \n0 active\nNo active ta k  in the recent event buffer.\n\nThe da hboard update  a  harne  event  arrive.\n\nFile lea e \n0 active\nNo active lea e \n\nFile lea e  appear here while agent  hold work pace path .\n\nPattern  to check, one per line\nCheck lea e \nCheck  active lea e conflict  without claiming file .\nHandoff \n0 recorded\nNo handoff \n\nCompleted agent handoff  will  how up here.\n\nRecent event \n0  hown\nEvent type\nAll event type \nta k  tarted\nta k fini hed\nlea e claimed\nlea e relea ed\nverify fini hed\nhandoff write\nu age inge ted\nbreaker tripped\nbreaker recovered\nPau e  tream\nClear view\nNo event  received yet\n\nThe live SSE  tream populate  thi  li t a  harne  activity arrive .\n\nCOMMAND PALETTE\nE c\nEval \nOpen view\n↵\n↑\n↓\nNavigate\n↵\nOpen\nClo e",
+  "passed": 52,
+  "total": 54,
+  "finishedAt": "2026-12-25T09:57:26.397Z"
+}

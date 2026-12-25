@@ -82,3 +82,23 @@ Copy this table per OS/release when running the manual pass:
 | Light/dark keyboard navigation | | | | |
 
 **Sign-off:** all rows PASS (or explicitly accepted with issue links) before tagging the release.
+
+## Wave 2/3 live verification \u2014 Windows (v0.8.14, 2026-12-25, @hsaif2208-a11y)
+
+Ran `automations/qa-wave-verification.mjs` against the debug app via CDP (Issues #194, #199,
+#186, #181, plus Saif slices of #112/#115): **52/54 PASS**. Full evidence:
+`automations/evidence/issue194-199-186-181-qa-wave.json`, narrative in
+`automations/QA-WAVE-VERIFICATION.md`. `cargo test` 142+3 passed, clippy clean.
+
+| Area | Windows result |
+| --- | --- |
+| Scheduler parse/next-run/due-advance (#194/#199) | PASS (14 checks; weekdays Fri->Mon 08:30 UTC, weekly +7d exact boundary) |
+| BM25 reflection ranking + domain filter (#194) | PASS |
+| Webhook -> job label filtering/priorities (#194) | PASS (unlabeled null, kova-auto 80, +bug 20, override honored) |
+| LSP diagnostics rustc+tsc (#186) | PASS after fix (see QA wave report: verbatim-path + npx shim bugs) |
+| Workspace bundle export/tamper (#186/#117 Saif slice) | PASS (6/6 tamper shapes rejected dry-run, no secret-like values in export) |
+| Self-writing skills draft/write (#181) | PASS (agentskills frontmatter, overwrite refused) |
+| ox_outline cache + benchmarks (#199) | PASS (2nd call cached 5/5; 91.9-97.7% byte savings; evals_benchmark_context ~151ms cold / ~79-97ms warm, trim 90.54%) |
+| Offline -> reconnect (#112 Saif slice) | PASS no-stuck-UI + reconnect; FAIL explicit alert/retry UI (Rahat slice) |
+| Palette keyboard-only (#115 Saif slice) | PASS Ctrl+K/type/Enter; FAIL quick-actions feature (Turjo/Rahat/Ahnaf slices, not yet built) |
+| Linux / macOS | NOT RUN \u2014 no host available (tracked in #103) |
