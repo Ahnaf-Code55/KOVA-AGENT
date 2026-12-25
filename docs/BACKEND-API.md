@@ -265,7 +265,7 @@ Status: ✅ shipped (contract below) · ⛔ intentionally unsupported (rationale
 - `replay_read()` → timeline events · `replay_append({ event })` → appends one event; capped at the last **200** events in `<hive>/replay.json`.
 - `checkpoint_list({ repoCwd? })` → `CheckpointInfo[]` is the **replay history** (id, commit, label, createdAt, newest first).
 - **New — `checkpoint_diff({ id, repoCwd? })`** → `{ id, commit, files: [{ path, status, added, removed }], insertions, deletions, fileCount, truncated, identical }`
-  - `status` ∈ `added | modified | deleted | renamed | typechange | binary`; counts come from `git diff --numstat`, status from `--name-status`, both scoped `--no-renames` against the checkpoint commit → working tree (staged + unstaged).
+  - `status` ∈ `added | modified | deleted | renamed | typechange | binary`; counts come from `git diff --numstat -z`, status from `git diff --name-status -z`, both scoped `--no-renames` against the checkpoint commit → working tree (staged + unstaged). `-z` is required: it emits raw NUL-terminated path bytes, so Unicode (`résumé.txt`), leading/trailing spaces and tabs inside filenames round-trip exactly instead of being C-quoted (`"r\303\251sum\303\251.txt"`) or trimmed (#253).
   - **Limits:** first **500** files returned (`truncated: true` past that; `fileCount` still totals everything); untracked files are excluded because `checkpoint_restore` preserves them.
   - **Fails closed:** `invalid checkpoint id`, `checkpoint not found: <id>` (id is `[A-Za-z0-9-_]` ≤ 80, then `rev-parse --verify` on `refs/kova-checkpoints/<id>`).
 

@@ -392,27 +392,6 @@ pub struct CheckpointDiff {
     pub identical: bool,
 }
 
-fn unquote_git_path(raw: &str) -> String {
-    let t = raw.trim();
-    if t.len() < 2 || !t.starts_with('"') || !t.ends_with('"') {
-        return t.to_string();
-    }
-    // git C-quotes paths: drop the surrounding quotes and unescape \" and \\.
-    let inner = &t[1..t.len() - 1];
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(next) = chars.next() {
-                out.push(next);
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn diff_status_code(code: &str) -> String {
     match code.chars().next().unwrap_or('M') {
         'A' => "added".to_string(),
@@ -444,16 +423,24 @@ pub fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<Checkpoin
         return Err(format!("checkpoint not found: {id}"));
     }
 
-    let numstat = git_stdout(&root, &["diff", "--numstat", "--no-renames", &commit, "--"])?;
+    // `-z` emits NUL-terminated records with raw path bytes: no quoting, no
+    // C-style octal escapes, and leading/trailing spaces are preserved. The
+    // line-oriented default format mangled Unicode and whitespace paths (#253).
+    let numstat = git_stdout(&root, &["diff", "--numstat", "-z", "--no-renames", &commit, "--"])?;
     let name_status =
-        git_stdout(&root, &["diff", "--name-status", "--no-renames", &commit, "--"])?;
+        git_stdout(&root, &["diff", "--name-status", "-z", "--no-renames", &commit, "--"])?;
 
+    // `--name-status -z` alternates status and path, each NUL-terminated.
     let mut codes: HashMap<String, String> = HashMap::new();
-    for line in String::from_utf8_lossy(&name_status).lines() {
-        let mut parts = line.splitn(2, '\t');
-        if let (Some(code), Some(path)) = (parts.next(), parts.next()) {
-            codes.insert(unquote_git_path(path), code.trim().to_string());
+    let fields: Vec<&[u8]> = name_status.split(|&b| b == 0).collect();
+    let mut idx = 0;
+    while idx + 1 < fields.len() {
+        let status = String::from_utf8_lossy(fields[idx]);
+        if !status.is_empty() {
+            let path = String::from_utf8_lossy(fields[idx + 1]).into_owned();
+            codes.insert(path, status.into_owned());
         }
+        idx += 2;
     }
 
     let mut files: Vec<CheckpointDiffFile> = Vec::new();
@@ -462,12 +449,17 @@ pub fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<Checkpoin
     let mut file_count = 0usize;
     let mut truncated = false;
 
-    for line in String::from_utf8_lossy(&numstat).lines() {
-        let mut parts = line.splitn(3, '\t');
+    for record in numstat.split(|&b| b == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(record);
+        let mut parts = text.splitn(3, '\t');
         let (Some(a), Some(r), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
-        let path = unquote_git_path(path);
+        // Path bytes are raw under `-z`: never trimmed, never unquoted. Only the
+        // numeric fields are padded, and a filename may itself contain tabs.
         let binary = a.trim() == "-" || r.trim() == "-";
         let added = if binary { 0 } else { a.trim().parse::<i64>().unwrap_or(0) };
         let removed = if binary { 0 } else { r.trim().parse::<i64>().unwrap_or(0) };
@@ -481,7 +473,7 @@ pub fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<Checkpoin
         let status = if binary {
             "binary".to_string()
         } else {
-            codes.get(&path).map(|c| diff_status_code(c)).unwrap_or_else(|| {
+            codes.get(path).map(|c| diff_status_code(c)).unwrap_or_else(|| {
                 if added > 0 && removed > 0 {
                     "modified".to_string()
                 } else if added > 0 {
@@ -493,7 +485,7 @@ pub fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<Checkpoin
                 }
             })
         };
-        files.push(CheckpointDiffFile { path, status, added, removed });
+        files.push(CheckpointDiffFile { path: path.to_string(), status, added, removed });
     }
 
     Ok(CheckpointDiff {
@@ -852,6 +844,49 @@ mod tests {
         let cwd = Some(dir.to_string_lossy().to_string());
         assert!(checkpoint_diff("../evil".into(), cwd.clone()).is_err());
         assert!(checkpoint_diff("cp-no-such-checkpoint".into(), cwd).is_err());
+    }
+
+    #[test]
+    fn checkpoint_diff_preserves_unicode_and_whitespace_paths() {
+        let dir = init_temp_repo("kova-cp-diff-paths");
+        // All of these are C-quoted by git's default (`-z`-less) format and were
+        // returned under the wrong name before Issue #253.
+        let names = [
+            "résumé.txt",     // non-ASCII -> "r\303\251sum\303\251.txt"
+            "বাংলা.txt", // Bengali
+            " leading.txt",     // leading space must survive
+            "tab\tname.txt",    // tab inside the filename
+            "plain.txt",
+        ];
+        for n in names {
+            fs::write(dir.join(n), "v1\n").expect("write");
+        }
+        git_run(&dir, &["add", "-A"]);
+        git_run(&dir, &["commit", "-q", "-m", "init"]);
+        let cp = checkpoint_save(Some("base".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+
+        for n in names.iter().take(4) {
+            fs::write(dir.join(*n), "v2\n").expect("edit");
+        }
+        fs::remove_file(dir.join("plain.txt")).expect("rm");
+        git_run(&dir, &["add", "-A"]);
+
+        let d = checkpoint_diff(cp.id.clone(), Some(dir.to_string_lossy().to_string()))
+            .expect("diff");
+        assert_eq!(d.file_count, 5, "four edits plus one deletion");
+        let paths: Vec<&str> = d.files.iter().map(|f| f.path.as_str()).collect();
+        for n in names.iter().take(4) {
+            assert!(paths.contains(n), "path {n:?} came back mangled; got {paths:?}");
+        }
+        assert!(paths.contains(&"plain.txt"), "deleted plain.txt missing: {paths:?}");
+
+        // Statuses still resolve when the key is a raw (possibly odd) path.
+        let by_path: HashMap<&str, &str> =
+            d.files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect();
+        assert_eq!(by_path.get("résumé.txt"), Some(&"modified"), "{by_path:?}");
+        assert_eq!(by_path.get(" leading.txt"), Some(&"modified"), "{by_path:?}");
+        assert_eq!(by_path.get("plain.txt"), Some(&"deleted"), "{by_path:?}");
     }
 
     #[test]
