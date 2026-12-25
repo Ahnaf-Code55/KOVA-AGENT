@@ -18,6 +18,7 @@ import {
   parseRouterConfig,
   parseRouterEstimateResult,
   parseRouterSelectResult,
+  parseRouterVaultNames,
   parseRunnerRetryPlanResult,
 } from '../governorEvals';
 import type {
@@ -84,6 +85,9 @@ export default function Governor() {
   const [savingRouter, setSavingRouter] = useState(false);
   const [routerEditMode, setRouterEditMode] = useState(false);
   const [editedRoutes, setEditedRoutes] = useState<Record<string, RouteConfig>>({});
+  const [vaultNames, setVaultNames] = useState<string[] | null>(null);
+  const [vaultError, setVaultError] = useState(false);
+  const vaultGate = useRef(createRequestGate());
 
   const [selectModel, setSelectModel] = useState('');
   const [preferTier, setPreferTier] = useState('');
@@ -225,6 +229,27 @@ export default function Governor() {
     };
   }, [available, loadBreakers, loadClis, loadBudget, loadRouterConfig, loadReflections]);
 
+  const loadVaultNames = useCallback(async () => {
+    const token = vaultGate.current.next();
+    setVaultNames(null);
+    setVaultError(false);
+    try {
+      const names = parseRouterVaultNames(await invoke<unknown>('secrets_list'));
+      if (vaultGate.current.isCurrent(token)) setVaultNames(names);
+    } catch {
+      if (vaultGate.current.isCurrent(token)) setVaultError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!available || !routerEditMode) return;
+    void loadVaultNames();
+    return () => vaultGate.current.invalidate();
+  }, [available, routerEditMode, loadVaultNames]);
+
+  const referencesReady = vaultNames !== null && Object.values(editedRoutes)
+    .every(route => !route.secretName || vaultNames.includes(route.secretName));
+
   async function refreshAll() {
     if (!available || refreshing) return;
     setRefreshing(true);
@@ -352,7 +377,7 @@ export default function Governor() {
   /* ---------- Smart Model Router handlers ---------- */
 
   async function saveRouterConfig() {
-    if (!available || savingRouter) return;
+    if (!available || savingRouter || !referencesReady) return;
     setSavingRouter(true);
     setRouterError('');
     try {
@@ -636,7 +661,7 @@ export default function Governor() {
               <button type="button" className="ops-btn" disabled={savingRouter || routerEditMode} onClick={() => setRouterEditMode(true)}>
                 {routerEditMode ? 'Editing…' : 'Edit routes'}
               </button>
-              <button type="button" className="ops-btn" disabled={savingRouter || !routerEditMode} onClick={() => void saveRouterConfig()}>
+              <button type="button" className="ops-btn" disabled={savingRouter || !routerEditMode || !referencesReady} onClick={() => void saveRouterConfig()}>
                 {savingRouter ? 'Saving…' : 'Save routes'}
               </button>
               <button type="button" className="ops-btn ops-btn--ghost" disabled={!routerEditMode} onClick={() => { setRouterEditMode(false); setEditedRoutes({ ...routerConfig!.routes }); }}>
@@ -645,6 +670,8 @@ export default function Governor() {
             </div>
             {routerEditMode && (
               <div className="kova-ops-form">
+                {vaultError && <p role="alert">Could not load vault references. <button type="button" onClick={() => void loadVaultNames()}>Retry</button></p>}
+                {vaultNames === null && !vaultError && <p role="status">Loading vault references…</p>}
                 {Object.entries(editedRoutes).map(([name, cfg]) => (
                   <div key={name} className="kova-ops-fields">
                     <div className="kova-ops-field">
@@ -662,9 +689,15 @@ export default function Governor() {
                       <input type="checkbox" checked={cfg.enabled} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], enabled: e.target.checked } }))} />
                     </div>
                     <div className="kova-ops-field">
-                      <label>{name} vault secretName</label>
-                      <input value={cfg.secretName ?? ''} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], secretName: e.target.value || undefined } }))} />
-                      <span className="ops-hint">Vault reference only — raw keys never stored.</span>
+                      <label htmlFor={`router-secret-${name}`}>{name} vault reference</label>
+                      <select id={`router-secret-${name}`} disabled={!vaultNames || savingRouter}
+                        value={cfg.secretName && !vaultNames?.includes(cfg.secretName) ? '!' : cfg.secretName ?? ''}
+                        onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], secretName: e.target.value || undefined } }))}>
+                        {cfg.secretName && !vaultNames?.includes(cfg.secretName) && <option value="!" disabled>Reference unavailable — choose or clear</option>}
+                        <option value="">No vault reference</option>
+                        {vaultNames?.map(secret => <option key={secret} value={secret}>{secret}</option>)}
+                      </select>
+                      <span className="ops-hint">Add credentials in Vault, then select their name here.</span>
                     </div>
                   </div>
                 ))}
