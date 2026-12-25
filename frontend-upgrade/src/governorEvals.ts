@@ -78,6 +78,11 @@ export type ContextBenchmark = {
   cachedCallMs: number;
   secondCallWasCached: boolean;
   trimSavedPct: number;
+  outlineFirstCallMs?: number;
+  outlineCachedCallMs?: number;
+  outlineSecondCallWasCached?: boolean;
+  outlineBytes?: number;
+  outlineSavedPct?: number;
 };
 
 export function isBreakerState(value: unknown): value is BreakerState {
@@ -181,7 +186,12 @@ export function isContextBenchmark(value: unknown): value is ContextBenchmark {
     typeof b.firstCallMs === 'number' &&
     typeof b.cachedCallMs === 'number' &&
     typeof b.secondCallWasCached === 'boolean' &&
-    typeof b.trimSavedPct === 'number';
+    typeof b.trimSavedPct === 'number' &&
+    (b.outlineFirstCallMs === undefined || typeof b.outlineFirstCallMs === 'number') &&
+    (b.outlineCachedCallMs === undefined || typeof b.outlineCachedCallMs === 'number') &&
+    (b.outlineSecondCallWasCached === undefined || typeof b.outlineSecondCallWasCached === 'boolean') &&
+    (b.outlineBytes === undefined || typeof b.outlineBytes === 'number') &&
+    (b.outlineSavedPct === undefined || typeof b.outlineSavedPct === 'number');
 }
 
 export function formatDelta(value: number, suffix = '', digits = 1): string {
@@ -225,4 +235,80 @@ export function createRequestGate(): RequestGate {
       latest += 1;
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Retry Handoff Packet types + validators (issue #197)
+// ---------------------------------------------------------------------------
+
+export type RetryHandoffPacket = {
+  attempt: number;
+  maxAttempts: number;
+  recommendedModel: string | null;
+  reflectionLessons: string[];
+  diagnostics: string;
+  summary: string;
+};
+
+export type RunnerRetryPlanResult = {
+  shouldRetry: boolean;
+  attempt: number;
+  maxAttempts: number;
+  reason: string;
+  reflections: ReflectionEntry[];
+  route: Record<string, unknown> | null;
+  handoffPacket?: RetryHandoffPacket;
+};
+
+export type ScheduledMission = {
+  id: string;
+  title: string;
+  dueAtMs: number;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  agentId: string | null;
+  workspaceId: string;
+};
+
+function isRetryHandoffPacket(value: unknown): value is RetryHandoffPacket {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Record<string, unknown>;
+  return typeof p.attempt === 'number' && Number.isFinite(p.attempt) && p.attempt >= 0 &&
+    typeof p.maxAttempts === 'number' && Number.isFinite(p.maxAttempts) && p.maxAttempts >= 0 &&
+    (p.recommendedModel === null || typeof p.recommendedModel === 'string') &&
+    Array.isArray(p.reflectionLessons) && p.reflectionLessons.every((x: unknown) => typeof x === 'string') &&
+    typeof p.diagnostics === 'string' &&
+    typeof p.summary === 'string';
+}
+
+export function isRunnerRetryPlanResult(value: unknown): value is RunnerRetryPlanResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.shouldRetry === 'boolean' &&
+    typeof r.attempt === 'number' && Number.isFinite(r.attempt) && r.attempt >= 0 &&
+    typeof r.maxAttempts === 'number' && Number.isFinite(r.maxAttempts) && r.maxAttempts >= 0 &&
+    typeof r.reason === 'string' &&
+    Array.isArray(r.reflections) && r.reflections.every(isReflectionEntry) &&
+    (r.route === null || typeof r.route === 'object') &&
+    (r.handoffPacket === undefined || isRetryHandoffPacket(r.handoffPacket));
+}
+
+export function isScheduledMission(value: unknown): value is ScheduledMission {
+  if (!value || typeof value !== 'object') return false;
+  const m = value as Record<string, unknown>;
+  return typeof m.id === 'string' &&
+    typeof m.title === 'string' &&
+    typeof m.dueAtMs === 'number' && Number.isFinite(m.dueAtMs) && m.dueAtMs >= 0 &&
+    (m.status === 'pending' || m.status === 'running' || m.status === 'completed' || m.status === 'failed') &&
+    (m.agentId === null || typeof m.agentId === 'string') &&
+    typeof m.workspaceId === 'string';
+}
+
+export function parseRunnerRetryPlanResult(value: unknown): RunnerRetryPlanResult {
+  if (!isRunnerRetryPlanResult(value)) throw new Error('Malformed runner retry plan result.');
+  return value as RunnerRetryPlanResult;
+}
+
+export function parseScheduledMissionList(value: unknown): ScheduledMission[] {
+  if (!Array.isArray(value) || !value.every(isScheduledMission)) throw new Error('Malformed scheduled mission list.');
+  return value as ScheduledMission[];
 }

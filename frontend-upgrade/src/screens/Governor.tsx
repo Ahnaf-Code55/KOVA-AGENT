@@ -9,6 +9,8 @@ import {
   isCliStatus,
   isReflectionEntry,
   parseBudgetConfig,
+  parseRunnerRetryPlanResult,
+  parseScheduledMissionList,
 } from '../governorEvals';
 import type {
   AgentBreaker,
@@ -16,6 +18,8 @@ import type {
   BudgetConfig,
   CliStatus,
   ReflectionEntry,
+  RunnerRetryPlanResult,
+  ScheduledMission,
 } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
@@ -60,11 +64,30 @@ export default function Governor() {
   const [reflectionNotice, setReflectionNotice] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
+  const [retryPlan, setRetryPlan] = useState<RunnerRetryPlanResult | null>(null);
+  const [retryPlanError, setRetryPlanError] = useState('');
+  const [retryPlanLoading, setRetryPlanLoading] = useState(false);
+  const [retryPrompt, setRetryPrompt] = useState('');
+  const [retryDomain, setRetryDomain] = useState('');
+  const [retryAgentId, setRetryAgentId] = useState('');
+  const [retryAttempt, setRetryAttempt] = useState('1');
+  const [retryMaxAttempts, setRetryMaxAttempts] = useState('3');
+  const [retryLastError, setRetryLastError] = useState('');
+  const [retryRepoCwd, setRetryRepoCwd] = useState('');
+  const [retryIncludeDiagnostics, setRetryIncludeDiagnostics] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+
+  const [dueMissions, setDueMissions] = useState<ScheduledMission[]>([]);
+  const [dueMissionsLoading, setDueMissionsLoading] = useState(false);
+  const [dueMissionsError, setDueMissionsError] = useState('');
+
   const breakersGate = useRef(createRequestGate());
   const clisGate = useRef(createRequestGate());
   const budgetGate = useRef(createRequestGate());
   const budgetCheckGate = useRef(createRequestGate());
   const reflectionsGate = useRef(createRequestGate());
+  const retryPlanGate = useRef(createRequestGate());
+  const dueMissionsGate = useRef(createRequestGate());
 
   function clearBudgetCheck() {
     budgetCheckGate.current.invalidate();
@@ -154,6 +177,8 @@ export default function Governor() {
       budgetGate.current.invalidate();
       budgetCheckGate.current.invalidate();
       reflectionsGate.current.invalidate();
+      retryPlanGate.current.invalidate();
+      dueMissionsGate.current.invalidate();
     };
   }, [available, loadBreakers, loadClis, loadBudget, loadReflections]);
 
@@ -167,6 +192,7 @@ export default function Governor() {
         loadClis(),
         loadBudget(),
         loadReflections(searchQuery, searchDomain),
+        loadDueMissions(),
       ]);
     } finally {
       setRefreshing(false);
@@ -278,6 +304,57 @@ export default function Governor() {
       setReflectionsError(String(reason));
     } finally {
       setAddingReflection(false);
+    }
+  }
+
+  async function runRetryPlan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || retryPlanLoading) return;
+    const token = retryPlanGate.current.next();
+    setRetryPlanLoading(true);
+    setRetryPlanError('');
+    setRetryPlan(null);
+    try {
+      const res = await invoke<unknown>('runner_retry_plan', {
+        prompt: retryPrompt.trim(),
+        domain: retryDomain.trim() || null,
+        agent_id: retryAgentId.trim(),
+        attempt: Math.max(0, Math.trunc(Number(retryAttempt) || 0)),
+        max_attempts: Math.max(1, Math.trunc(Number(retryMaxAttempts) || 3)),
+        used_turns: Math.max(0, Math.trunc(Number(usedTurns) || 0)),
+        used_minutes: Math.max(0, Number(usedMinutes) || 0),
+        used_cost_usd: Math.max(0, Number(usedCost) || 0),
+        last_error: retryLastError.trim() || null,
+        repo_cwd: retryRepoCwd.trim() || null,
+        include_diagnostics: retryIncludeDiagnostics,
+      });
+      if (!retryPlanGate.current.isCurrent(token)) return;
+      setRetryPlan(parseRunnerRetryPlanResult(res));
+    } catch (reason) {
+      if (!retryPlanGate.current.isCurrent(token)) return;
+      setRetryPlanError(String(reason));
+    } finally {
+      if (retryPlanGate.current.isCurrent(token)) setRetryPlanLoading(false);
+    }
+  }
+
+  async function loadDueMissions() {
+    if (!available) return;
+    const token = dueMissionsGate.current.next();
+    setDueMissionsLoading(true);
+    setDueMissionsError('');
+    try {
+      const res = await invoke<unknown>('scheduler_due_missions', {
+        now_ms: Date.now(),
+        advance: false,
+      });
+      if (!dueMissionsGate.current.isCurrent(token)) return;
+      setDueMissions(parseScheduledMissionList(res));
+    } catch (reason) {
+      if (!dueMissionsGate.current.isCurrent(token)) return;
+      setDueMissionsError(String(reason));
+    } finally {
+      if (dueMissionsGate.current.isCurrent(token)) setDueMissionsLoading(false);
     }
   }
 
@@ -487,13 +564,146 @@ export default function Governor() {
           : reflections.length === 0
             ? <EmptyState className="ui-empty-state--spaced" title="No reflections match this filter yet." />
             : <ul className="kova-ops-list">{reflections.map(r => <li key={r.id}>
-              <div className="kova-ops-card-head">
-                <strong>{r.domain} · {r.taskId}</strong>
-                <span className="kova-ops-meta">{r.agentId} · {r.outcome} · {formatEpochMs(r.createdAt)}</span>
+                <div className="kova-ops-card-head">
+                  <strong>{r.domain} · {r.taskId}</strong>
+                  <span className="kova-ops-meta">{r.agentId} · {r.outcome} · {formatEpochMs(r.createdAt)}</span>
+                </div>
+                <p>{r.lesson}</p>
+              </li>)}</ul>}
+          </section>
+
+          {/* Retry planner section */}
+          <section className="kova-ops-panel" aria-labelledby="gov-retry-heading">
+            <div className="kova-ops-head">
+              <h2 id="gov-retry-heading">Retry planner</h2>
+              <span className="kova-ops-meta">Compute a retry plan from governor state</span>
+            </div>
+            {retryPlanLoading && <div className="ops-alert" role="alert">Computing retry plan…</div>}
+            {retryPlanError && <div className="ops-alert" role="alert">{retryPlanError}</div>}
+            <form onSubmit={e => runRetryPlan(e)} className="kova-ops-form">
+              <div className="kova-ops-row">
+                <div className="kova-ops-field">
+                  <label htmlFor="retry-prompt">Prompt</label>
+                  <textarea id="retry-prompt" rows={4} value={retryPrompt} onChange={e => setRetryPrompt(e.target.value)} placeholder="Run the previous prompt again, with updated context or domain constraints." required />
+                </div>
+                <div className="kova-ops-field">
+                  <label htmlFor="retry-domain">Domain</label>
+                  <input id="retry-domain" value={retryDomain} onChange={e => setRetryDomain(e.target.value)} placeholder="e.g. rust-backend" />
+                </div>
               </div>
-              <p>{r.lesson}</p>
-            </li>)}</ul>}
-      </section>
-    </>}
-  </main>;
+              <div className="kova-ops-row">
+                <div className="kova-ops-field">
+                  <label htmlFor="retry-agent-id">Agent ID</label>
+                  <input id="retry-agent-id" value={retryAgentId} onChange={e => setRetryAgentId(e.target.value)} placeholder="kova-lead" />
+                </div>
+                <div className="kova-ops-field">
+                  <label htmlFor="retry-attempt">Attempt</label>
+                  <input id="retry-attempt" type="number" min="1" value={retryAttempt} onChange={e => setRetryAttempt(e.target.value)} />
+                </div>
+                <div className="kova-ops-field">
+                  <label htmlFor="retry-max-attempts">Max attempts</label>
+                  <input id="retry-max-attempts" type="number" min="1" value={retryMaxAttempts} onChange={e => setRetryMaxAttempts(e.target.value)} />
+                </div>
+              </div>
+              <div className="kova-ops-row">
+                <div className="kova-ops-field">
+                  <label htmlFor="retry-last-error">Last error (optional)</label>
+                  <textarea id="retry-last-error" rows={3} value={retryLastError} onChange={e => setRetryLastError(e.target.value)} placeholder="Optional: last error text for diagnostics" />
+                </div>
+                <div className="kova-ops-field">
+                  <label htmlFor="retry-repo-cwd">Repo CWD (optional)</label>
+                  <input id="retry-repo-cwd" value={retryRepoCwd} onChange={e => setRetryRepoCwd(e.target.value)} placeholder="/path/to/repo" />
+                </div>
+                <div className="kova-ops-field">
+                  <label>
+                    <input type="checkbox" checked={retryIncludeDiagnostics} onChange={e => setRetryIncludeDiagnostics(e.target.checked)} />
+                    Include diagnostics (runs in-process, zero subprocesses)
+                  </label>
+                </div>
+              </div>
+              <div className="kova-ops-row">
+                <button type="submit" className="kova-ops-primary" disabled={retryPlanLoading}>
+                  <Icon name="activity" size={14} />
+                  {retryPlanLoading ? 'Computing…' : 'Run retry plan'}
+                </button>
+              </div>
+            </form>
+            {retryPlan && !retryPlanLoading && (
+              <div className="kova-ops-accordion" aria-expanded={handoffOpen} onClick={() => setHandoffOpen(prev => !prev)}>
+                <div className="kova-ops-accordion-head">
+                  <strong>Retry Handoff Packet</strong>
+                  <Icon name="chevron-down" size={14} />
+                </div>
+                {handoffOpen && (
+                  <div className="kova-ops-accordion-body">
+                    {retryPlan.handoffPacket && (
+                      <div className="kova-ops-card">
+                        <div className="kova-ops-card-head">
+                          <strong>Attempt</strong> {retryPlan.handoffPacket.attempt} / {retryPlan.handoffPacket.maxAttempts}
+                        </div>
+                        <div className="kova-ops-card-body">
+                          <strong>Recommended model:</strong> {retryPlan.handoffPacket.recommendedModel ?? 'none'}
+                        </div>
+                        <div className="kova-ops-card-body">
+                          <strong>Reflection lessons:</strong>
+                          <ul>
+                            {retryPlan.handoffPacket.reflectionLessons.map((lesson, i) => (
+                              <li key={i}>{lesson}</li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div className="kova-ops-card-body">
+                          <strong>Diagnostics:</strong> {retryPlan.handoffPacket.diagnostics}
+                        </div>
+                        <div className="kova-ops-card-body">
+                          <strong>Summary:</strong> {retryPlan.handoffPacket.summary}
+                        </div>
+                        <button type="button" className="kova-ops-btn--small" onClick={() => navigator.clipboard.writeText(retryPlan.handoffPacket?.summary ?? '')}>Copy summary</button>
+                      </div>
+                    )}
+                    {retryPlan.route && (
+                      <div className="kova-ops-card">
+                        <div className="kova-ops-card-head">
+                          <strong>Route decision</strong>
+                        </div>
+                        <div className="kova-ops-card-body">
+                          <pre className="kova-ops-code">{JSON.stringify(retryPlan.route, null, 2)}</pre>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Due missions section */}
+          <section className="kova-ops-panel" aria-labelledby="gov-due-missions-heading">
+            <div className="kova-ops-head">
+              <h2 id="gov-due-missions-heading">Due missions</h2>
+              <span className="kova-ops-meta">{dueMissions.length} mission{(dueMissions.length !== 1 ? 's' : '')}</span>
+            </div>
+            {dueMissionsLoading && <div className="ops-alert" role="alert">Loading due missions…</div>}
+            {dueMissionsError && <div className="ops-alert" role="alert">{dueMissionsError}</div>}
+            {dueMissions.length === 0
+              ? <EmptyState className="ui-empty-state--spaced" title="No due missions" />
+              : <ul className="kova-ops-list">
+                {dueMissions.map((m) => (
+                  <li key={m.id} className="kova-ops-card">
+                    <div className="kova-ops-card-head">
+                      <strong>{m.title}</strong>
+                      <span className="kova-ops-badge">{m.status}</span>
+                    </div>
+                    <div className="kova-ops-card-body">
+                      <span className="kova-ops-meta">Due: {formatEpochMs(m.dueAtMs)}</span>
+                      <span className="kova-ops-meta">Agent: {m.agentId ?? 'none'} · Workspace: {m.workspaceId}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>}
+            <button type="button" className="kova-ops-btn--small" onClick={() => void loadDueMissions()}>Refresh</button>
+          </section>
+
+        </>}
+      </main>;
 }

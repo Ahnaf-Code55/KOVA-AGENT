@@ -12,7 +12,11 @@ import {
   isEvalComparison,
   isEvalRun,
   isReflectionEntry,
+  isRunnerRetryPlanResult,
+  isScheduledMission,
   parseBudgetConfig,
+  parseRunnerRetryPlanResult,
+  parseScheduledMissionList,
 } from '../src/governorEvals.ts';
 
 const validCase = { name: 'repo_map', ok: true, durationMs: 12, detail: '12 files, 2048 bytes' };
@@ -174,4 +178,100 @@ test('refresh gate drops a delayed initial load after save, and cancels on unmou
   let appliedAfterUnmount = false;
   if (gate.isCurrent(afterSave)) appliedAfterUnmount = true;
   assert.equal(appliedAfterUnmount, false);
+});
+
+test('context benchmark accepts optional outline cache timing fields', () => {
+  const base = {
+    repoCwd: '/repo',
+    filesScanned: 12,
+    repoMapBytes: 2048,
+    firstCallMs: 40,
+    cachedCallMs: 5,
+    secondCallWasCached: true,
+    trimSavedPct: 38.2,
+  };
+  // Legacy backend shape (no outline fields) remains valid.
+  assert.equal(isContextBenchmark(base), true);
+  // Wave 3 backend shape with outline cold/warm timings.
+  assert.equal(isContextBenchmark({
+    ...base,
+    outlineFirstCallMs: 120,
+    outlineCachedCallMs: 8,
+    outlineSecondCallWasCached: true,
+    outlineBytes: 512,
+    outlineSavedPct: 41.7,
+  }), true);
+  // Partial outline payload is still valid: fields are optional.
+  assert.equal(isContextBenchmark({ ...base, outlineFirstCallMs: 90 }), true);
+  // Wrongly typed outline fields reject the whole benchmark.
+  assert.equal(isContextBenchmark({ ...base, outlineFirstCallMs: '90' }), false);
+  assert.equal(isContextBenchmark({ ...base, outlineSecondCallWasCached: 'yes' }), false);
+  assert.equal(isContextBenchmark({ ...base, outlineSavedPct: null }), false);
+});
+
+test('runner retry plan result validates with and without the handoff packet', () => {
+  const basePlan = {
+    shouldRetry: true,
+    attempt: 1,
+    maxAttempts: 3,
+    reason: 'budget allows another attempt',
+    reflections: [],
+    route: null,
+  };
+  assert.equal(isRunnerRetryPlanResult(basePlan), true);
+  const withHandoff = {
+    ...basePlan,
+    handoffPacket: {
+      attempt: 2,
+      maxAttempts: 3,
+      recommendedModel: 'kova-local',
+      reflectionLessons: ['Reuse the trimmed repo map on retry.'],
+      diagnostics: 'No subprocess was spawned.',
+      summary: 'Retry with kova-local and 2 reflections.',
+    },
+  };
+  assert.equal(isRunnerRetryPlanResult(withHandoff), true);
+
+  // parseRunnerRetryPlanResult returns the value untouched when valid.
+  assert.deepEqual(parseRunnerRetryPlanResult(withHandoff), withHandoff);
+
+  // Malformed handoff packets reject the plan.
+  assert.equal(isRunnerRetryPlanResult({
+    ...basePlan,
+    handoffPacket: { attempt: '2', maxAttempts: 3, recommendedModel: null, reflectionLessons: [], diagnostics: '', summary: '' },
+  }), false);
+  assert.equal(isRunnerRetryPlanResult({
+    ...basePlan,
+    handoffPacket: { attempt: 2, maxAttempts: 3, recommendedModel: null, reflectionLessons: [42], diagnostics: '', summary: '' },
+  }), false);
+
+  // Core fields must stay well-formed.
+  assert.equal(isRunnerRetryPlanResult({ ...basePlan, shouldRetry: 'yes' }), false);
+  assert.equal(isRunnerRetryPlanResult({ ...basePlan, attempt: -1 }), false);
+  assert.equal(isRunnerRetryPlanResult(null), false);
+
+  assert.throws(() => parseRunnerRetryPlanResult({ ...basePlan, maxAttempts: '3' }), /Malformed/);
+});
+
+test('scheduled missions validate individually and as a list', () => {
+  const mission = {
+    id: 'sched-1',
+    title: 'Weekly eval sweep',
+    dueAtMs: 1735100000000,
+    status: 'pending',
+    agentId: null,
+    workspaceId: 'ws-main',
+  };
+  assert.equal(isScheduledMission(mission), true);
+  assert.equal(isScheduledMission({ ...mission, status: 'running' }), true);
+  assert.equal(isScheduledMission({ ...mission, agentId: 'kova-lead' }), true);
+  assert.equal(isScheduledMission({ ...mission, status: 'unknown' }), false);
+  assert.equal(isScheduledMission({ ...mission, dueAtMs: -5 }), false);
+  assert.equal(isScheduledMission({ ...mission, workspaceId: 7 }), false);
+  assert.equal(isScheduledMission('nope'), false);
+
+  assert.deepEqual(parseScheduledMissionList([mission]), [mission]);
+  assert.deepEqual(parseScheduledMissionList([]), []);
+  assert.throws(() => parseScheduledMissionList({ ...mission }), /Malformed/);
+  assert.throws(() => parseScheduledMissionList([mission, { ...mission, id: undefined }]), /Malformed/);
 });

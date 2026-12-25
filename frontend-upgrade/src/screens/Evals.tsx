@@ -205,6 +205,13 @@ export default function Evals() {
             <div><small>Cached call</small><strong>{bench.cachedCallMs} ms</strong></div>
             <div><small>Cache hit</small><strong>{bench.secondCallWasCached ? 'Yes' : 'No'}</strong></div>
             <div><small>Trim saved</small><strong>{bench.trimSavedPct.toFixed(1)}%</strong></div>
+            {bench.outlineFirstCallMs != null && <>
+              <div><small>Outline cold</small><strong>{bench.outlineFirstCallMs} ms</strong></div>
+              <div><small>Outline cached</small><strong>{bench.outlineCachedCallMs ?? '—'} ms</strong></div>
+              <div><small>Outline cache hit</small><span className={`kova-ops-badge ${bench.outlineSecondCallWasCached ? 'available' : 'half_open'}`}>{bench.outlineSecondCallWasCached ? 'Hit' : 'Miss'}</span></div>
+              <div><small>Outline bytes</small><strong>{formatBytes(bench.outlineBytes ?? 0)}</strong></div>
+              <div><small>Outline saved</small><strong>{bench.outlineSavedPct?.toFixed(1) ?? '—'}%</strong></div>
+            </>}
           </div>
         </div>}
       </section>

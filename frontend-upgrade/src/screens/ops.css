@@ -33,4 +33,12 @@
 .kova-ops-cases summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .kova-ops-cases ul { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 2px; min-width: 260px; max-width: 440px; white-space: normal; }
 .kova-ops-cases li { margin: 0; padding: 0; border: 0; background: none; overflow-wrap: anywhere; }
+.kova-ops-card-body { margin-top: 6px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.kova-ops-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; background: var(--hover); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow-x: auto; white-space: pre-wrap; color: var(--muted); }
+.kova-ops-btn--small { background: var(--bg); border: 1px solid var(--line); color: var(--text); font-size: 11px; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.kova-ops-btn--small:hover { border-color: var(--accent); }
+.kova-ops-accordion { border: 1px solid var(--line); border-radius: 10px; margin-top: 12px; background: var(--surface); overflow: hidden; }
+.kova-ops-accordion-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; background: var(--hover); cursor: pointer; font-weight: 700; font-size: 13px; color: var(--text); }
+.kova-ops-accordion-head:hover { background: var(--soft); }
+.kova-ops-accordion-body { padding: 12px; }
 @media (max-width: 800px) { .kova-ops-fields { grid-template-columns: 1fr; } }
