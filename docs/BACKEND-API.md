@@ -187,3 +187,45 @@ AST-lite import resolver across Rust (`mod`, `use crate::`, `use super::`), Type
 - Also exposed over MCP stdio via `ox-ctx`: `ox_related_files`.
   Validates agent IDs/workspace IDs, 1-80 character names, 1-120 character roles, allowed kind/icon/status/permissions/budget/approvals labels, 1-64 character departments/providers, 1-120 character devices, 1-80 character action labels, and up to 50 memory items (1-80 character labels, 1-1000 character values, bounded serialized memory). New records receive server timestamps; updates preserve `createdAt`. Provider and device are display labels only, and no agent process is started or configured by this command.
 - `AiTeamAgentRow` shape: `{ workspaceId, id, name, role, kind, department, icon, provider, device, online, status, permissions, budget, approvals, actionLabel, memory: [{ id, label, value }], createdAt, updatedAt }`
+
+## 20. Workspace-Scoped Team Activity, Membership & Presence (Issue #226)
+
+### Reuse audit of existing APIs
+- `people_list({ workspaceId })` (`comms.rs`): **reuse** for workspace-scoped human directory records (`people` table). No live presence field.
+- `ai_team_list({ workspaceId })` (`db.rs`): **reuse** for workspace-scoped AI agents. `online` is a persisted display toggle, **not** heartbeat-verified live presence.
+- `team_list_members({ workspaceId })` (`db.rs`): **reuse** for listing workspace-scoped pinned team members (`team_members` table). Previously read-only; membership mutations added below.
+- `audit_list({ limit?, category? })` (`audit.rs`): **do not bind directly** to Team Activity history — `audit.jsonl` is global across workspaces and would leak Company vs Personal events.
+
+### New commands (`src-tauri/src/db.rs`, SQLite `kova-agent.db`)
+All commands strictly scope reads and writes by `workspaceId` (`valid_workspace_id`: ASCII `[A-Za-z0-9_-]`, `1..=64`).
+- `team_member_add({ workspaceId, id, displayName, controlLevel?, actor? })` → `TeamMemberRow`
+  - Upserts `(workspace_id, id)` in `team_members` (updates preserve original `pinnedAt`).
+  - `controlLevel` allowlist: `"observer" | "task-requests" | "manage-members"` (defaults to `"task-requests"`).
+  - Enforces `128` members per workspace on new inserts; updates still succeed at capacity.
+  - Atomically writes a workspace-scoped `member_added` or `member_updated` entry to `team_activity` (pruned to newest `500` rows per workspace) and mirrors to `audit.jsonl` (`category: "team"`, `workspaceId` in `detail`).
+- `team_member_remove({ workspaceId, id, actor? })` → `TeamActivityRow`
+  - Deletes `(workspace_id, id)` strictly inside that workspace; returns `team member not found in workspace: <id>` if absent or present only in another workspace.
+  - Atomically records `member_removed` in `team_activity` and mirrors to `audit.jsonl`.
+- `team_activity_list({ workspaceId, limit? })` → `TeamActivityRow[]`
+  - `{ id, workspaceId, action, actor, subjectId, summary, createdAt }` (newest first, `limit.clamp(1, 200)`, default `50`).
+- `team_presence_list({ workspaceId })` → `TeamPresenceEntry[]`
+  - `{ workspaceId, memberId, kind: "person" | "agent", state: "live" | "offline" | "unknown", source, observedAtMs: number | null }`.
+
+### Presence states & honesty contract
+- `"live"`: reserved for future runtime heartbeat signals with a real `observedAtMs`.
+- `"offline"`: reserved for previously observed peers whose heartbeat has expired.
+- `"unknown"`: returned whenever no live heartbeat source exists (`observedAtMs: null`). Currently:
+  - Human members in `team_members` return `state: "unknown"`, `source: "no_heartbeat_source"`.
+  - AI agents in `ai_team_agents` return `state: "unknown"`, `source: "config_flag_only"` (since `online` is a static display flag, not a live heartbeat).
+- Frontend toolbar guidance (`@TRahman2414`): only show `N live` for entries with `state === "live"`; render `"unknown"` neutrally (e.g., member count / `Status unknown`) and never label unknown members as `Live` or `Offline`.
+
+### Authorization model & error strings
+- **Current boundary:** KOVA AGENT is a single-user local desktop app without multi-user session tokens yet. Tauri IPC runs under the local workspace owner context; caller-supplied `actor` is audit metadata only (not an auth boundary). When multi-user remote relay membership is enabled, gate `team_member_add` / `team_member_remove` on a verified `"manage-members"` session principal before opening remote mutation routes.
+- **Explicit errors:**
+  - `invalid workspace_id`
+  - `invalid member id`
+  - `display_name must be 1-80 characters` / `display_name must not contain control characters`
+  - `actor must be 1-64 characters` / `actor must not contain control characters`
+  - `unsupported control_level`
+  - `workspace team member limit reached (128)`
+  - `team member not found in workspace: <id>`
