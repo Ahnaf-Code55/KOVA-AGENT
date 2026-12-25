@@ -51,7 +51,24 @@ const SCHEMA_SQL: &str = "
             );
             CREATE INDEX IF NOT EXISTS idx_ai_team_agents_workspace
                 ON ai_team_agents(workspace_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS team_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                subject_id TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_team_activity_workspace
+                ON team_activity(workspace_id, created_at DESC, id DESC);
             ";
+
+const TEAM_MEMBER_MAX_PER_WORKSPACE: i64 = 128;
+const TEAM_CONTROL_LEVELS: &[&str] = &["observer", "task-requests", "manage-members"];
+const TEAM_ACTIVITY_MAX_LIMIT: i64 = 200;
+const TEAM_ACTIVITY_RETENTION: i64 = 500;
 
 const AI_TEAM_MAX_AGENTS: i64 = 128;
 const AI_TEAM_MAX_MEMORY_ITEMS: usize = 50;
@@ -123,7 +140,7 @@ pub struct CommandHistoryRow {
     pub created_at: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamMemberRow {
     pub workspace_id: String,
@@ -131,6 +148,29 @@ pub struct TeamMemberRow {
     pub display_name: String,
     pub control_level: String,
     pub pinned_at: i64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamActivityRow {
+    pub id: i64,
+    pub workspace_id: String,
+    pub action: String,
+    pub actor: String,
+    pub subject_id: String,
+    pub summary: String,
+    pub created_at: i64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamPresenceEntry {
+    pub workspace_id: String,
+    pub member_id: String,
+    pub kind: String,
+    pub state: String,
+    pub source: String,
+    pub observed_at_ms: Option<i64>,
 }
 
 fn valid_workspace_id(id: &str) -> bool {
@@ -340,6 +380,361 @@ pub fn team_list_members(
 ) -> Result<Vec<TeamMemberRow>, String> {
     let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
     list_team_members(&conn, &workspace_id)
+}
+
+fn clean_team_text(
+    field: &str,
+    value: &str,
+    min_chars: usize,
+    max_chars: usize,
+) -> Result<String, String> {
+    let trimmed = value.trim();
+    let count = trimmed.chars().count();
+    if count < min_chars || count > max_chars {
+        return Err(format!("{field} must be {min_chars}-{max_chars} characters"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("{field} must not contain control characters"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn normalize_control_level(raw: Option<&str>) -> Result<&'static str, String> {
+    let candidate = raw.unwrap_or("task-requests").trim();
+    TEAM_CONTROL_LEVELS
+        .iter()
+        .copied()
+        .find(|level| *level == candidate)
+        .ok_or_else(|| "unsupported control_level".to_string())
+}
+
+fn normalize_actor(raw: Option<&str>) -> Result<String, String> {
+    match raw {
+        Some(s) if !s.trim().is_empty() => clean_team_text("actor", s, 1, 64),
+        _ => Ok("local-owner".to_string()),
+    }
+}
+
+fn insert_team_activity(
+    conn: &Connection,
+    workspace_id: &str,
+    action: &str,
+    actor: &str,
+    subject_id: &str,
+    summary: &str,
+    created_at: i64,
+) -> Result<TeamActivityRow, String> {
+    conn.execute(
+        "INSERT INTO team_activity (workspace_id, action, actor, subject_id, summary, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![workspace_id, action, actor, subject_id, summary, created_at],
+    )
+    .map_err(|e| format!("team_activity insert failed: {e}"))?;
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "DELETE FROM team_activity
+         WHERE workspace_id = ?1 AND id NOT IN (
+             SELECT id FROM team_activity
+             WHERE workspace_id = ?1
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?2
+         )",
+        params![workspace_id, TEAM_ACTIVITY_RETENTION],
+    )
+    .map_err(|e| format!("team_activity prune failed: {e}"))?;
+    Ok(TeamActivityRow {
+        id,
+        workspace_id: workspace_id.to_string(),
+        action: action.to_string(),
+        actor: actor.to_string(),
+        subject_id: subject_id.to_string(),
+        summary: summary.to_string(),
+        created_at,
+    })
+}
+
+fn add_team_member(
+    conn: &Connection,
+    workspace_id: &str,
+    id: &str,
+    display_name: &str,
+    control_level: Option<&str>,
+    actor: Option<&str>,
+    created_at: i64,
+) -> Result<(TeamMemberRow, TeamActivityRow), String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    if !valid_ai_team_id(id) {
+        return Err("invalid member id".to_string());
+    }
+    let clean_name = clean_team_text("display_name", display_name, 1, 80)?;
+    let level = normalize_control_level(control_level)?;
+    let clean_actor = normalize_actor(actor)?;
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("begin tx failed: {e}"))?;
+    let existing_pinned_at: Option<i64> = tx
+        .query_row(
+            "SELECT pinned_at FROM team_members WHERE workspace_id = ?1 AND id = ?2",
+            params![workspace_id, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("team member lookup failed: {e}"))?;
+
+    let (pinned_at, action, summary) = if let Some(prev) = existing_pinned_at {
+        tx.execute(
+            "UPDATE team_members
+             SET display_name = ?3, control_level = ?4
+             WHERE workspace_id = ?1 AND id = ?2",
+            params![workspace_id, id, clean_name, level],
+        )
+        .map_err(|e| format!("team_member update failed: {e}"))?;
+        (
+            prev,
+            "member_updated",
+            format!("Updated {clean_name} ({level})"),
+        )
+    } else {
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE workspace_id = ?1",
+                params![workspace_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("team member count failed: {e}"))?;
+        if count >= TEAM_MEMBER_MAX_PER_WORKSPACE {
+            return Err("workspace team member limit reached (128)".to_string());
+        }
+        tx.execute(
+            "INSERT INTO team_members (workspace_id, id, display_name, control_level, pinned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![workspace_id, id, clean_name, level, created_at],
+        )
+        .map_err(|e| format!("team_member insert failed: {e}"))?;
+        (
+            created_at,
+            "member_added",
+            format!("Added {clean_name} ({level})"),
+        )
+    };
+
+    let activity = insert_team_activity(
+        &tx,
+        workspace_id,
+        action,
+        &clean_actor,
+        id,
+        &summary,
+        created_at,
+    )?;
+    tx.commit().map_err(|e| format!("commit tx failed: {e}"))?;
+
+    Ok((
+        TeamMemberRow {
+            workspace_id: workspace_id.to_string(),
+            id: id.to_string(),
+            display_name: clean_name,
+            control_level: level.to_string(),
+            pinned_at,
+        },
+        activity,
+    ))
+}
+
+fn remove_team_member(
+    conn: &Connection,
+    workspace_id: &str,
+    id: &str,
+    actor: Option<&str>,
+    created_at: i64,
+) -> Result<TeamActivityRow, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    if !valid_ai_team_id(id) {
+        return Err("invalid member id".to_string());
+    }
+    let clean_actor = normalize_actor(actor)?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("begin tx failed: {e}"))?;
+    let display_name: Option<String> = tx
+        .query_row(
+            "SELECT display_name FROM team_members WHERE workspace_id = ?1 AND id = ?2",
+            params![workspace_id, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("team member lookup failed: {e}"))?;
+    let Some(name) = display_name else {
+        return Err(format!("team member not found in workspace: {id}"));
+    };
+    tx.execute(
+        "DELETE FROM team_members WHERE workspace_id = ?1 AND id = ?2",
+        params![workspace_id, id],
+    )
+    .map_err(|e| format!("team_member delete failed: {e}"))?;
+    let summary = format!("Removed {name}");
+    let activity = insert_team_activity(
+        &tx,
+        workspace_id,
+        "member_removed",
+        &clean_actor,
+        id,
+        &summary,
+        created_at,
+    )?;
+    tx.commit().map_err(|e| format!("commit tx failed: {e}"))?;
+    Ok(activity)
+}
+
+fn list_team_activity(
+    conn: &Connection,
+    workspace_id: &str,
+    limit: i64,
+) -> Result<Vec<TeamActivityRow>, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let lim = limit.clamp(1, TEAM_ACTIVITY_MAX_LIMIT);
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, action, actor, subject_id, summary, created_at
+             FROM team_activity
+             WHERE workspace_id = ?1
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?2",
+        )
+        .map_err(|e| format!("prepare failed: {e}"))?;
+    let rows = stmt
+        .query_map(params![workspace_id, lim], |r| {
+            Ok(TeamActivityRow {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                action: r.get(2)?,
+                actor: r.get(3)?,
+                subject_id: r.get(4)?,
+                summary: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })
+        .map_err(|e| format!("query failed: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("row error: {e}"))
+}
+
+fn list_team_presence(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<Vec<TeamPresenceEntry>, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let members = list_team_members(conn, workspace_id)?;
+    let agents = list_ai_agents(conn, workspace_id)?;
+    let mut out = Vec::with_capacity(members.len() + agents.len());
+    // No live peer heartbeat store exists yet for human members or AI agents;
+    // ai_team_agents.online is a static display label, not runtime presence.
+    for m in members {
+        out.push(TeamPresenceEntry {
+            workspace_id: m.workspace_id,
+            member_id: m.id,
+            kind: "person".to_string(),
+            state: "unknown".to_string(),
+            source: "no_heartbeat_source".to_string(),
+            observed_at_ms: None,
+        });
+    }
+    for a in agents {
+        out.push(TeamPresenceEntry {
+            workspace_id: a.workspace_id,
+            member_id: a.id,
+            kind: "agent".to_string(),
+            state: "unknown".to_string(),
+            source: "config_flag_only".to_string(),
+            observed_at_ms: None,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn team_member_add(
+    db: State<'_, DbState>,
+    workspace_id: String,
+    id: String,
+    display_name: String,
+    control_level: Option<String>,
+    actor: Option<String>,
+) -> Result<TeamMemberRow, String> {
+    let (member, activity) = {
+        let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+        add_team_member(
+            &conn,
+            &workspace_id,
+            &id,
+            &display_name,
+            control_level.as_deref(),
+            actor.as_deref(),
+            now_ms(),
+        )?
+    };
+    crate::audit::record_event(
+        "team",
+        &activity.action,
+        &activity.actor,
+        serde_json::json!({
+            "workspaceId": activity.workspace_id,
+            "memberId": activity.subject_id,
+            "controlLevel": member.control_level,
+        }),
+    );
+    Ok(member)
+}
+
+#[tauri::command]
+pub fn team_member_remove(
+    db: State<'_, DbState>,
+    workspace_id: String,
+    id: String,
+    actor: Option<String>,
+) -> Result<TeamActivityRow, String> {
+    let activity = {
+        let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+        remove_team_member(&conn, &workspace_id, &id, actor.as_deref(), now_ms())?
+    };
+    crate::audit::record_event(
+        "team",
+        &activity.action,
+        &activity.actor,
+        serde_json::json!({
+            "workspaceId": activity.workspace_id,
+            "memberId": activity.subject_id,
+        }),
+    );
+    Ok(activity)
+}
+
+#[tauri::command]
+pub fn team_activity_list(
+    db: State<'_, DbState>,
+    workspace_id: String,
+    limit: Option<i64>,
+) -> Result<Vec<TeamActivityRow>, String> {
+    let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+    list_team_activity(&conn, &workspace_id, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+pub fn team_presence_list(
+    db: State<'_, DbState>,
+    workspace_id: String,
+) -> Result<Vec<TeamPresenceEntry>, String> {
+    let conn = db.conn.lock().map_err(|_| "db lock poisoned")?;
+    list_team_presence(&conn, &workspace_id)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -825,5 +1220,134 @@ mod tests {
         let mut traversal = sample_agent();
         traversal.id = "../escape".to_string();
         assert!(upsert_ai_agent(&conn, "company", traversal).is_err());
+    }
+
+    #[test]
+    fn team_member_add_remove_and_activity_are_workspace_isolated() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(SCHEMA_SQL).expect("schema");
+
+        let (c1, a1) = add_team_member(
+            &conn,
+            "company",
+            "rahat",
+            "Rahat",
+            Some("task-requests"),
+            Some("ahnaf"),
+            100,
+        )
+        .expect("add company member");
+        assert_eq!(c1.workspace_id, "company");
+        assert_eq!(c1.pinned_at, 100);
+        assert_eq!(a1.action, "member_added");
+
+        let (p1, _) = add_team_member(
+            &conn,
+            "personal",
+            "rahat",
+            "Rahat Personal",
+            None,
+            None,
+            110,
+        )
+        .expect("add personal member with same id");
+        assert_eq!(p1.control_level, "task-requests");
+
+        // Update keeps original pinned_at and logs member_updated in company only.
+        let (c1_upd, a2) = add_team_member(
+            &conn,
+            "company",
+            "rahat",
+            "Rahat Lead",
+            Some("manage-members"),
+            Some("ahnaf"),
+            200,
+        )
+        .expect("update company member");
+        assert_eq!(c1_upd.pinned_at, 100);
+        assert_eq!(c1_upd.control_level, "manage-members");
+        assert_eq!(a2.action, "member_updated");
+
+        // Cross-workspace removal fails explicitly when member exists only elsewhere.
+        add_team_member(&conn, "personal", "solo", "Solo", None, None, 210)
+            .expect("add personal-only member");
+        assert_eq!(
+            remove_team_member(&conn, "company", "solo", Some("ahnaf"), 220).unwrap_err(),
+            "team member not found in workspace: solo"
+        );
+
+        let a3 = remove_team_member(&conn, "company", "rahat", Some("ahnaf"), 300)
+            .expect("remove company member");
+        assert_eq!(a3.action, "member_removed");
+        assert!(list_team_members(&conn, "company").unwrap().is_empty());
+        assert_eq!(list_team_members(&conn, "personal").unwrap().len(), 2);
+
+        let company_act = list_team_activity(&conn, "company", 50).unwrap();
+        assert_eq!(
+            company_act.iter().map(|r| r.action.as_str()).collect::<Vec<_>>(),
+            vec!["member_removed", "member_updated", "member_added"]
+        );
+        let personal_act = list_team_activity(&conn, "personal", 50).unwrap();
+        assert_eq!(personal_act.len(), 2);
+        assert!(personal_act.iter().all(|r| r.workspace_id == "personal"));
+    }
+
+    #[test]
+    fn team_member_validation_rejects_invalid_inputs_and_enforces_cap() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(SCHEMA_SQL).expect("schema");
+
+        assert!(add_team_member(&conn, "../bad", "u1", "User", None, None, 1).is_err());
+        assert!(add_team_member(&conn, "company", "../bad", "User", None, None, 1).is_err());
+        assert!(add_team_member(&conn, "company", "u1", "   ", None, None, 1).is_err());
+        assert!(add_team_member(&conn, "company", "u1", "Bad\nName", None, None, 1).is_err());
+        assert!(add_team_member(&conn, "company", "u1", "User", Some("superadmin"), None, 1).is_err());
+        assert!(add_team_member(&conn, "company", "u1", "User", None, Some("bad\0actor"), 1).is_err());
+        assert!(list_team_activity(&conn, "a/b", 10).is_err());
+        assert!(list_team_presence(&conn, "a/b").is_err());
+
+        for i in 0..TEAM_MEMBER_MAX_PER_WORKSPACE {
+            add_team_member(
+                &conn,
+                "company",
+                &format!("m-{i}"),
+                &format!("Member {i}"),
+                None,
+                None,
+                i + 1,
+            )
+            .expect("within cap");
+        }
+        assert_eq!(
+            add_team_member(&conn, "company", "m-overflow", "Overflow", None, None, 999)
+                .unwrap_err(),
+            "workspace team member limit reached (128)"
+        );
+        // Existing member update still succeeds at capacity.
+        assert!(add_team_member(&conn, "company", "m-0", "Member Zero", None, None, 1000).is_ok());
+    }
+
+    #[test]
+    fn team_presence_reports_unknown_without_live_heartbeat_source() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(SCHEMA_SQL).expect("schema");
+
+        add_team_member(&conn, "company", "trahman", "TRahman", None, None, 10).unwrap();
+        upsert_ai_agent(&conn, "company", sample_agent()).unwrap();
+        add_team_member(&conn, "personal", "other", "Other", None, None, 20).unwrap();
+
+        let presence = list_team_presence(&conn, "company").unwrap();
+        assert_eq!(presence.len(), 2);
+        let person = presence.iter().find(|p| p.member_id == "trahman").unwrap();
+        assert_eq!(person.kind, "person");
+        assert_eq!(person.state, "unknown");
+        assert_eq!(person.source, "no_heartbeat_source");
+        assert_eq!(person.observed_at_ms, None);
+
+        let agent = presence.iter().find(|p| p.member_id == "atlas").unwrap();
+        assert_eq!(agent.kind, "agent");
+        assert_eq!(agent.state, "unknown");
+        assert_eq!(agent.source, "config_flag_only");
+        assert_eq!(agent.observed_at_ms, None);
     }
 }
