@@ -442,3 +442,9 @@
   margin: 8px 0 0;
   white-space: pre;
 }
+
+.context-explorer .ctx-issue-list li[data-severity="warning"] {
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}

@@ -20,19 +20,21 @@ import type { OutlineResult, RelatedFilesResult, SyntaxCheckResult } from '../co
 import { createRequestGate, formatBytes } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
+import LspDiagnosticsPanel from './LspDiagnosticsPanel';
 import ContextPreviewPanel from './ContextPreviewPanel';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
 import './contextExplorer.css';
 
-type TabId = 'graph' | 'outline' | 'syntax' | 'preview';
+type TabId = 'graph' | 'outline' | 'syntax' | 'preview' | 'diagnostics';
 
 const TABS: { id: TabId; label: string; icon: 'layers' | 'file-text' | 'check-square' }[] = [
   { id: 'graph', label: 'Dependency graph', icon: 'layers' },
   { id: 'outline', label: 'Structural outline', icon: 'file-text' },
   { id: 'syntax', label: 'Syntax gate', icon: 'check-square' },
   { id: 'preview', label: 'Project context', icon: 'file-text' },
+  { id: 'diagnostics', label: 'Compiler diagnostics', icon: 'check-square' },
 ];
 
 const EXTENSIONS = ['rs', 'ts', 'tsx', 'js', 'jsx', 'py', 'json'];
@@ -559,9 +561,9 @@ export default function ContextExplorer() {
         <div>
           <span className="ops-eyebrow">Work · Local context</span>
           <h1>Context explorer</h1>
-          <p>Inspect repository structure, syntax and project context.</p>
+          <p>Inspect repository structure, syntax, project context and compiler diagnostics.</p>
         </div>
-        <span className="kova-ops-badge">Read-only · local files</span>
+        <span className="kova-ops-badge">{tab === 'diagnostics' ? 'Local workspace' : 'Read-only · local files'}</span>
       </header>
 
       {!available ? (
@@ -599,6 +601,7 @@ export default function ContextExplorer() {
             {tab === 'outline' && <OutlinePanel />}
             {tab === 'syntax' && <SyntaxGatePanel />}
             {tab === 'preview' && <ContextPreviewPanel />}
+            {tab === 'diagnostics' && <LspDiagnosticsPanel />}
           </div>
         </>
       )}
