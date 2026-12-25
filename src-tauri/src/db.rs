@@ -183,6 +183,9 @@ impl DbState {
     pub fn init() -> Result<Self, String> {
         let path = db_path()?;
         let conn = Connection::open(path).map_err(|e| format!("sqlite open failed: {e}"))?;
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+        );
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("sqlite schema failed: {e}"))?;
         migrate_workspace_columns(&conn)?;

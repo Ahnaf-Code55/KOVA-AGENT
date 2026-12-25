@@ -329,6 +329,63 @@ pub fn job_fail(
     fail_in_conn(&conn, id, &error)
 }
 
+/// Maps a GitHub issue webhook payload into a prioritized worker job inside
+/// `jobs.db`. Only enqueues when at least one label matches `allowed_labels`
+/// (defaults to `["kova-auto"]`) so random issues never flood workers.
+#[tauri::command]
+pub fn job_enqueue_from_webhook(
+    state: State<'_, JobQueueState>,
+    workspace_id: String,
+    issue_number: u64,
+    title: String,
+    body: String,
+    labels: Vec<String>,
+    allowed_labels: Option<Vec<String>>,
+) -> Result<Option<WorkerJob>, String> {
+    let allow: Vec<String> = allowed_labels
+        .unwrap_or_else(|| vec!["kova-auto".to_string()])
+        .into_iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let matched = labels
+        .iter()
+        .any(|l| allow.contains(&l.trim().to_ascii_lowercase()));
+    if !matched {
+        return Ok(None);
+    }
+    let priority = if labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("bug") || l.eq_ignore_ascii_case("critical"))
+    {
+        20
+    } else {
+        80
+    };
+    let job_title = format!("#{issue_number}: {}", title.trim());
+    let routed = crate::router::route_task_internal(crate::router::RouteRequest {
+        prompt: format!("{job_title}\n{}", body.trim()),
+        file_count: 2,
+        estimated_tokens: 6_000,
+        previous_failures: 0,
+        preferred_tier: None,
+        exclude_providers: vec![],
+    })
+    .ok()
+    .map(|d| d.selected.id);
+    let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
+    let job = enqueue_in_conn(
+        &conn,
+        &workspace_id,
+        &job_title,
+        body.trim(),
+        priority,
+        2,
+        routed.as_deref(),
+    )?;
+    Ok(Some(job))
+}
+
 #[tauri::command]
 pub fn job_cancel(state: State<'_, JobQueueState>, id: i64) -> Result<WorkerJob, String> {
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
