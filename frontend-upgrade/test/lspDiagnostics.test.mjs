@@ -20,3 +20,13 @@ test('compiler reports reject malformed locations, counts and tool names', () =>
     { ...report, diagnostics: [{ ...diagnostic, severity: 'info' }] },
     { ...report, diagnostics: Array(61).fill(diagnostic) }]) assert.throws(() => parseLspReport(bad));
 });
+
+test('compiler reports accept Python tools and filtered results', () => {
+  for (const source of ['ruff', 'pyright']) {
+    const python = { ...report, toolsRun: [source], toolsSkipped: [], diagnostics: [{ ...diagnostic, file: 'src/main.py', source }] };
+    assert.deepEqual(parseLspReport(python), python);
+  }
+  assert.deepEqual(parseLspReport({ ...report, toolsRun: [], toolsSkipped: ['rustc', 'tsc', 'python'],
+    errorCount: 0, diagnostics: [] }).toolsSkipped, ['rustc', 'tsc', 'python']);
+  assert.equal(parseLspReport({ ...report, errorCount: 0, diagnostics: [] }).ok, false);
+});
