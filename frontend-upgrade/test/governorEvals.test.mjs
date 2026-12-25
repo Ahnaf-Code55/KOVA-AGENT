@@ -254,3 +254,25 @@ test('job guards validate worker job payloads and parse job list results', () =>
   assert.deepEqual(single, validJob);
   assert.throws(() => parseWorkerJob({ ...validJob, maxRetries: -1 }), /Malformed worker job/);
 });
+
+test('context benchmark accepts optional outline cache timings (#197)', () => {
+  const base = {
+    repoCwd: '/repo',
+    filesScanned: 20,
+    repoMapBytes: 4096,
+    firstCallMs: 50,
+    cachedCallMs: 8,
+    secondCallWasCached: true,
+    trimSavedPct: 81.2,
+  };
+  assert.equal(isContextBenchmark(base), true);
+  assert.equal(isContextBenchmark({
+    ...base,
+    outlineFirstCallMs: 12,
+    outlineCachedCallMs: 2,
+    outlineSecondCallWasCached: true,
+    outlineBytes: 3509,
+    outlineSavedPct: 94.3,
+  }), true);
+  assert.equal(isContextBenchmark({ ...base, outlineFirstCallMs: 'bad' }), false);
+});
