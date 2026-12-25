@@ -154,3 +154,15 @@ Finished (0 warnings)
 $ node automations/smoke-check.mjs
 summary: 0 pass, 0 fail, 6 skip
 ```
+
+## v0.8.15 Release Candidate & Launch Readiness (`#103`, 2026-12-26)
+
+Evidence: `automations/evidence/v0.8.15-launch-readiness.json`, GitHub Release [`v0.8.15`](https://github.com/Ahnaf-Code55/KOVA-AGENT/releases/tag/v0.8.15) (tagged `fe2f78c26`).
+
+| Area | Check | Linux | Windows | macOS | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Release installers | `.github/workflows/release.yml` (`51819893153`) + `check:links -- --live` | **PASS** (`.AppImage`, `.deb`, `.rpm`) | **PASS** (`x64-setup.exe`, `.msi`) | **PASS** (`aarch64.dmg` build + HTTP 200) | **6/6 live installers `HTTP 200`** (unsigned; Apple Silicon only). |
+| Launch-readiness gates | `node automations/launch-readiness-check.mjs` | **PASS** (`5/5`) | NOT RUN | NOT RUN | Links, evals `6/6`, usage traces `2/2`, BM25 `10/10`, frontend security guards. |
+| Dependency audit | `npm audit` (root, `frontend-upgrade`, `relay`) | **PASS** (`0/0/0`) | — | — | Zero info/low/moderate/high/critical advisories across all 3 lockfiles. |
+| Rust & Windows CI | PRs `#241`, `#242`, `#244`, `#245` | **PASS** | **PASS** | NOT RUN | Both `cargo-check (ubuntu-latest)` and `cargo-check (windows-latest)` green on `main`. |
+| Manual GUI sweep & `v1.0` sign-off | Packaged desktop launch/theme/keyboard + 4 teammate `GO` comments | **PENDING** | **PASS** (prior Saif wave `52/54`, `GO` posted) | **PENDING** | `v1.0` tag remains held until all 4 teammates sign `GO — <OS> @ <commit>`. |

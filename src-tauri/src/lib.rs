@@ -231,6 +231,8 @@ pub fn run() {
             relay::relay_list_messages,
             relay::relay_send_message,
             relay::relay_forward_envelope,
+            relay::relay_list_envelopes,
+            relay::relay_send_envelope,
             relay::relay_e2e_generate_key,
             relay::relay_e2e_safety_number,
             relay::relay_e2e_encrypt,
