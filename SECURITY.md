@@ -81,7 +81,7 @@ Run `npm audit` and `npm audit --omit=dev` in the root, `frontend-upgrade/`, and
 
 ## Router, job queue and context review (#173)
 
-Status · Pending owner verification. This checklist records the requested acceptance criteria and does not certify the endpoints.
+Reviewed against `74e5d4a2` and the follow-up frontend changes. The existing Rust guards cover strict vault-name validation, workspace-scoped jobs and repository path confinement. The frontend now redacts host paths even in malformed context responses.
 
 | Area | Acceptance criteria | Owner |
 | --- | --- | --- |
@@ -89,7 +89,7 @@ Status · Pending owner verification. This checklist records the requested accep
 | Job queue | Enqueue and list stay scoped to the requested workspace. Payload sizes are bounded. | @Ahnaf-Code55 |
 | Context | Related files and outlines reject parent traversal, absolute paths and paths outside the repository, including symlinks. UI errors do not disclose host paths. | @Ahnaf-Code55 and @TRahman2414 |
 
-Record verification results and the tested commit on #173 before closing it. Report any sensitive findings privately through the channel above and track remediation with the appropriate owner.
+The base commit passed CI and Rust Check. Frontend tests and build are recorded on the follow-up PR. Packaged cross-platform behavior remains a separate verification. Report sensitive findings privately through the channel above.
 
 ## Workspace bundle review (#185)
 

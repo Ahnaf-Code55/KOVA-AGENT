@@ -118,7 +118,9 @@ export default function Governor() {
   const [addingReflection, setAddingReflection] = useState(false);
   const [reflectionNotice, setReflectionNotice] = useState('');
   const [refreshing, setRefreshing] = useState(false);
-  const [loopHistory, setLoopHistory] = useState<RetryStepResult[]>([]);
+  const [loopHistory, setLoopHistory] = useState<(RetryStepResult & { reportedCostUsd: number; repoCwd: string | null })[]>([]);
+  // shortcut: IPC cannot cancel an active step; invalidate its result when backend cancellation is available.
+  const loopGeneration = useRef(0);
   const [loopRunning, setLoopRunning] = useState(false);
   const [loopPaused, setLoopPaused] = useState(false);
   const [loopError, setLoopError] = useState('');
@@ -554,13 +556,16 @@ export default function Governor() {
     setLoopError('');
     setLoopMessage('');
     const prev = loopHistory[loopHistory.length - 1];
+    const generation = ++loopGeneration.current;
+    const reportedCostUsd = Math.max(0, Number(usedCost) || 0);
+    const repoCwd = loopRepoCwd.trim() || null;
     try {
       const raw = await invoke<unknown>('runner_retry_step', {
         taskId: (taskId.trim() || 'self-heal-task'),
         agentId: (agentId.trim() || 'kova-lead'),
         prompt: loopPrompt.trim(),
         domain: domain.trim() || null,
-        repoCwd: loopRepoCwd.trim() || null,
+        repoCwd,
         attempt: prev ? prev.attempt : 0,
         maxAttempts: 3,
         usedTurns: Math.max(0, Math.trunc(Number(usedTurns) || 0)),
@@ -568,21 +573,23 @@ export default function Governor() {
         usedCostUsd: Math.max(0, Number(usedCost) || 0),
         lastError: prev?.handoffPacket.summary ?? null,
       });
+      if (generation !== loopGeneration.current) return;
       const step = parseRetryStepResult(raw);
-      setLoopHistory(cur => [...cur, step]);
+      setLoopHistory(cur => [...cur, { ...step, reportedCostUsd, repoCwd }]);
       setLoopMessage(`Attempt ${step.attempt}/${step.maxAttempts}: ${step.status} — ${step.reason}`);
     } catch (reason) {
-      setLoopError(String(reason));
+      if (generation === loopGeneration.current) setLoopError(String(reason));
     } finally {
       setLoopRunning(false);
     }
   }
 
-  async function rollbackCheckpoint(cpId: string) {
-    if (!available || !cpId) return;
+  async function rollbackCheckpoint(cpId: string, repoCwd: string | null) {
+    if (!available || !cpId || !repoCwd) return;
+    if (!window.confirm(`Restore checkpoint ${cpId} in ${repoCwd}? This resets tracked files and the index to the snapshot.`)) return;
     setLoopError('');
     try {
-      await invoke('checkpoint_restore', { id: cpId, repoCwd: loopRepoCwd.trim() || null });
+      await invoke('checkpoint_restore', { id: cpId, repoCwd });
       setLoopMessage(`Rolled back to checkpoint ${cpId}.`);
     } catch (reason) {
       setLoopError(String(reason));
@@ -1161,10 +1168,16 @@ export default function Governor() {
           <button type="button" className="ops-btn" aria-pressed={loopPaused} onClick={() => setLoopPaused(p => !p)}>
             {loopPaused ? 'Resume loop' : 'Pause'}
           </button>
-          <button type="button" className="ops-btn" disabled={!loopHistory.length} onClick={() => { setLoopHistory([]); setLoopMessage('Retry timeline cleared (aborted).'); }}>
+          <button type="button" className="ops-btn" disabled={!loopHistory.length && !loopRunning} onClick={() => {
+            loopGeneration.current++;
+            setLoopHistory([]);
+            setLoopError('');
+            setLoopMessage(loopRunning ? 'Timeline cleared. The in-flight backend step may still finish.' : 'Retry timeline cleared.');
+          }}>
             Abort &amp; clear
           </button>
         </div>
+        <p className="kova-ops-meta">Pause prevents new steps. An in-flight step may finish after abort.</p>
         {loopHistory.length > 0 && (
           <ul className="p2-timeline">
             {loopHistory.map((step, idx) => (
@@ -1174,6 +1187,9 @@ export default function Governor() {
                   <span className="kova-ops-meta">{step.reflectionsUsed} reflection{step.reflectionsUsed === 1 ? '' : 's'} · {step.handoffPacket.diagnostics.length} diagnostic{step.handoffPacket.diagnostics.length === 1 ? '' : 's'}</span>
                 </div>
                 <p>{step.reason}</p>
+                <p className="kova-ops-meta">
+                  Checkpoint: {step.checkpoint?.id ?? 'None'} · Reported cumulative cost: ${step.reportedCostUsd.toFixed(2)}
+                </p>
                 <details>
                   <summary>Retry handoff packet</summary>
                   <p className="kova-ops-meta">Attempt {step.handoffPacket.attempt}/{step.handoffPacket.maxAttempts}
@@ -1202,7 +1218,7 @@ export default function Governor() {
                 </details>
                 <div className="kova-ops-row">
                   {step.checkpoint && (
-                    <button type="button" className="ops-btn ops-btn--sm" onClick={() => void rollbackCheckpoint(step.checkpoint!.id)}>
+                    <button type="button" className="ops-btn ops-btn--sm" onClick={() => void rollbackCheckpoint(step.checkpoint!.id, step.repoCwd)}>
                       Rollback to {step.checkpoint.id}
                     </button>
                   )}

@@ -61,7 +61,10 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
     </header>
     {!available ? <p className="report-note" role="status">Browser preview · Sample tasks from the task board</p> : !workspaceId ? <p className="report-note" role="status">Connect a workspace in the desktop app to load the report. <button onClick={() => onNavigate('Workspace settings')}>Workspace settings</button></p>
       : !data && <p role="status">Loading report…</p>}
-    {data?.errors.map(error => <p className="report-note" role="alert" key={error}>{error}</p>)}
+    {!!data?.errors.length && <div className="report-note" role="alert">
+      {data.errors.map(error => <p key={error}>{error}</p>)}
+      <button type="button" onClick={() => { setSnapshot(null); setRevision(value => value + 1); }}>Retry report</button>
+    </div>}
     <section className="report-section report-task-section">
       <div className="report-section-head"><div><span className="report-eyebrow">WORKSPACE ACTIVITY</span><h2>Task distribution</h2></div>
         <button onClick={() => onNavigate('Tasks')}>Open Tasks ›</button>

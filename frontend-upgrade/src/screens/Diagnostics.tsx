@@ -202,7 +202,9 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
     {!available ? <p role="status">Backend unavailable. Open the Tauri desktop app to view diagnostics.</p> : <>
       <nav aria-label="Diagnostics views">{tabs.map(item => <button type="button" key={item}
         aria-pressed={tab === item} onClick={() => { setTab(item); setActionStatus(''); }}>{item}</button>)}</nav>
-      {error ? <p role="alert">Could not load diagnostics. {error}</p> : !data || data.tab !== tab ? <p className="settings-state" role="status">Loading diagnostics…</p> : <>
+      {error ? <div role="alert">Could not load diagnostics. {error}{' '}
+        <button type="button" onClick={() => setRevision(value => value + 1)}>Retry diagnostics</button>
+      </div> : !data || data.tab !== tab ? <p className="settings-state" role="status">Loading diagnostics…</p> : <>
         {data.tab === 'Usage' && <>
           <p>Workspace <strong>{workspaceId}</strong></p>
           <div className="kova-metrics">
