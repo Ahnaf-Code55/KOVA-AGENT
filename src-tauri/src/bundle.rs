@@ -43,23 +43,57 @@ pub struct BundleImportSummary {
     pub routes_count: usize,
 }
 
+/// Lowercase value substrings identifying well-known credential shapes
+/// (Issue #209). Checked case-insensitively so `SK-…` / `bearer …` cannot
+/// slip past the way the previous case-sensitive list allowed.
+const SECRET_VALUE_MARKERS: &[&str] = &[
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "akia",
+    "aiza",
+    "xox",
+    "nvapi-",
+    "eyj",
+    "bearer ",
+    "kova_canary_",
+    "-----begin",
+    "npm_",
+    "pypi-",
+];
+
+fn secret_like_str(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    SECRET_VALUE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
 fn contains_secret_like_value(val: &Value) -> bool {
     match val {
-        Value::String(s) => {
-            s.contains("sk-")
-                || s.contains("ghp_")
-                || s.contains("gho_")
-                || s.contains("Bearer ")
-                || s.contains("KOVA_CANARY_")
-        }
+        Value::String(s) => secret_like_str(s),
         Value::Array(arr) => arr.iter().any(contains_secret_like_value),
         Value::Object(map) => map.iter().any(|(k, v)| {
             let kl = k.to_ascii_lowercase();
             let forbidden_key = matches!(
                 kl.as_str(),
-                "apikey" | "api_key" | "token" | "relay_token" | "relaytoken" | "password" | "secret"
+                "apikey"
+                    | "api_key"
+                    | "access_key"
+                    | "secret_key"
+                    | "private_key"
+                    | "client_secret"
+                    | "authorization"
+                    | "token"
+                    | "relay_token"
+                    | "relaytoken"
+                    | "password"
+                    | "secret"
             );
-            forbidden_key || contains_secret_like_value(v)
+            forbidden_key || secret_like_str(k) || contains_secret_like_value(v)
         }),
         _ => false,
     }
@@ -235,5 +269,69 @@ mod tests {
         let summary = workspace_bundle_import(ok, Some(true)).expect("clean import");
         assert!(summary.dry_run);
         assert_eq!(summary.schema_version, BUNDLE_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn validate_bundle_rejects_missed_credential_shapes_case_insensitively() {
+        // Issue #209: shapes the old case-sensitive list (sk-/ghp_/gho_/Bearer/
+        // KOVA_CANARY_) let through into the free-form `budgets` Value.
+        // Specimens are assembled from fragments so no credential-shaped
+        // literal sits in source (GitHub push protection would block it);
+        // the assembled runtime strings are what the scanner must reject.
+        let joined = |parts: &[&str]| parts.join("");
+        let shapes = [
+            joined(&["AKI", "AIOSFODNN7EXAMPLE"]), // AWS access key id
+            joined(&["AIza", "SyD1234567890abcdefghijklmnopqrstuv"]), // Google API key
+            joined(&["xox", "b-123456789012-1234567890123-AbCdEfGhIjKlMnOp"]), // Slack bot token
+            "nvapi-abcdefghijklmnopqrstuvwxyz012345".to_string(), // NVIDIA API key
+            joined(&["github_", "pat_11ABCDEFG0aBcDeFgHiJkLmNoPqRsTuVwXyZ"]), // GitHub fine-grained PAT
+            "glpat-1234567890abcdefghij".to_string(),               // GitLab PAT
+            joined(&["ghs", "_1234567890abcdefghijklmnopqrstuvwx"]), // GitHub server-to-server
+            joined(&["eyJ", "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig"]), // JWT
+            "SK-PROBE-UPPERCASE-123".to_string(),                    // case-insensitive sk-
+            "bearer probe-token-value".to_string(),                  // case-insensitive Bearer
+            "-----BEGIN PRIVATE KEY-----".to_string(),               // PEM private-key header
+            joined(&["npm", "_1234567890abcdefghijklmnopqrstuv"]),   // npm token
+            "pypi-AgEIcHlwaS5vcmc probe-token-value".to_string(),    // PyPI token
+        ];
+        for shape in &shapes {
+            let mut bundle: serde_json::Value =
+                serde_json::from_str(&sample_bundle_json()).expect("sample parses");
+            bundle["budgets"]["probe"] = json!(shape);
+            let raw = serde_json::to_string(&bundle).expect("serialize");
+            assert!(
+                validate_bundle_json(&raw).is_err(),
+                "credential shape must be rejected: {shape}"
+            );
+        }
+
+        // Credential-shaped object *keys* are scanned too, not just values.
+        let mut bundle: serde_json::Value =
+            serde_json::from_str(&sample_bundle_json()).expect("sample parses");
+        bundle["budgets"][joined(&["AKI", "AIOSFODNN7EXAMPLE"]).as_str()] = json!("lane-name");
+        let raw = serde_json::to_string(&bundle).expect("serialize");
+        assert!(validate_bundle_json(&raw).is_err());
+
+        // Expanded key denylist rejects regardless of the value's shape.
+        for key in [
+            "access_key",
+            "secret_key",
+            "private_key",
+            "client_secret",
+            "authorization",
+            "ACCESS_KEY",
+        ] {
+            let mut bundle: serde_json::Value =
+                serde_json::from_str(&sample_bundle_json()).expect("sample parses");
+            bundle["budgets"][key] = json!("harmless-looking-value");
+            let raw = serde_json::to_string(&bundle).expect("serialize");
+            assert!(
+                validate_bundle_json(&raw).is_err(),
+                "denylisted key must be rejected: {key}"
+            );
+        }
+
+        // The clean sample bundle still passes.
+        assert!(validate_bundle_json(&sample_bundle_json()).is_ok());
     }
 }
