@@ -12,7 +12,9 @@ mod fs_ops;
 pub mod governor;
 pub mod harness;
 mod hive;
+pub mod job_queue;
 mod pty;
+pub mod pipeline;
 mod relay;
 pub mod router;
 mod runner;
@@ -54,6 +56,8 @@ pub fn run() {
         usage::UsageDbState::init().expect("failed to initialize KOVA AGENT usage database");
     let relay_state =
         relay::RelayState::init().expect("failed to initialize KOVA AGENT relay database");
+    let job_queue_state =
+        job_queue::JobQueueState::init().expect("failed to initialize KOVA AGENT job queue");
 
     tauri::Builder::default()
         .manage(config::ConfigLock::default())
@@ -71,6 +75,7 @@ pub fn run() {
         .manage(comms_state)
         .manage(usage_state)
         .manage(relay_state)
+        .manage(job_queue_state)
         .invoke_handler(tauri::generate_handler![
             app_info,
             hive::hive_health,
@@ -139,14 +144,23 @@ pub fn run() {
             governor::harness_reflection_add,
             governor::harness_reflection_search,
             governor::harness_budget_check,
+            governor::harness_contrastive_select,
             governor::harness_cli_status,
             context::ox_repo_map,
             context::ox_trim_output,
             context::ox_read_slice,
             context::ox_symbol_search,
             context::ox_related_files,
+            context::ox_outline,
+            context::ox_syntax_check,
             context::ox_cache_stats,
             context::ox_cache_clear,
+            job_queue::job_enqueue,
+            job_queue::job_list,
+            job_queue::job_claim_next,
+            job_queue::job_complete,
+            job_queue::job_fail,
+            job_queue::job_cancel,
             router::router_config_read,
             router::router_config_write,
             router::router_select_model,
