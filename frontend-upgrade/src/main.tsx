@@ -7,9 +7,10 @@ import SwarmGraph from './screens/SwarmGraph';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
 import Checkpoints from './screens/Checkpoints';
-import RelayChat from './screens/RelayChat';
+import Recent from './screens/Recent';
 import WebhookServer from './screens/WebhookServer';
 import Groups from './screens/Groups';
+import Connected from './screens/Connected';
 import { Icon as PageIcon, type WorkIconName } from './screens/work-icons';
 import Governor from './screens/Governor';
 import HarnessTools from './screens/HarnessTools';
@@ -36,32 +37,29 @@ import { safeGetItem, safeSetItem } from './storage';
 import { applyReducedMotion, applyTheme, parseSettingsSectionFromHash, persistBrowserPreferences, readBrowserSettings } from './settingsLogic';
 import kovaLogo from './assets/kova-logo.png';
 import './screens/settings.css';
-import People from './screens/People';
 import Report from './screens/Report';
 import { operationCards } from './screens/Operations';
 import type { ReportTask } from './reportTasks';
 import MeetingRoom from './screens/MeetingRoom';
 import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
-import TeamActivity from './screens/TeamActivity';
 
 type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
-  'KOVA Agent': 'home', 'Report': 'file-text', 'Relay chat': 'message',
-  'People': 'user', 'Agents': 'sparkle', 'Groups': 'users', 'Meetings': 'calendar', 'Team Activity': 'users',
+  'KOVA Agent': 'home', 'Report': 'file-text', 'Recent': 'message',
+  'Connected': 'user', 'Groups': 'users', 'Meetings': 'calendar',
   'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
   'Harness tools': 'shield', 'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
 };
 const menuGroups: { label: string; icon: WorkIconName; pages: string[] }[] = [
   { label: 'Workspace', icon: 'home', pages: ['KOVA Agent', 'Report'] },
-  { label: 'Communications', icon: 'message', pages: ['Team Activity'] },
+  { label: 'Communications', icon: 'message', pages: ['Recent', 'Connected', 'Groups', 'Meetings'] },
   { label: 'Work', icon: 'check-square', pages: ['Tasks', 'AI Team', 'Jobs', 'Context explorer', 'Swarm graph'] },
   { label: 'Operations', icon: 'activity', pages: [...operationCards.map(card => card.page), 'Harness tools'] },
 ];
 const sections = Object.keys(pageIcons);
-const menuItems: BranchedMenuItem[] = menuGroups.map(group => group.label === 'Communications'
-  ? { label: group.label, value: 'Team Activity' } : ({
+const menuItems: BranchedMenuItem[] = menuGroups.map(group => ({
   label: group.label,
   children: group.pages.map(page => ({ value: page, label: page, icon: <PageIcon name={pageIcons[page]} size={14} strokeWidth={1.65} /> })),
 }));
@@ -199,7 +197,7 @@ function App() {
       }} />
       {sidebarHidden && !inSettings && <div className="rail-pages">
         {menuGroups.map((group, index) => <button key={group.label} title={group.label} aria-label={`Open ${group.label} menu`}
-          onClick={() => { if (group.label === 'Communications') navigateSection('Team Activity'); setRevealGroup(index); setSidebarHidden(false); safeSetItem('kova-sidebar-hidden', 'false'); }}>
+          onClick={() => { setRevealGroup(index); setSidebarHidden(false); safeSetItem('kova-sidebar-hidden', 'false'); }}>
           <PageIcon name={group.icon} size={15} strokeWidth={1.65}/>
         </button>)}
       </div>}
@@ -237,8 +235,8 @@ function App() {
       </div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}
-      {section === 'Team Activity' && <TeamActivity key={workspaceId ?? workspace} workspaceId={workspaceId} onNavigate={setSection} />}
-      {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}
+      {section === 'Recent' && <Recent key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}
+      {section === 'Connected' && <Connected key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Groups' && <Groups key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
       {section === 'Governor' && <Governor />}
@@ -252,8 +250,6 @@ function App() {
       <div hidden={section !== 'Report'}>
         {section === 'Report' && <Report workspaceId={workspaceId} previewTasks={previewTasks} onNavigate={setSection} />}
       </div>
-      <div hidden={section !== 'People'}><People key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
-      {section === 'Agents' && <People key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} mode="agents" />}
       <div hidden={section !== 'Meetings'}><MeetingRoom key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Tasks'}><Tasks key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onPreviewTasksChange={setPreviewTasks} /></div>
       <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => setSection('Tasks')} /></div>

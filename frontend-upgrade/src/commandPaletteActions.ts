@@ -60,7 +60,7 @@ export type PaletteSelectionDecision =
   | { status: 'execute'; entry: PaletteEntry };
 
 const QUICK_JUMP_KEYWORDS: Record<string, string[]> = {
-  'relay chat': ['jump', 'jump to relay chat', 'quick jump', 'relay', 'chat'],
+  recent: ['jump', 'jump to relay chat', 'quick jump', 'relay', 'chat'],
   governor: ['jump', 'jump to governor', 'quick jump', 'governor', 'policy', 'budget'],
 };
 
@@ -156,15 +156,15 @@ export function buildDefaultPaletteEntries(sections: string[]): PaletteEntry[] {
     });
   }
 
-  if (!seen.has('relay chat')) {
+  if (!seen.has('recent')) {
     navigateEntries.push({
       id: 'jump-relay-chat',
-      label: 'Jump to Relay chat',
+      label: 'Jump to Recent',
       group: 'Navigate',
       kind: 'navigate',
-      section: 'Relay chat',
+      section: 'Recent',
       description: 'Quick jump',
-      keywords: QUICK_JUMP_KEYWORDS['relay chat'],
+      keywords: QUICK_JUMP_KEYWORDS.recent,
       icon: 'message',
     });
   }

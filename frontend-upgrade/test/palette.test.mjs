@@ -46,12 +46,12 @@ test('KOVA palette and readable text pairs hold in both themes', () => {
 });
 
 test('buildDefaultPaletteEntries groups Navigate, Actions, and Theme with required quick actions', () => {
-  const entries = buildDefaultPaletteEntries(['KOVA Agent', 'Relay chat', 'Governor', 'Relay chat', '  ']);
+  const entries = buildDefaultPaletteEntries(['KOVA Agent', 'Recent', 'Governor', 'Recent', '  ']);
   const groups = groupPaletteEntries(entries);
   assert.deepEqual(groups.map(section => section.group), [...PALETTE_GROUPS]);
 
   const navLabels = groups.find(section => section.group === 'Navigate')?.items.map(item => item.label);
-  assert.deepEqual(navLabels, ['KOVA Agent', 'Relay chat', 'Governor']);
+  assert.deepEqual(navLabels, ['KOVA Agent', 'Recent', 'Governor']);
 
   const actionIds = entries.filter(item => item.group === 'Actions').map(item => item.id);
   assert.deepEqual(actionIds, [
@@ -69,19 +69,19 @@ test('buildDefaultPaletteEntries groups Navigate, Actions, and Theme with requir
   assert.equal(stopRelay?.destructive, true);
 
   const fallbackEntries = buildDefaultPaletteEntries(['KOVA Agent']);
-  assert.ok(fallbackEntries.some(item => item.id === 'jump-relay-chat' && item.section === 'Relay chat' && item.group === 'Navigate'));
+  assert.ok(fallbackEntries.some(item => item.id === 'jump-relay-chat' && item.section === 'Recent' && item.group === 'Navigate'));
   assert.ok(fallbackEntries.some(item => item.id === 'jump-governor' && item.section === 'Governor' && item.group === 'Navigate'));
 });
 
 test('filterPaletteEntries matches labels, groups, descriptions, and multi-word keywords', () => {
-  const entries = buildDefaultPaletteEntries(['KOVA Agent', 'Relay chat', 'Governor']);
+  const entries = buildDefaultPaletteEntries(['KOVA Agent', 'Recent', 'Governor']);
   assert.equal(filterPaletteEntries(entries, '   ').length, entries.length);
 
   assert.deepEqual(filterPaletteEntries(entries, 'stop relay').map(item => item.id), ['relay-stop']);
   assert.deepEqual(filterPaletteEntries(entries, 'relay stop').map(item => item.id), ['relay-stop']);
   assert.deepEqual(filterPaletteEntries(entries, 'dark theme').map(item => item.id), ['theme-toggle']);
   assert.deepEqual(filterPaletteEntries(entries, 'context eval').map(item => item.id), ['eval-run-context']);
-  assert.ok(filterPaletteEntries(entries, 'jump to relay').some(item => item.section === 'Relay chat'));
+  assert.ok(filterPaletteEntries(entries, 'jump to relay').some(item => item.section === 'Recent'));
   assert.ok(filterPaletteEntries(entries, 'jump to governor').some(item => item.section === 'Governor'));
   assert.deepEqual(filterPaletteEntries(entries, 'no-such-command-xyz'), []);
 });

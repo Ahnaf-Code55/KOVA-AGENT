@@ -17,7 +17,7 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => SpeechInput;
 };
 
-const commands = ['Relay chat', 'Tasks', 'AI Team', 'Live dashboard', 'Hide bot'];
+const commands = ['Recent', 'Tasks', 'AI Team', 'Live dashboard', 'Hide bot'];
 const commandName = (page: string) => '/' + page.toLowerCase().replaceAll(' ', '');
 const sources = [
   { key: 'files', name: 'Text files', description: 'Add a text file to the draft', icon: Attachment01Icon, attach: true },
@@ -112,7 +112,7 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
     }
     setNotice('');
     setDraft(message);
-    onNavigate('Relay chat');
+    onNavigate('Recent');
     return true;
   }
 

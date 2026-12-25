@@ -84,7 +84,7 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
         <button onClick={() => onNavigate('Evals')}>Evaluations ›</button>
       </section>
       <section className="report-section"><div className="report-section-head"><h2>Meetings</h2><button onClick={() => onNavigate('Meetings')}>Open Meetings ›</button></div><p>{data?.meetings ?? '—'} saved meetings</p></section>
-      <section className="report-section"><div className="report-section-head"><h2>People</h2><button onClick={() => onNavigate('People')}>Open People ›</button></div><p>{data?.people ?? '—'} contacts</p></section>
+      <section className="report-section"><div className="report-section-head"><h2>People</h2><button onClick={() => onNavigate('Connected')}>Open Connected ›</button></div><p>{data?.people ?? '—'} contacts</p></section>
       <section className="report-section"><div className="report-section-head"><h2>System</h2><button onClick={() => onNavigate('Live dashboard')}>Live dashboard ›</button></div><p>Events, leases and handoffs</p><button onClick={() => onNavigate('Diagnostics')}>Diagnostics ›</button></section>
     </div>
   </main>;
