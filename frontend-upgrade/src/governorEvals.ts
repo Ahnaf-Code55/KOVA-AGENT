@@ -262,12 +262,40 @@ export type RunnerRetryPlanResult = {
 
 export type ScheduledMission = {
   id: string;
-  title: string;
-  dueAtMs: number;
-  status: 'pending' | 'running' | 'completed' | 'failed';
-  agentId: string | null;
-  workspaceId: string;
+  name: string;
+  prompt: string;
+  schedule: Record<string, unknown>;
+  target: string;
+  paused: boolean;
+  nextRunMs: number;
+  updatedAt: number;
 };
+
+export type ScheduleParseResult = {
+  raw: string;
+  kind: string;
+  intervalSecs: number | null;
+  hour: number | null;
+  minute: number | null;
+  weekday: number | null;
+  summary: string;
+};
+
+export const SCHEDULER_MISSION_CAP = 64;
+export const SCHEDULER_ID_MAX = 64;
+export const SCHEDULER_NAME_MAX = 80;
+export const SCHEDULER_PROMPT_MAX = 2000;
+export const SCHEDULER_TARGET_MAX = 64;
+const SCHEDULER_ID_RE = /^[A-Za-z0-9_-]+$/;
+const SCHEDULER_TARGET_RE = /^(?:notification|relay:[A-Za-z0-9_-]+|job_queue)$/;
+
+export function isSchedulerMissionId(value: string): boolean {
+  return value.length > 0 && value.length <= SCHEDULER_ID_MAX && SCHEDULER_ID_RE.test(value);
+}
+
+export function isSchedulerTarget(value: string): boolean {
+  return value.length > 0 && value.length <= SCHEDULER_TARGET_MAX && SCHEDULER_TARGET_RE.test(value);
+}
 
 function isRetryHandoffPacket(value: unknown): value is RetryHandoffPacket {
   if (!value || typeof value !== 'object') return false;
@@ -293,14 +321,28 @@ export function isRunnerRetryPlanResult(value: unknown): value is RunnerRetryPla
 }
 
 export function isScheduledMission(value: unknown): value is ScheduledMission {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const m = value as Record<string, unknown>;
   return typeof m.id === 'string' &&
-    typeof m.title === 'string' &&
-    typeof m.dueAtMs === 'number' && Number.isFinite(m.dueAtMs) && m.dueAtMs >= 0 &&
-    (m.status === 'pending' || m.status === 'running' || m.status === 'completed' || m.status === 'failed') &&
-    (m.agentId === null || typeof m.agentId === 'string') &&
-    typeof m.workspaceId === 'string';
+    typeof m.name === 'string' &&
+    typeof m.prompt === 'string' &&
+    m.schedule !== null && typeof m.schedule === 'object' && !Array.isArray(m.schedule) &&
+    typeof m.target === 'string' && isSchedulerTarget(m.target) &&
+    typeof m.paused === 'boolean' &&
+    typeof m.nextRunMs === 'number' && Number.isFinite(m.nextRunMs) && m.nextRunMs >= 0 &&
+    typeof m.updatedAt === 'number' && Number.isFinite(m.updatedAt) && m.updatedAt >= 0;
+}
+
+export function isScheduleParseResult(value: unknown): value is ScheduleParseResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const p = value as Record<string, unknown>;
+  return typeof p.raw === 'string' &&
+    typeof p.kind === 'string' && p.kind.length > 0 &&
+    (p.intervalSecs === null || (typeof p.intervalSecs === 'number' && Number.isFinite(p.intervalSecs) && p.intervalSecs > 0)) &&
+    (p.hour === null || (typeof p.hour === 'number' && Number.isFinite(p.hour) && p.hour >= 0 && p.hour <= 23)) &&
+    (p.minute === null || (typeof p.minute === 'number' && Number.isFinite(p.minute) && p.minute >= 0 && p.minute <= 59)) &&
+    (p.weekday === null || (typeof p.weekday === 'number' && Number.isFinite(p.weekday) && p.weekday >= 0 && p.weekday <= 6)) &&
+    typeof p.summary === 'string' && p.summary.length > 0;
 }
 
 export function parseRunnerRetryPlanResult(value: unknown): RunnerRetryPlanResult {
@@ -311,4 +353,9 @@ export function parseRunnerRetryPlanResult(value: unknown): RunnerRetryPlanResul
 export function parseScheduledMissionList(value: unknown): ScheduledMission[] {
   if (!Array.isArray(value) || !value.every(isScheduledMission)) throw new Error('Malformed scheduled mission list.');
   return value as ScheduledMission[];
+}
+
+export function parseScheduleParseResult(value: unknown): ScheduleParseResult {
+  if (!isScheduleParseResult(value)) throw new Error('Malformed schedule parse result.');
+  return value as ScheduleParseResult;
 }

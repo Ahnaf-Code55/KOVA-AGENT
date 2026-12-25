@@ -8,9 +8,17 @@ import {
   isBudgetCheckResult,
   isCliStatus,
   isReflectionEntry,
+  isScheduledMission,
+  isScheduleParseResult,
+  isSchedulerMissionId,
+  isSchedulerTarget,
   parseBudgetConfig,
   parseRunnerRetryPlanResult,
   parseScheduledMissionList,
+  SCHEDULER_MISSION_CAP,
+  SCHEDULER_NAME_MAX,
+  SCHEDULER_PROMPT_MAX,
+  SCHEDULER_TARGET_MAX,
 } from '../governorEvals';
 import type {
   AgentBreaker,
@@ -20,6 +28,7 @@ import type {
   ReflectionEntry,
   RunnerRetryPlanResult,
   ScheduledMission,
+  ScheduleParseResult,
 } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
@@ -81,6 +90,22 @@ export default function Governor() {
   const [dueMissionsLoading, setDueMissionsLoading] = useState(false);
   const [dueMissionsError, setDueMissionsError] = useState('');
 
+  const [routineMissions, setRoutineMissions] = useState<ScheduledMission[]>([]);
+  const [routineLoading, setRoutineLoading] = useState(false);
+  const [routineError, setRoutineError] = useState('');
+  const [routineForm, setRoutineForm] = useState({
+    id: '',
+    name: '',
+    prompt: '',
+    expression: '',
+    target: 'notification',
+  });
+  const [routineFormError, setRoutineFormError] = useState('');
+  const [routineParseResult, setRoutineParseResult] = useState<ScheduleParseResult | null>(null);
+  const [routineParseLoading, setRoutineParseLoading] = useState(false);
+  const [routineParseError, setRoutineParseError] = useState('');
+  const parseTimerRef = useRef<number | null>(null);
+
   const breakersGate = useRef(createRequestGate());
   const clisGate = useRef(createRequestGate());
   const budgetGate = useRef(createRequestGate());
@@ -88,6 +113,7 @@ export default function Governor() {
   const reflectionsGate = useRef(createRequestGate());
   const retryPlanGate = useRef(createRequestGate());
   const dueMissionsGate = useRef(createRequestGate());
+  const routineGate = useRef(createRequestGate());
 
   function clearBudgetCheck() {
     budgetCheckGate.current.invalidate();
@@ -179,6 +205,11 @@ export default function Governor() {
       reflectionsGate.current.invalidate();
       retryPlanGate.current.invalidate();
       dueMissionsGate.current.invalidate();
+      routineGate.current.invalidate();
+      if (parseTimerRef.current !== null) {
+        clearTimeout(parseTimerRef.current);
+        parseTimerRef.current = null;
+      }
     };
   }, [available, loadBreakers, loadClis, loadBudget, loadReflections]);
 
@@ -193,6 +224,7 @@ export default function Governor() {
         loadBudget(),
         loadReflections(searchQuery, searchDomain),
         loadDueMissions(),
+        loadRoutines(),
       ]);
     } finally {
       setRefreshing(false);
@@ -358,9 +390,125 @@ export default function Governor() {
     }
   }
 
+  async function loadRoutines() {
+    if (!available) return;
+    const token = routineGate.current.next();
+    setRoutineLoading(true);
+    setRoutineError('');
+    try {
+      const res = await invoke<unknown>('scheduler_list');
+      if (!routineGate.current.isCurrent(token)) return;
+      setRoutineMissions(parseScheduledMissionList(res));
+    } catch (reason) {
+      if (!routineGate.current.isCurrent(token)) return;
+      setRoutineError(String(reason));
+    } finally {
+      if (routineGate.current.isCurrent(token)) setRoutineLoading(false);
+    }
+  }
+
+  function debouncedParseExpression(expression: string) {
+    if (parseTimerRef.current !== null) clearTimeout(parseTimerRef.current);
+    setRoutineParseError('');
+    if (!expression.trim()) {
+      setRoutineParseResult(null);
+      return;
+    }
+    parseTimerRef.current = window.setTimeout(async () => {
+      parseTimerRef.current = null;
+      setRoutineParseLoading(true);
+      try {
+        const res = await invoke<unknown>('scheduler_parse', { expression: expression.trim() });
+        if (!isScheduleParseResult(res)) throw new Error('Malformed schedule parse response.');
+        setRoutineParseResult(res);
+      } catch (reason) {
+        setRoutineParseError(String(reason));
+        setRoutineParseResult(null);
+      } finally {
+        setRoutineParseLoading(false);
+      }
+    }, 300);
+  }
+
+  function validateRoutineForm(f: { id: string; name: string; prompt: string; target: string }): { ok: true } | { ok: false; error: string } {
+    if (!f.id.trim()) return { ok: false, error: 'Id is required.' };
+    if (!isSchedulerMissionId(f.id.trim())) return { ok: false, error: 'Id must match [A-Za-z0-9_-] and be at most 64 chars.' };
+    if (!f.name.trim()) return { ok: false, error: 'Name is required.' };
+    if (f.name.trim().length > SCHEDULER_NAME_MAX) return { ok: false, error: `Name must be at most ${SCHEDULER_NAME_MAX} chars.` };
+    if (!f.prompt.trim()) return { ok: false, error: 'Prompt is required.' };
+    if (f.prompt.trim().length > SCHEDULER_PROMPT_MAX) return { ok: false, error: `Prompt must be at most ${SCHEDULER_PROMPT_MAX} chars.` };
+    if (!f.target.trim()) return { ok: false, error: 'Target is required.' };
+    if (!isSchedulerTarget(f.target.trim())) return { ok: false, error: `Target must be notification, relay:<room>, or job_queue (max ${SCHEDULER_TARGET_MAX} chars).` };
+    return { ok: true };
+  }
+
+  async function saveRoutine(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || routineLoading) return;
+    setRoutineError('');
+    const validation = validateRoutineForm(routineForm);
+    if (!validation.ok) {
+      setRoutineFormError(validation.error);
+      return;
+    }
+    setRoutineFormError('');
+    const token = routineGate.current.next();
+    setRoutineLoading(true);
+    try {
+      const res = await invoke<unknown>('scheduler_upsert', {
+        id: routineForm.id.trim(),
+        name: routineForm.name.trim(),
+        prompt: routineForm.prompt.trim(),
+        expression: routineForm.expression.trim(),
+        target: routineForm.target.trim(),
+      });
+      if (!routineGate.current.isCurrent(token)) return;
+      if (!isScheduledMission(res)) throw new Error('Malformed scheduler upsert response.');
+      await loadRoutines();
+      setRoutineForm({ id: '', name: '', prompt: '', expression: '', target: 'notification' });
+      setRoutineParseResult(null);
+    } catch (reason) {
+      if (!routineGate.current.isCurrent(token)) return;
+      setRoutineError(String(reason));
+    } finally {
+      if (routineGate.current.isCurrent(token)) setRoutineLoading(false);
+    }
+  }
+
+  async function toggleRoutine(id: string, paused: boolean) {
+    if (!available || routineLoading) return;
+    setRoutineError('');
+    const token = routineGate.current.next();
+    setRoutineLoading(true);
+    try {
+      const res = await invoke<unknown>('scheduler_toggle', { id, paused });
+      if (!routineGate.current.isCurrent(token)) return;
+      if (!isScheduledMission(res)) throw new Error('Malformed scheduler toggle response.');
+      await loadRoutines();
+    } catch (reason) {
+      if (!routineGate.current.isCurrent(token)) return;
+      setRoutineError(String(reason));
+    } finally {
+      if (routineGate.current.isCurrent(token)) setRoutineLoading(false);
+    }
+  }
+
+  function editRoutine(mission: ScheduledMission) {
+    setRoutineForm({
+      id: mission.id,
+      name: mission.name,
+      prompt: mission.prompt,
+      expression: typeof mission.schedule.expression === 'string' ? mission.schedule.expression : '',
+      target: mission.target,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   const turnsPct = budget.maxTurns > 0
     ? Math.min(100, Math.round(((Number(usedTurns) || 0) / budget.maxTurns) * 100))
     : 0;
+
+  const routineListCapReached = routineMissions.length >= SCHEDULER_MISSION_CAP;
 
   return <main className="kova-diagnostics kova-ops ops-v1">
     <header>
@@ -691,17 +839,132 @@ export default function Governor() {
                 {dueMissions.map((m) => (
                   <li key={m.id} className="kova-ops-card">
                     <div className="kova-ops-card-head">
-                      <strong>{m.title}</strong>
-                      <span className="kova-ops-badge">{m.status}</span>
+                      <strong>{m.name}</strong>
+                      <span className="kova-ops-badge" data-state={m.paused ? 'open' : 'available'}>{m.paused ? 'Paused' : 'Active'}</span>
                     </div>
                     <div className="kova-ops-card-body">
-                      <span className="kova-ops-meta">Due: {formatEpochMs(m.dueAtMs)}</span>
-                      <span className="kova-ops-meta">Agent: {m.agentId ?? 'none'} · Workspace: {m.workspaceId}</span>
+                      <span className="kova-ops-meta">Next run: {formatEpochMs(m.nextRunMs)}</span>
+                      <span className="kova-ops-meta">Target: {m.target}</span>
                     </div>
                   </li>
                 ))}
               </ul>}
             <button type="button" className="kova-ops-btn--small" onClick={() => void loadDueMissions()}>Refresh</button>
+          </section>
+
+          {/* Routine scheduler section */}
+          <section className="kova-ops-panel" aria-labelledby="gov-routine-scheduler-heading">
+            <div className="kova-ops-head">
+              <h2 id="gov-routine-scheduler-heading">Routine scheduler</h2>
+              <span className="kova-ops-meta">Natural-language scheduled missions</span>
+            </div>
+            {routineLoading && <div className="ops-alert" role="alert">Loading routines…</div>}
+            {routineError && <div className="ops-alert" role="alert">{routineError}</div>}
+            {routineListCapReached && <p className="kova-ops-meta">Mission list cap reached ({SCHEDULER_MISSION_CAP} missions). Delete an existing routine before creating more.</p>}
+
+            <form onSubmit={e => saveRoutine(e)} className="kova-ops-form">
+              <div className="kova-ops-fields">
+                <div className="kova-ops-field">
+                  <label htmlFor="rs-id">Id</label>
+                  <input id="rs-id" value={routineForm.id} onChange={e => setRoutineForm({ ...routineForm, id: e.target.value })} placeholder="weekly-eval" />
+                  {routineFormError && <p className="kova-ops-meta">{routineFormError}</p>}
+                </div>
+                <div className="kova-ops-field">
+                  <label htmlFor="rs-name">Name</label>
+                  <input id="rs-name" value={routineForm.name} onChange={e => setRoutineForm({ ...routineForm, name: e.target.value })} placeholder="Weekly eval sweep" />
+                </div>
+              </div>
+              <div className="kova-ops-field">
+                <label htmlFor="rs-prompt">Prompt</label>
+                <textarea id="rs-prompt" rows={3} value={routineForm.prompt} onChange={e => {
+                  setRoutineForm({ ...routineForm, prompt: e.target.value });
+                  debouncedParseExpression(routineForm.expression);
+                }} placeholder="Run weekly evals and post summary to relay" />
+              </div>
+              <div className="kova-ops-row">
+                <div className="kova-ops-field">
+                  <label htmlFor="rs-expression">Schedule expression</label>
+                  <input id="rs-expression" value={routineForm.expression} onChange={e => {
+                    setRoutineForm({ ...routineForm, expression: e.target.value });
+                    debouncedParseExpression(e.target.value);
+                  }} placeholder="every 15m, daily at 09:00, weekdays at 08:30" />
+                </div>
+                <div className="kova-ops-field">
+                  <label htmlFor="rs-target">Target</label>
+                  <select id="rs-target" value={routineForm.target} onChange={e => setRoutineForm({ ...routineForm, target: e.target.value })}>
+                    <option value="notification">notification</option>
+                    <option value="job_queue">job_queue</option>
+                  </select>
+                </div>
+              </div>
+              <div className="kova-ops-row">
+                <button type="submit" className="kova-ops-primary" disabled={routineLoading}>
+                  <Icon name="plus" size={14} />
+                  {routineLoading ? 'Saving…' : 'Create routine'}
+                </button>
+                <button type="button" className="kova-ops-btn--small" onClick={() => setRoutineForm({ id: '', name: '', prompt: '', expression: '', target: 'notification' })}>Clear</button>
+              </div>
+            </form>
+
+            {routineParseLoading && <div className="ops-alert" role="alert">Parsing schedule…</div>}
+            {routineParseError && <div className="ops-alert" role="alert">{routineParseError}</div>}
+            {routineParseResult && (
+              <div className="kova-ops-card">
+                <div className="kova-ops-card-head">
+                  <strong>Live preview</strong>
+                </div>
+                <div className="kova-ops-card-body">
+                  <span className="kova-ops-meta">Kind:</span> {routineParseResult.kind}
+                </div>
+                <div className="kova-ops-card-body">
+                  <span className="kova-ops-meta">Summary:</span> {routineParseResult.summary}
+                </div>
+                {routineParseResult.intervalSecs != null && (
+                  <div className="kova-ops-card-body">
+                    <span className="kova-ops-meta">Interval:</span> {routineParseResult.intervalSecs}s
+                  </div>
+                )}
+                {routineParseResult.hour != null && routineParseResult.minute != null && (
+                  <div className="kova-ops-card-body">
+                    <span className="kova-ops-meta">Time:</span> {routineParseResult.hour.toString().padStart(2, '0')}:{routineParseResult.minute.toString().padStart(2, '0')} UTC
+                  </div>
+                )}
+                {routineParseResult.weekday != null && (
+                  <div className="kova-ops-card-body">
+                    <span className="kova-ops-meta">Weekday:</span> {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][routineParseResult.weekday]}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="kova-ops-head">
+              <h2 style={{ margin: 0, fontSize: '16px' }}>Saved routines</h2>
+              <span className="kova-ops-meta">{routineMissions.length} routine{(routineMissions.length !== 1 ? 's' : '')}</span>
+            </div>
+            {routineMissions.length === 0
+              ? <EmptyState className="ui-empty-state--spaced" title="No routines yet" />
+              : <ul className="kova-ops-list">
+                {routineMissions.map((m) => (
+                  <li key={m.id} className="kova-ops-card">
+                    <div className="kova-ops-card-head">
+                      <strong>{m.name}</strong>
+                      <span className="kova-ops-badge" data-state={m.paused ? 'open' : 'available'}>{m.paused ? 'Paused' : 'Active'}</span>
+                    </div>
+                    <div className="kova-ops-card-body">
+                      <span className="kova-ops-meta">Schedule: {typeof m.schedule.expression === 'string' ? m.schedule.expression : 'custom'}</span>
+                      <span className="kova-ops-meta">Next run: {formatEpochMs(m.nextRunMs)}</span>
+                      <span className="kova-ops-meta">Target: {m.target}</span>
+                    </div>
+                    <div className="kova-ops-row">
+                      <button type="button" className="kova-ops-btn--small" onClick={() => editRoutine(m)}>Edit</button>
+                      <button type="button" className="kova-ops-btn--small" onClick={() => toggleRoutine(m.id, !m.paused)} disabled={routineLoading}>
+                        {m.paused ? 'Resume' : 'Pause'}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>}
+            <button type="button" className="kova-ops-btn--small" onClick={() => void loadRoutines()} disabled={routineLoading}>Refresh</button>
           </section>
 
         </>}

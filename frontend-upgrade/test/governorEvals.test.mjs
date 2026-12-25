@@ -14,9 +14,16 @@ import {
   isReflectionEntry,
   isRunnerRetryPlanResult,
   isScheduledMission,
+  isScheduleParseResult,
+  isSchedulerMissionId,
+  isSchedulerTarget,
   parseBudgetConfig,
   parseRunnerRetryPlanResult,
   parseScheduledMissionList,
+  parseScheduleParseResult,
+  SCHEDULER_NAME_MAX,
+  SCHEDULER_PROMPT_MAX,
+  SCHEDULER_TARGET_MAX,
 } from '../src/governorEvals.ts';
 
 const validCase = { name: 'repo_map', ok: true, durationMs: 12, detail: '12 files, 2048 bytes' };
@@ -256,22 +263,69 @@ test('runner retry plan result validates with and without the handoff packet', (
 test('scheduled missions validate individually and as a list', () => {
   const mission = {
     id: 'sched-1',
-    title: 'Weekly eval sweep',
-    dueAtMs: 1735100000000,
-    status: 'pending',
-    agentId: null,
-    workspaceId: 'ws-main',
+    name: 'Weekly eval sweep',
+    prompt: 'Run weekly evals',
+    schedule: { expression: 'every monday 10:00' },
+    target: 'notification',
+    paused: false,
+    nextRunMs: 1735100000000,
+    updatedAt: 1734000000000,
   };
   assert.equal(isScheduledMission(mission), true);
-  assert.equal(isScheduledMission({ ...mission, status: 'running' }), true);
-  assert.equal(isScheduledMission({ ...mission, agentId: 'kova-lead' }), true);
-  assert.equal(isScheduledMission({ ...mission, status: 'unknown' }), false);
-  assert.equal(isScheduledMission({ ...mission, dueAtMs: -5 }), false);
-  assert.equal(isScheduledMission({ ...mission, workspaceId: 7 }), false);
+  assert.equal(isScheduledMission({ ...mission, paused: true }), true);
+  assert.equal(isScheduledMission({ ...mission, paused: 'yes' }), false);
+  assert.equal(isScheduledMission({ ...mission, target: 'job_queue' }), true);
+  assert.equal(isScheduledMission({ ...mission, target: 'invalid' }), false);
+  assert.equal(isScheduledMission({ ...mission, nextRunMs: -5 }), false);
+  assert.equal(isScheduledMission({ ...mission, updatedAt: -1 }), false);
   assert.equal(isScheduledMission('nope'), false);
 
   assert.deepEqual(parseScheduledMissionList([mission]), [mission]);
   assert.deepEqual(parseScheduledMissionList([]), []);
   assert.throws(() => parseScheduledMissionList({ ...mission }), /Malformed/);
   assert.throws(() => parseScheduledMissionList([mission, { ...mission, id: undefined }]), /Malformed/);
+});
+
+test('schedule parse result validates', () => {
+  const valid = {
+    raw: 'every 15m',
+    kind: 'interval',
+    intervalSecs: 900,
+    hour: null,
+    minute: null,
+    weekday: null,
+    summary: 'Every 15 minutes',
+  };
+  assert.equal(isScheduleParseResult(valid), true);
+  assert.equal(isScheduleParseResult({ ...valid, kind: '' }), false);
+  assert.equal(isScheduleParseResult({ ...valid, intervalSecs: -5 }), false);
+  assert.equal(isScheduleParseResult({ ...valid, hour: 25 }), false);
+  assert.equal(isScheduleParseResult({ ...valid, minute: 60 }), false);
+  assert.equal(isScheduleParseResult({ ...valid, weekday: 7 }), false);
+  assert.equal(isScheduleParseResult({ ...valid, summary: '' }), false);
+  assert.deepEqual(parseScheduleParseResult(valid), valid);
+});
+
+test('scheduler validation helpers enforce form bounds', () => {
+  // id validation: [A-Za-z0-9_-], max 64
+  assert.equal(isSchedulerMissionId('weekly-eval'), true);
+  assert.equal(isSchedulerMissionId('weekly_eval'), true);
+  assert.equal(isSchedulerMissionId('weekly.eval'), false);
+  assert.equal(isSchedulerMissionId(''), false);
+  assert.equal(isSchedulerMissionId('x'.repeat(65)), false);
+  assert.equal(isSchedulerMissionId('x'.repeat(64)), true);
+
+  // target validation: notification / relay:<room> / job_queue
+  assert.equal(isSchedulerTarget('notification'), true);
+  assert.equal(isSchedulerTarget('job_queue'), true);
+  assert.equal(isSchedulerTarget('relay:general'), true);
+  assert.equal(isSchedulerTarget('relay:my-room'), true);
+  assert.equal(isSchedulerTarget('relay:'), false);
+  assert.equal(isSchedulerTarget('invalid'), false);
+  assert.equal(isSchedulerTarget('x'.repeat(65)), false);
+
+  // bounds constants
+  assert.equal(SCHEDULER_NAME_MAX, 80);
+  assert.equal(SCHEDULER_PROMPT_MAX, 2000);
+  assert.equal(SCHEDULER_TARGET_MAX, 64);
 });
