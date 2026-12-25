@@ -350,6 +350,11 @@ pub fn select_route(
     let mut skipped: Vec<String> = blocked.iter().cloned().collect();
     skipped.sort();
 
+    let health_snapshot = health_store()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
     let min_context = req.estimated_tokens;
     let mut candidates: Vec<&RouteEntry> = Vec::new();
     for tier in requested_tier.fallback_order() {
@@ -361,7 +366,7 @@ pub fn select_route(
             .filter(|r| !blocked.contains(&r.provider.to_ascii_lowercase()))
             .filter(|r| min_context == 0 || r.max_context_tokens >= min_context)
             .collect();
-        tier_routes.sort_by_key(|r| (r.priority, r.id.as_str()));
+        tier_routes.sort_by_key(|r| (route_adaptive_score(r, &health_snapshot), r.id.as_str()));
         candidates.extend(tier_routes);
     }
 
@@ -375,7 +380,7 @@ pub fn select_route(
                 .filter(|r| r.tier == tier)
                 .filter(|r| !blocked.contains(&r.provider.to_ascii_lowercase()))
                 .collect();
-            tier_routes.sort_by_key(|r| (r.priority, r.id.as_str()));
+            tier_routes.sort_by_key(|r| (route_adaptive_score(r, &health_snapshot), r.id.as_str()));
             candidates.extend(tier_routes);
         }
     }
@@ -503,6 +508,87 @@ pub fn router_select_model(
     route_task_internal(request)
 }
 
+/// Runtime health stats per route ID (in-memory EMA latency + error rate),
+/// enabling production-grade adaptive scoring within each `ModelTier`.
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteHealthStats {
+    pub route_id: String,
+    pub calls: u64,
+    pub errors: u64,
+    pub error_rate_pct: f32,
+    pub ema_latency_ms: f64,
+}
+
+static ROUTE_HEALTH: std::sync::OnceLock<Mutex<std::collections::BTreeMap<String, RouteHealthStats>>> =
+    std::sync::OnceLock::new();
+
+fn health_store() -> &'static Mutex<std::collections::BTreeMap<String, RouteHealthStats>> {
+    ROUTE_HEALTH.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+}
+
+pub fn record_route_outcome_internal(route_id: &str, ok: bool, latency_ms: u64) -> RouteHealthStats {
+    let key = route_id.trim().to_string();
+    let mut map = match health_store().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let entry = map.entry(key.clone()).or_insert_with(|| RouteHealthStats {
+        route_id: key,
+        ..Default::default()
+    });
+    entry.calls = entry.calls.saturating_add(1);
+    if !ok {
+        entry.errors = entry.errors.saturating_add(1);
+    }
+    entry.error_rate_pct = (entry.errors as f32 / entry.calls as f32) * 100.0;
+    let sample = latency_ms as f64;
+    entry.ema_latency_ms = if entry.calls == 1 {
+        sample
+    } else {
+        entry.ema_latency_ms * 0.7 + sample * 0.3
+    };
+    entry.clone()
+}
+
+/// Lower score wins: base priority + error-rate penalty + latency penalty.
+fn route_adaptive_score(
+    route: &RouteEntry,
+    stats: &std::collections::BTreeMap<String, RouteHealthStats>,
+) -> u64 {
+    let base = (route.priority as u64) * 100;
+    let Some(s) = stats.get(&route.id) else {
+        return base;
+    };
+    if s.calls == 0 {
+        return base;
+    }
+    let err_penalty = (s.error_rate_pct as u64) * 50;
+    let lat_penalty = (s.ema_latency_ms as u64) / 20;
+    base + err_penalty + lat_penalty
+}
+
+#[tauri::command]
+pub fn router_record_outcome(
+    route_id: String,
+    ok: bool,
+    latency_ms: u64,
+) -> Result<RouteHealthStats, String> {
+    if !valid_id_token(&route_id) {
+        return Err("invalid route_id".to_string());
+    }
+    Ok(record_route_outcome_internal(&route_id, ok, latency_ms))
+}
+
+#[tauri::command]
+pub fn router_health_stats() -> Vec<RouteHealthStats> {
+    let map = match health_store().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    map.values().cloned().collect()
+}
+
 #[tauri::command]
 pub fn router_estimate_cost(
     lock: State<'_, RouterLock>,
@@ -617,6 +703,35 @@ mod tests {
         let err = route_with_budget_guard(&cfg, req, "exceeded", &[])
             .expect_err("exceeded budget must halt");
         assert!(err.contains("exceeded"));
+    }
+
+    #[test]
+    fn adaptive_route_scoring_prefers_fast_healthy_route() {
+        let cfg = default_router_config();
+        let fast_a = &cfg.routes[0];
+        let fast_b = &cfg.routes[1];
+        let mut stats = std::collections::BTreeMap::new();
+        stats.insert(
+            fast_a.id.clone(),
+            RouteHealthStats {
+                route_id: fast_a.id.clone(),
+                calls: 10,
+                errors: 5,
+                error_rate_pct: 50.0,
+                ema_latency_ms: 4000.0,
+            },
+        );
+        stats.insert(
+            fast_b.id.clone(),
+            RouteHealthStats {
+                route_id: fast_b.id.clone(),
+                calls: 10,
+                errors: 0,
+                error_rate_pct: 0.0,
+                ema_latency_ms: 200.0,
+            },
+        );
+        assert!(route_adaptive_score(fast_b, &stats) < route_adaptive_score(fast_a, &stats));
     }
 
     #[test]
