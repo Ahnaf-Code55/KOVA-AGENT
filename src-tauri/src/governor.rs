@@ -274,6 +274,31 @@ fn write_reflections(list: &[ReflectionEntry]) -> Result<(), String> {
     write_json_atomic(&path, &json!({ "reflections": list }), MAX_JSON_BYTES)
 }
 
+fn score_reflection_relevance(r: &ReflectionEntry, query_tokens: &[String], full_query: &str) -> u32 {
+    if query_tokens.is_empty() {
+        return 1;
+    }
+    let lesson_lc = r.lesson.to_ascii_lowercase();
+    let domain_lc = r.domain.to_ascii_lowercase();
+    let outcome_lc = r.outcome.to_ascii_lowercase();
+    let mut score = 0u32;
+    if lesson_lc.contains(full_query) || domain_lc.contains(full_query) {
+        score += 10;
+    }
+    for tok in query_tokens {
+        if lesson_lc.contains(tok) {
+            score += 3;
+        }
+        if domain_lc.contains(tok) {
+            score += 2;
+        }
+        if outcome_lc.contains(tok) {
+            score += 1;
+        }
+    }
+    score
+}
+
 fn filter_reflections(
     list: Vec<ReflectionEntry>,
     query: Option<&str>,
@@ -282,20 +307,42 @@ fn filter_reflections(
 ) -> Vec<ReflectionEntry> {
     let q = query.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
     let d = domain.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
-    list.into_iter()
-        .rev()
-        .filter(|r| {
+    let tokens: Vec<String> = q
+        .as_deref()
+        .map(|s| {
+            s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .filter(|t| t.len() >= 2)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut scored: Vec<(u32, usize, ReflectionEntry)> = list
+        .into_iter()
+        .enumerate()
+        .filter(|(_, r)| {
             d.as_deref()
                 .is_none_or(|dom| r.domain.to_ascii_lowercase() == dom)
         })
-        .filter(|r| {
-            q.as_deref().is_none_or(|needle| {
-                r.lesson.to_ascii_lowercase().contains(needle)
-                    || r.domain.to_ascii_lowercase().contains(needle)
-                    || r.outcome.to_ascii_lowercase().contains(needle)
-            })
+        .filter_map(|(idx, r)| {
+            let s = match q.as_deref() {
+                None => 1,
+                Some(full) => score_reflection_relevance(&r, &tokens, full),
+            };
+            if s > 0 {
+                Some((s, idx, r))
+            } else {
+                None
+            }
         })
+        .collect();
+
+    // Highest relevance first; break ties by newest entry (higher index).
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    scored
+        .into_iter()
         .take(limit.clamp(1, 50))
+        .map(|(_, _, r)| r)
         .collect()
 }
 
@@ -559,6 +606,33 @@ mod tests {
 
     #[test]
     fn reflection_filter_matches_domain_and_query() {
+        let entries = vec![
+            ReflectionEntry {
+                id: "1".into(),
+                task_id: "t1".into(),
+                agent_id: "a".into(),
+                domain: "rust".into(),
+                outcome: "win".into(),
+                lesson: "Check git stash create exit status before falling back".into(),
+                created_at: 1,
+            },
+            ReflectionEntry {
+                id: "2".into(),
+                task_id: "t2".into(),
+                agent_id: "a".into(),
+                domain: "rust".into(),
+                outcome: "win".into(),
+                lesson: "Unrelated note about css padding".into(),
+                created_at: 2,
+            },
+        ];
+        let hits = filter_reflections(entries, Some("stash exit"), Some("rust"), 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "1");
+    }
+
+    #[test]
+    fn reflection_filter_ranks_multi_token_matches_by_relevance() {
         let list = vec![
             ReflectionEntry {
                 id: "1".into(),

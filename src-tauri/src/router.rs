@@ -439,6 +439,30 @@ pub fn load_router_config_internal() -> Result<RouterConfig, String> {
     Ok(cfg)
 }
 
+/// Budget-aware routing wrapper: refuses new calls when budget is `"exceeded"`,
+/// and automatically forces `ModelTier::Fast` when budget is `"warn"` (unless the
+/// task is explicitly escalating after repeated failures) to stretch $10 plans.
+pub fn route_with_budget_guard(
+    cfg: &RouterConfig,
+    mut req: RouteRequest,
+    budget_status: &str,
+    unavailable_providers: &[String],
+) -> Result<RouteDecision, String> {
+    if budget_status == "exceeded" {
+        return Err("routing halted: budget limit exceeded".to_string());
+    }
+    let budget_throttled = budget_status == "warn"
+        && req.previous_failures < cfg.auto_escalate_after_failures.max(1);
+    if budget_throttled {
+        req.preferred_tier = Some(ModelTier::Fast);
+    }
+    let mut decision = select_route(cfg, &req, unavailable_providers)?;
+    if budget_throttled {
+        decision.reason = format!("budget warn: throttled to fast tier ({})", decision.reason);
+    }
+    Ok(decision)
+}
+
 pub fn route_task_internal(req: RouteRequest) -> Result<RouteDecision, String> {
     let cfg = load_router_config_internal()?;
     let open_breakers = crate::governor::open_breaker_ids();
@@ -573,6 +597,26 @@ mod tests {
         let mut neg = default_router_config();
         neg.routes[0].input_cost_per_m = -0.1;
         assert!(validate_router_config(&neg).is_err());
+    }
+
+    #[test]
+    fn route_with_budget_guard_throttles_on_warn_and_halts_on_exceeded() {
+        let cfg = default_router_config();
+        let req = RouteRequest {
+            prompt: "Audit encryption architecture".to_string(),
+            file_count: 5,
+            estimated_tokens: 10_000,
+            previous_failures: 0,
+            preferred_tier: None,
+            exclude_providers: vec![],
+        };
+        let warn_dec = route_with_budget_guard(&cfg, req.clone(), "warn", &[]).expect("warn route");
+        assert_eq!(warn_dec.selected.tier, ModelTier::Fast);
+        assert!(warn_dec.reason.contains("budget warn"));
+
+        let err = route_with_budget_guard(&cfg, req, "exceeded", &[])
+            .expect_err("exceeded budget must halt");
+        assert!(err.contains("exceeded"));
     }
 
     #[test]

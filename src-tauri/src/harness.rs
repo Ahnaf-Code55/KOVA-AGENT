@@ -743,6 +743,65 @@ pub fn harness_handoff_list(
     Ok(list)
 }
 
+// ---------------------------------------------------------------------------
+// Google A2A-inspired Agent Capability Cards
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCard {
+    pub id: String,
+    pub role: String,
+    pub skills: Vec<String>,
+    pub cost_tier: String,
+    pub available: bool,
+}
+
+pub fn default_agent_cards() -> Vec<AgentCard> {
+    vec![
+        AgentCard {
+            id: "kova-lead".to_string(),
+            role: "architect".to_string(),
+            skills: vec!["rust".into(), "security".into(), "review".into(), "planning".into()],
+            cost_tier: "frontier".to_string(),
+            available: true,
+        },
+        AgentCard {
+            id: "kova-worker".to_string(),
+            role: "implementer".to_string(),
+            skills: vec!["rust".into(), "typescript".into(), "tests".into(), "bugfix".into()],
+            cost_tier: "fast".to_string(),
+            available: true,
+        },
+        AgentCard {
+            id: "kova-qa".to_string(),
+            role: "verifier".to_string(),
+            skills: vec!["evals".into(), "qa".into(), "security".into(), "docs".into()],
+            cost_tier: "fast".to_string(),
+            available: true,
+        },
+    ]
+}
+
+/// Matches the cheapest available agent whose skills cover `required_skill`
+/// (skips agents with open circuit breakers).
+#[tauri::command]
+pub fn harness_agent_card_match(required_skill: String) -> Option<AgentCard> {
+    let skill = required_skill.trim().to_ascii_lowercase();
+    let open = crate::governor::open_breaker_ids();
+    let mut candidates: Vec<AgentCard> = default_agent_cards()
+        .into_iter()
+        .filter(|c| c.available && !open.iter().any(|id| id == &c.id))
+        .filter(|c| skill.is_empty() || c.skills.iter().any(|s| s.eq_ignore_ascii_case(&skill)))
+        .collect();
+    candidates.sort_by_key(|c| match c.cost_tier.as_str() {
+        "fast" => 0,
+        "balanced" => 1,
+        _ => 2,
+    });
+    candidates.into_iter().next()
+}
+
 /// Low-CPU background cron ticker checking `<hive>/routines.json` once per minute.
 pub fn spawn_routine_scheduler(app: AppHandle) {
     std::thread::spawn(move || {

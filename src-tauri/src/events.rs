@@ -32,6 +32,7 @@ pub struct HarnessEvent {
 #[derive(Default)]
 struct EventBus {
     next_id: u64,
+    dropped_events: u64,
     buffer: VecDeque<HarnessEvent>,
     subscribers: Vec<SyncSender<String>>,
 }
@@ -64,11 +65,20 @@ pub fn publish(kind: &str, actor: &str, payload: Value) {
         b.buffer.pop_front();
     }
     b.buffer.push_back(event);
+    let mut dropped = 0u64;
     b.subscribers.retain(|tx| match tx.try_send(frame.clone()) {
         Ok(()) => true,
-        Err(mpsc::TrySendError::Full(_)) => true, // slow client misses one frame, stays connected
+        Err(mpsc::TrySendError::Full(_)) => {
+            dropped = dropped.saturating_add(1);
+            true // slow client misses one frame, stays connected without blocking
+        }
         Err(mpsc::TrySendError::Disconnected(_)) => false,
     });
+    b.dropped_events = b.dropped_events.saturating_add(dropped);
+}
+
+fn dropped_event_count() -> u64 {
+    bus().lock().map(|b| b.dropped_events).unwrap_or(0)
 }
 
 fn snapshot_recent(limit: usize) -> Vec<HarnessEvent> {
@@ -255,12 +265,14 @@ fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
     match path.split('?').next().unwrap_or("/") {
         "/health" => {
             let (subs, buf) = subscriber_and_buffer_counts();
+            let dropped = dropped_event_count();
             let body = json!({
                 "ok": true,
                 "running": running.load(Ordering::Relaxed),
                 "port": port,
                 "subscribers": subs,
                 "buffered": buf,
+                "droppedEvents": dropped,
             })
             .to_string();
             let resp = format!(
@@ -358,6 +370,7 @@ pub struct EventStreamStatus {
     pub url: String,
     pub subscribers: usize,
     pub buffered: usize,
+    pub dropped_events: u64,
 }
 
 #[tauri::command]
@@ -375,6 +388,7 @@ pub fn event_stream_start(
             url: format!("http://127.0.0.1:{}/events", existing.port),
             subscribers: subs,
             buffered: buf,
+            dropped_events: dropped_event_count(),
         });
     }
 
@@ -409,6 +423,7 @@ pub fn event_stream_start(
         url: format!("http://127.0.0.1:{actual_port}/events"),
         subscribers: subs,
         buffered: buf,
+        dropped_events: dropped_event_count(),
     })
 }
 
@@ -422,6 +437,7 @@ pub fn event_stream_stop(state: State<'_, EventStreamState>) -> EventStreamStatu
         url: format!("http://127.0.0.1:{DEFAULT_EVENT_PORT}/events"),
         subscribers: subs,
         buffered: buf,
+        dropped_events: dropped_event_count(),
     }
 }
 
@@ -439,6 +455,7 @@ pub fn event_stream_status(state: State<'_, EventStreamState>) -> EventStreamSta
         url: format!("http://127.0.0.1:{port}/events"),
         subscribers: subs,
         buffered: buf,
+        dropped_events: dropped_event_count(),
     }
 }
 

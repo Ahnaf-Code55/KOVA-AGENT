@@ -216,11 +216,94 @@ fn write_cached_map(cache_path: &Path, fingerprint: &str, result: &RepoMapResult
     let _ = fs::remove_file(&tmp);
 }
 
+/// Computes PageRank-like centrality scores (Aider-style) over the repo's
+/// import graph so the most referenced files appear first inside the byte-capped map.
+fn rank_files_by_import_centrality(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
+    let n = files.len();
+    if n <= 1 {
+        return files.to_vec();
+    }
+    let rel_files: Vec<String> = files
+        .iter()
+        .map(|f| {
+            f.strip_prefix(root)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let idx_by_rel: std::collections::HashMap<&str, usize> = rel_files
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), i))
+        .collect();
+    let known: std::collections::HashSet<String> = rel_files.iter().cloned().collect();
+
+    let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, (abs, rel)) in files.iter().zip(rel_files.iter()).enumerate() {
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(abs) else {
+            continue;
+        };
+        let mut seen = std::collections::HashSet::new();
+        for spec in extract_raw_imports(&content, &ext) {
+            if let Some(dest) = resolve_import_spec(rel, &spec, &known) {
+                if let Some(&j) = idx_by_rel.get(dest.as_str()) {
+                    if j != i && seen.insert(j) {
+                        out_edges[i].push(j);
+                    }
+                }
+            }
+        }
+    }
+
+    // 12 power-iteration steps with damping 0.85 (converges cleanly, < 1ms on typical repos).
+    let d = 0.85_f64;
+    let base = (1.0 - d) / n as f64;
+    let mut scores = vec![1.0 / n as f64; n];
+    for _ in 0..12 {
+        let mut next = vec![base; n];
+        let mut sink_mass = 0.0_f64;
+        for (i, edges) in out_edges.iter().enumerate() {
+            if edges.is_empty() {
+                sink_mass += scores[i];
+            } else {
+                let share = d * scores[i] / edges.len() as f64;
+                for &j in edges {
+                    next[j] += share;
+                }
+            }
+        }
+        let sink_share = d * sink_mass / n as f64;
+        for s in &mut next {
+            *s += sink_share;
+        }
+        scores = next;
+    }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| rel_files[a].cmp(&rel_files[b]))
+    });
+    order.into_iter().map(|i| files[i].clone()).collect()
+}
+
 fn build_repo_map_uncached(root: &Path, files: &[PathBuf], cap: usize) -> RepoMapResult {
+    let ranked = rank_files_by_import_centrality(root, files);
     let mut out = String::new();
     let mut truncated = false;
 
-    for path in files {
+    for path in &ranked {
         let rel = path
             .strip_prefix(root)
             .unwrap_or(path)
@@ -1032,6 +1115,23 @@ mod tests {
         )
         .is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_map_pagerank_places_central_imported_file_first() {
+        let dir = std::env::temp_dir().join(format!("kova-pr-map-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        // Named `z_hub.rs` so lexicographical sort would put it LAST,
+        // proving PageRank promotes it ahead of leaf files that import it.
+        fs::write(dir.join("src/z_hub.rs"), "pub fn core_api() {}\n").expect("write hub");
+        fs::write(dir.join("src/a_leaf.rs"), "use crate::z_hub::core_api;\npub fn a() { core_api(); }\n").expect("write a");
+        fs::write(dir.join("src/b_leaf.rs"), "use crate::z_hub::core_api;\npub fn b() { core_api(); }\n").expect("write b");
+
+        let res = ox_repo_map(Some(dir.to_string_lossy().to_string()), Some(4096)).expect("map");
+        let first_line = res.map.lines().next().unwrap_or("");
+        assert_eq!(first_line, "src/z_hub.rs", "central imported hub must rank first, got:\n{}", res.map);
         let _ = fs::remove_dir_all(&dir);
     }
 
