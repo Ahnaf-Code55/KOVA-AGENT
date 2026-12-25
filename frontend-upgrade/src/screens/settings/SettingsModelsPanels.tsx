@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
+import SettingsProvidersPanel from './SettingsProvidersPanel';
 
 export interface SettingsPanelProps {
   onNavigate: (page: string) => void;
@@ -564,6 +565,7 @@ export function ModelRouterPanel({ onNavigate }: SettingsPanelProps) {
 
   return (
     <>
+      <SettingsProvidersPanel />
       <section className="sp-sheet" aria-labelledby="sp-heading-router">
         <div className="sp-sheet-head">
           <div>

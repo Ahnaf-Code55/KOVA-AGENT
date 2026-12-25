@@ -17,7 +17,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HARNESS_JSON_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Default)]
-pub struct HarnessLock(Mutex<()>);
+pub struct HarnessLock(pub(crate) Mutex<()>);
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()

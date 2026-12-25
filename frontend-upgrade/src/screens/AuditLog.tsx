@@ -11,6 +11,7 @@ import {
 import type { AuditEntry, AuditStats } from '../audit';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
+import OpsPreviewGrid from './OpsPreviewGrid';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -128,7 +129,15 @@ export default function AuditLog() {
       </header>
 
       {!available ? (
-        <p role="status" className="ops-notice">Open the Tauri desktop app to view the audit log.</p>
+        <OpsPreviewGrid
+          message="Open the Tauri desktop app to inspect recorded audit events and export JSONL logs."
+          capabilities={[
+            { icon: 'list', title: 'Append-only event log', description: 'Review every recorded security, relay, and harness event without mutation.', command: 'audit_list' },
+            { icon: 'activity', title: 'Audit summary stats', description: 'Inspect total events, earliest/latest timestamps, and per-category counts.', command: 'audit_stats' },
+            { icon: 'folder', title: 'Category filtering', description: 'Narrow the event stream by action category to trace specific operations.', command: 'category filter' },
+            { icon: 'file-text', title: 'JSONL export', description: 'Copy or download the full global audit log in newline-delimited JSON.', command: 'audit_export' },
+          ]}
+        />
       ) : (
         <>
           {error && (

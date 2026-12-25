@@ -22,6 +22,7 @@ import {
 } from '../webhooks';
 import type { WebhookEventRecord, WebhookServerStatus } from '../webhooks';
 import { Icon } from './work-icons';
+import OpsPreviewGrid from './OpsPreviewGrid';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -153,9 +154,9 @@ export default function WebhookServer({
     secretsGate.current.invalidate();
   }, []);
 
-  const loading = statusLoading || eventsLoading || secretsLoading
+  const loading = available && Boolean(workspaceId) && (statusLoading || eventsLoading || secretsLoading
     || ((status === null && !statusError) || (events === null && !eventsError)
-      || (secretKeys === null && !secretsError));
+      || (secretKeys === null && !secretsError)));
 
   function refreshAll() {
     if (!available) return;
@@ -246,8 +247,7 @@ export default function WebhookServer({
         <span className="ops-eyebrow">Operations · Local ingress</span>
         <h1>Webhook server</h1>
         <p>
-          {workspace === 'company' ? 'Company workspace' : 'Personal workspace'} · {workspaceId ?? 'no workspace connected'}
-          {' '}— local webhook listener, hook secrets and recent inbound events.
+          {workspace === 'company' ? 'Company workspace' : 'Personal workspace'} — local loopback webhook listener, hook secrets, and inbound events.
         </p>
       </div>
       <button type="button" className="ops-btn" disabled={!available || loading} onClick={refreshAll}>
@@ -257,7 +257,14 @@ export default function WebhookServer({
     </header>
 
     {!available
-      ? <p role="status" className="ops-notice">Open the Tauri desktop app to manage the local webhook server.</p>
+      ? <OpsPreviewGrid
+          message="Open the Tauri desktop app to start the loopback webhook listener and manage hook secrets."
+          capabilities={[
+            { icon: 'branch', title: 'Loopback HTTP listener', description: 'Bind strictly to 127.0.0.1 with configurable port and live start/stop control.', command: 'webhook_server_start' },
+            { icon: 'shield', title: 'Write-only hook secrets', description: 'Store webhook_<hookId> secrets in the Vault for x-md-webhook-secret validation.', command: 'secrets_set' },
+            { icon: 'activity', title: 'Inbound event buffer', description: 'Inspect up to 100 recent inbound webhook payloads with expandable JSON.', command: 'webhook_events_list' },
+          ]}
+        />
       : !workspaceId
         ? <p role="status" className="ops-notice">Connect a workspace in Workspace settings to manage the local webhook server.</p>
         : <>

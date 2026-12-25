@@ -1,0 +1,921 @@
+//! Provider & Auth Registry — supports existing CLI subscriptions (`claude`,
+//! `codex`, `gemini`, `opencode`), Vault-backed API keys (Anthropic, OpenAI,
+//! Gemini, OpenRouter, Chutes, custom OpenAI-compatible), OAuth/CLI login
+//! hints, and zero-key local endpoints (Ollama, LM Studio).
+//!
+//! Security invariants:
+//! - Raw API keys are stored only in `secrets.rs` (OS keychain / 0600 file vault),
+//!   never written into `providers.json`, and never returned to the renderer.
+//! - Subscription auth checks test file/env *existence* only — token files are never read.
+//! - Plain `http://` base URLs are restricted strictly to loopback hosts.
+//! - CLI binary names disallow paths and shell metacharacters.
+
+use crate::secrets::{present_secret_names, write_secret_internal, SecretVaultLock};
+use crate::util::{hive_root, read_json_capped, write_json_atomic};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::State;
+
+const MAX_PROVIDERS_JSON_BYTES: u64 = 256 * 1024;
+const MAX_CUSTOM_PROVIDERS: usize = 32;
+
+#[derive(Default)]
+pub struct ProvidersLock(pub Mutex<()>);
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    Subscription,
+    ApiKey,
+    Oauth,
+    Local,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfig {
+    pub id: String,
+    pub label: String,
+    pub auth_method: AuthMethod,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub cli_bin: Option<String>,
+    #[serde(default)]
+    pub secret_name: Option<String>,
+    #[serde(default)]
+    pub env_var: Option<String>,
+    #[serde(default)]
+    pub login_command: Option<String>,
+    #[serde(default)]
+    pub model_hint: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub custom: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct ProvidersStore {
+    #[serde(default)]
+    overrides: HashMap<String, bool>,
+    #[serde(default)]
+    custom_providers: Vec<ProviderConfig>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub id: String,
+    pub label: String,
+    pub auth_method: AuthMethod,
+    pub base_url: Option<String>,
+    pub cli_bin: Option<String>,
+    pub secret_name: Option<String>,
+    pub env_var: Option<String>,
+    pub login_command: Option<String>,
+    pub model_hint: Option<String>,
+    pub enabled: bool,
+    pub custom: bool,
+    pub cli_installed: bool,
+    pub vault_key_present: bool,
+    pub env_var_present: bool,
+    pub auth_file_present: bool,
+    pub ready: bool,
+    pub status_summary: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProbeResult {
+    pub id: String,
+    pub ok: bool,
+    pub kind: &'static str,
+    pub summary: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProviderInput {
+    pub id: String,
+    pub label: String,
+    pub auth_method: AuthMethod,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub cli_bin: Option<String>,
+    #[serde(default)]
+    pub secret_name: Option<String>,
+    #[serde(default)]
+    pub env_var: Option<String>,
+    #[serde(default)]
+    pub login_command: Option<String>,
+    #[serde(default)]
+    pub model_hint: Option<String>,
+}
+
+fn providers_path() -> Result<PathBuf, String> {
+    Ok(hive_root()?.join("providers.json"))
+}
+
+pub fn default_providers() -> Vec<ProviderConfig> {
+    vec![
+        ProviderConfig {
+            id: "claude-sub".into(),
+            label: "Claude (Subscription)".into(),
+            auth_method: AuthMethod::Subscription,
+            base_url: None,
+            cli_bin: Some("claude".into()),
+            secret_name: None,
+            env_var: Some("ANTHROPIC_API_KEY".into()),
+            login_command: Some("claude auth login".into()),
+            model_hint: Some("claude-sonnet-4".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "codex-sub".into(),
+            label: "Codex / ChatGPT (Subscription)".into(),
+            auth_method: AuthMethod::Subscription,
+            base_url: None,
+            cli_bin: Some("codex".into()),
+            secret_name: None,
+            env_var: Some("OPENAI_API_KEY".into()),
+            login_command: Some("codex login".into()),
+            model_hint: Some("gpt-5".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "gemini-sub".into(),
+            label: "Gemini CLI (Subscription)".into(),
+            auth_method: AuthMethod::Oauth,
+            base_url: None,
+            cli_bin: Some("gemini".into()),
+            secret_name: None,
+            env_var: Some("GEMINI_API_KEY".into()),
+            login_command: Some("gemini".into()),
+            model_hint: Some("gemini-2.5-pro".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "opencode-sub".into(),
+            label: "OpenCode (Subscription / Go)".into(),
+            auth_method: AuthMethod::Subscription,
+            base_url: None,
+            cli_bin: Some("opencode".into()),
+            secret_name: None,
+            env_var: None,
+            login_command: Some("opencode auth login".into()),
+            model_hint: Some("opencode-go/kimi-k3".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "anthropic-api".into(),
+            label: "Anthropic API".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://api.anthropic.com".into()),
+            cli_bin: None,
+            secret_name: Some("anthropic_api_key".into()),
+            env_var: Some("ANTHROPIC_API_KEY".into()),
+            login_command: None,
+            model_hint: Some("claude-sonnet-4".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "openai-api".into(),
+            label: "OpenAI API".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://api.openai.com/v1".into()),
+            cli_bin: None,
+            secret_name: Some("openai_api_key".into()),
+            env_var: Some("OPENAI_API_KEY".into()),
+            login_command: None,
+            model_hint: Some("gpt-4.1".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "gemini-api".into(),
+            label: "Google Gemini API".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://generativelanguage.googleapis.com/v1beta".into()),
+            cli_bin: None,
+            secret_name: Some("gemini_api_key".into()),
+            env_var: Some("GEMINI_API_KEY".into()),
+            login_command: None,
+            model_hint: Some("gemini-2.5-flash".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "openrouter-api".into(),
+            label: "OpenRouter API".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://openrouter.ai/api/v1".into()),
+            cli_bin: None,
+            secret_name: Some("openrouter_api_key".into()),
+            env_var: Some("OPENROUTER_API_KEY".into()),
+            login_command: None,
+            model_hint: Some("anthropic/claude-sonnet-4".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "chutes-api".into(),
+            label: "Chutes AI".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://llm.chutes.ai/v1".into()),
+            cli_bin: None,
+            secret_name: Some("chutes_api_key".into()),
+            env_var: Some("CHUTES_API_KEY".into()),
+            login_command: None,
+            model_hint: Some("deepseek-ai/DeepSeek-V3".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "ollama-local".into(),
+            label: "Ollama (Local)".into(),
+            auth_method: AuthMethod::Local,
+            base_url: Some("http://127.0.0.1:11434/v1".into()),
+            cli_bin: Some("ollama".into()),
+            secret_name: None,
+            env_var: None,
+            login_command: Some("ollama serve".into()),
+            model_hint: Some("llama3.1".into()),
+            enabled: true,
+            custom: false,
+        },
+        ProviderConfig {
+            id: "lmstudio-local".into(),
+            label: "LM Studio (Local)".into(),
+            auth_method: AuthMethod::Local,
+            base_url: Some("http://127.0.0.1:1234/v1".into()),
+            cli_bin: None,
+            secret_name: None,
+            env_var: None,
+            login_command: None,
+            model_hint: Some("local-model".into()),
+            enabled: true,
+            custom: false,
+        },
+    ]
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    matches!(h.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+fn extract_host_port(url: &str) -> Result<(&str, String, u16), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err("Base URL must be 1-256 characters".into());
+    }
+    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("Base URL must not contain whitespace or control characters".into());
+    }
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return Err("Base URL must start with https:// (or http:// for localhost)".into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("Base URL is missing a host".into());
+    }
+    if authority.contains('@') {
+        return Err("Base URL must not embed credentials".into());
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let end = bracketed
+            .find(']')
+            .ok_or_else(|| "Invalid IPv6 host in base URL".to_string())?;
+        let host = &authority[..=end + 1];
+        let after = &bracketed[end + 1..];
+        let port = if after.is_empty() {
+            if scheme == "https" { 443 } else { 80 }
+        } else if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>().map_err(|_| "Invalid port in base URL".to_string())?
+        } else {
+            return Err("Invalid authority in base URL".into());
+        };
+        (host.to_string(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        let port = p.parse::<u16>().map_err(|_| "Invalid port in base URL".to_string())?;
+        (h.to_string(), port)
+    } else {
+        (authority.to_string(), if scheme == "https" { 443 } else { 80 })
+    };
+    if host.is_empty() || host.contains("..") {
+        return Err("Invalid host in base URL".into());
+    }
+    if scheme == "http" && !is_loopback_host(&host) {
+        return Err("Plain http:// is only allowed for loopback hosts (127.0.0.1, localhost, ::1)".into());
+    }
+    Ok((scheme, host, port))
+}
+
+pub fn validate_base_url(url: &str) -> Result<String, String> {
+    extract_host_port(url)?;
+    Ok(url.trim().trim_end_matches('/').to_string())
+}
+
+pub fn validate_provider_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty() || id.len() > 48 {
+        return Err("Provider ID must be 1-48 characters".into());
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Provider ID may only contain a-z, 0-9, '-' and '_'".into());
+    }
+    Ok(id)
+}
+
+pub fn validate_cli_bin(raw: &str) -> Result<String, String> {
+    let bin = raw.trim();
+    if bin.is_empty() || bin.len() > 32 {
+        return Err("CLI binary name must be 1-32 characters".into());
+    }
+    if !bin
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("CLI binary name cannot contain paths or shell characters".into());
+    }
+    Ok(bin.to_string())
+}
+
+pub fn validate_secret_ref(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 64 {
+        return Err("Secret name must be 1-64 characters".into());
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err("Secret name may only contain letters, digits, '_', '-', '.'".into());
+    }
+    let lower = name.to_ascii_lowercase();
+    for bad in ["sk-", "sk_", "ghp_", "gho_", "aiza", "akia", "xox", "nvapi-", "bearer"] {
+        if lower.contains(bad) {
+            return Err("Secret name must be a Vault key ID, not a raw API key".into());
+        }
+    }
+    Ok(name.to_string())
+}
+
+fn validate_env_var(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 64 {
+        return Err("Environment variable name must be 1-64 characters".into());
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err("Environment variable name must use A-Z, 0-9, and '_'".into());
+    }
+    Ok(name.to_string())
+}
+
+fn cli_on_path(bin: &str) -> bool {
+    let Ok(valid) = validate_cli_bin(bin) else {
+        return false;
+    };
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(&valid);
+        if candidate.is_file() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["exe", "cmd", "bat"] {
+                if dir.join(format!("{valid}.{ext}")).is_file() {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
+/// Safe existence-only check for known subscription CLI auth files (never reads content).
+fn auth_file_exists(cli_bin: Option<&str>) -> bool {
+    let Some(bin) = cli_bin else { return false };
+    let Some(home) = dirs::home_dir() else { return false };
+    let candidates: Vec<PathBuf> = match bin {
+        "claude" => vec![
+            home.join(".claude").join(".credentials.json"),
+            home.join(".claude.json"),
+        ],
+        "codex" => vec![home.join(".codex").join("auth.json")],
+        "gemini" => vec![
+            home.join(".gemini").join("oauth_creds.json"),
+            home.join(".gemini").join("settings.json"),
+        ],
+        "opencode" => vec![
+            home.join(".local").join("share").join("opencode").join("auth.json"),
+            home.join(".config").join("opencode").join("opencode.json"),
+        ],
+        _ => Vec::new(),
+    };
+    candidates.iter().any(|p| p.is_file())
+}
+
+fn load_store() -> ProvidersStore {
+    let Ok(path) = providers_path() else {
+        return ProvidersStore::default();
+    };
+    if !path.exists() {
+        return ProvidersStore::default();
+    }
+    read_json_capped(&path, MAX_PROVIDERS_JSON_BYTES, serde_json::json!({}))
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+fn save_store(store: &ProvidersStore) -> Result<(), String> {
+    let path = providers_path()?;
+    let value = serde_json::to_value(store).map_err(|e| format!("Serialize providers error: {e}"))?;
+    write_json_atomic(&path, &value, MAX_PROVIDERS_JSON_BYTES)
+}
+
+fn merged_configs(store: &ProvidersStore) -> Vec<ProviderConfig> {
+    let mut list = default_providers();
+    for custom in &store.custom_providers {
+        list.push(custom.clone());
+    }
+    for item in &mut list {
+        if let Some(flag) = store.overrides.get(&item.id) {
+            item.enabled = *flag;
+        }
+    }
+    list
+}
+
+fn status_from_config(cfg: ProviderConfig, vault_names: &HashSet<String>) -> ProviderStatus {
+    let cli_installed = cfg.cli_bin.as_deref().map(cli_on_path).unwrap_or(false);
+    let vault_key_present = cfg
+        .secret_name
+        .as_deref()
+        .map(|name| vault_names.contains(name))
+        .unwrap_or(false);
+    let env_var_present = cfg
+        .env_var
+        .as_deref()
+        .map(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false))
+        .unwrap_or(false);
+    let auth_file_present = auth_file_exists(cfg.cli_bin.as_deref());
+
+    let (ready, status_summary) = match cfg.auth_method {
+        AuthMethod::Subscription | AuthMethod::Oauth => {
+            if cli_installed && (auth_file_present || env_var_present) {
+                (true, "CLI ready & signed in".into())
+            } else if cli_installed {
+                (false, "CLI installed — run login command".into())
+            } else if env_var_present {
+                (true, "API env var detected".into())
+            } else {
+                (false, "CLI not found on PATH".into())
+            }
+        }
+        AuthMethod::ApiKey => {
+            if vault_key_present {
+                (true, "API key saved in Vault".into())
+            } else if env_var_present {
+                (true, "API key detected in env".into())
+            } else {
+                (false, "Add API key to enable".into())
+            }
+        }
+        AuthMethod::Local => {
+            if cli_installed {
+                (true, "Local runtime detected — click Test".into())
+            } else {
+                (false, "Local endpoint — click Test to probe".into())
+            }
+        }
+    };
+
+    ProviderStatus {
+        id: cfg.id,
+        label: cfg.label,
+        auth_method: cfg.auth_method,
+        base_url: cfg.base_url,
+        cli_bin: cfg.cli_bin,
+        secret_name: cfg.secret_name,
+        env_var: cfg.env_var,
+        login_command: cfg.login_command,
+        model_hint: cfg.model_hint,
+        enabled: cfg.enabled,
+        custom: cfg.custom,
+        cli_installed,
+        vault_key_present,
+        env_var_present,
+        auth_file_present,
+        ready,
+        status_summary,
+    }
+}
+
+fn find_provider(store: &ProvidersStore, id: &str) -> Result<ProviderConfig, String> {
+    let target = id.trim().to_ascii_lowercase();
+    merged_configs(store)
+        .into_iter()
+        .find(|p| p.id == target)
+        .ok_or_else(|| format!("Unknown provider '{id}'"))
+}
+
+fn probe_loopback_url(url: &str) -> ProviderProbeResult {
+    let (_scheme, host, port) = match extract_host_port(url) {
+        Ok(parts) => parts,
+        Err(err) => {
+            return ProviderProbeResult {
+                id: String::new(),
+                ok: false,
+                kind: "local-tcp",
+                summary: err,
+            };
+        }
+    };
+    let clean_host = host.trim_matches(['[', ']']);
+    let addr_str = format!("{clean_host}:{port}");
+    let mut addrs = match addr_str.to_socket_addrs() {
+        Ok(iter) => iter,
+        Err(err) => {
+            return ProviderProbeResult {
+                id: String::new(),
+                ok: false,
+                kind: "local-tcp",
+                summary: format!("Resolve failed: {err}"),
+            };
+        }
+    };
+    let Some(sock) = addrs.next() else {
+        return ProviderProbeResult {
+            id: String::new(),
+            ok: false,
+            kind: "local-tcp",
+            summary: "No loopback address resolved".into(),
+        };
+    };
+    match TcpStream::connect_timeout(&sock, Duration::from_millis(500)) {
+        Ok(_) => ProviderProbeResult {
+            id: String::new(),
+            ok: true,
+            kind: "local-tcp",
+            summary: format!("Reachable at {host}:{port}"),
+        },
+        Err(_) => ProviderProbeResult {
+            id: String::new(),
+            ok: false,
+            kind: "local-tcp",
+            summary: format!("Not listening on {host}:{port}"),
+        },
+    }
+}
+
+fn normalize_custom_input(input: CustomProviderInput) -> Result<ProviderConfig, String> {
+    let id = validate_provider_id(&input.id)?;
+    let builtin_ids: HashSet<String> = default_providers().into_iter().map(|p| p.id).collect();
+    if builtin_ids.contains(&id) {
+        return Err(format!("Provider ID '{id}' is reserved for a built-in provider"));
+    }
+    let label = input.label.trim();
+    if label.is_empty() || label.len() > 64 {
+        return Err("Label must be 1-64 characters".into());
+    }
+    let base_url = match input.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(url) => Some(validate_base_url(url)?),
+        None => None,
+    };
+    let cli_bin = match input.cli_bin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(bin) => Some(validate_cli_bin(bin)?),
+        None => None,
+    };
+    let secret_name = match input.secret_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sec) => Some(validate_secret_ref(sec)?),
+        None if input.auth_method == AuthMethod::ApiKey => Some(format!("provider_{id}_api_key")),
+        None => None,
+    };
+    let env_var = match input.env_var.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ev) => Some(validate_env_var(ev)?),
+        None => None,
+    };
+    let login_command = input
+        .login_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 96 && !s.bytes().any(|b| matches!(b, b';' | b'&' | b'|' | b'`' | b'$' | b'>' | b'<')))
+        .map(ToString::to_string);
+    let model_hint = input
+        .model_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 80)
+        .map(ToString::to_string);
+
+    match input.auth_method {
+        AuthMethod::ApiKey | AuthMethod::Local if base_url.is_none() => {
+            return Err("Base URL is required for API key and local providers".into());
+        }
+        AuthMethod::Subscription | AuthMethod::Oauth if cli_bin.is_none() => {
+            return Err("CLI binary name is required for subscription and OAuth providers".into());
+        }
+        _ => {}
+    }
+
+    Ok(ProviderConfig {
+        id,
+        label: label.to_string(),
+        auth_method: input.auth_method,
+        base_url,
+        cli_bin,
+        secret_name,
+        env_var,
+        login_command,
+        model_hint,
+        enabled: true,
+        custom: true,
+    })
+}
+
+#[tauri::command]
+pub fn providers_list(
+    lock: State<'_, ProvidersLock>,
+    vault_lock: State<'_, SecretVaultLock>,
+) -> Result<Vec<ProviderStatus>, String> {
+    let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+    let vault_names = {
+        let _v = vault_lock.0.lock().map_err(|_| "vault lock poisoned")?;
+        present_secret_names().unwrap_or_default()
+    };
+    let store = load_store();
+    Ok(merged_configs(&store)
+        .into_iter()
+        .map(|cfg| status_from_config(cfg, &vault_names))
+        .collect())
+}
+
+#[tauri::command]
+pub fn providers_set_api_key(
+    lock: State<'_, ProvidersLock>,
+    vault_lock: State<'_, SecretVaultLock>,
+    id: String,
+    api_key: String,
+) -> Result<ProviderStatus, String> {
+    let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+    let store = load_store();
+    let cfg = find_provider(&store, &id)?;
+    let secret_name = cfg
+        .secret_name
+        .clone()
+        .unwrap_or_else(|| format!("provider_{}_api_key", cfg.id));
+    let key_trimmed = api_key.trim();
+    if key_trimmed.is_empty() {
+        return Err("API key cannot be empty".into());
+    }
+    let vault_names = {
+        let _v = vault_lock.0.lock().map_err(|_| "vault lock poisoned")?;
+        write_secret_internal(&secret_name, key_trimmed)?;
+        present_secret_names().unwrap_or_default()
+    };
+    Ok(status_from_config(cfg, &vault_names))
+}
+
+#[tauri::command]
+pub fn providers_toggle(
+    lock: State<'_, ProvidersLock>,
+    vault_lock: State<'_, SecretVaultLock>,
+    id: String,
+    enabled: bool,
+) -> Result<ProviderStatus, String> {
+    let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+    let mut store = load_store();
+    let mut cfg = find_provider(&store, &id)?;
+    cfg.enabled = enabled;
+    store.overrides.insert(cfg.id.clone(), enabled);
+    save_store(&store)?;
+    let vault_names = {
+        let _v = vault_lock.0.lock().map_err(|_| "vault lock poisoned")?;
+        present_secret_names().unwrap_or_default()
+    };
+    Ok(status_from_config(cfg, &vault_names))
+}
+
+#[tauri::command]
+pub fn providers_upsert_custom(
+    lock: State<'_, ProvidersLock>,
+    vault_lock: State<'_, SecretVaultLock>,
+    input: CustomProviderInput,
+) -> Result<ProviderStatus, String> {
+    let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+    let cfg = normalize_custom_input(input)?;
+    let mut store = load_store();
+    if let Some(pos) = store.custom_providers.iter().position(|p| p.id == cfg.id) {
+        store.custom_providers[pos] = cfg.clone();
+    } else {
+        if store.custom_providers.len() >= MAX_CUSTOM_PROVIDERS {
+            return Err("Custom provider limit reached (32)".into());
+        }
+        store.custom_providers.push(cfg.clone());
+    }
+    save_store(&store)?;
+    let vault_names = {
+        let _v = vault_lock.0.lock().map_err(|_| "vault lock poisoned")?;
+        present_secret_names().unwrap_or_default()
+    };
+    Ok(status_from_config(cfg, &vault_names))
+}
+
+#[tauri::command]
+pub fn providers_remove_custom(
+    lock: State<'_, ProvidersLock>,
+    id: String,
+) -> Result<bool, String> {
+    let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+    let target = id.trim().to_ascii_lowercase();
+    let mut store = load_store();
+    let before = store.custom_providers.len();
+    store.custom_providers.retain(|p| p.id != target);
+    store.overrides.remove(&target);
+    let removed = store.custom_providers.len() < before;
+    if removed {
+        save_store(&store)?;
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn providers_test(
+    lock: State<'_, ProvidersLock>,
+    vault_lock: State<'_, SecretVaultLock>,
+    id: String,
+) -> Result<ProviderProbeResult, String> {
+    let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+    let store = load_store();
+    let cfg = find_provider(&store, &id)?;
+    let vault_names = {
+        let _v = vault_lock.0.lock().map_err(|_| "vault lock poisoned")?;
+        present_secret_names().unwrap_or_default()
+    };
+    let status = status_from_config(cfg.clone(), &vault_names);
+    let mut result = match cfg.auth_method {
+        AuthMethod::Local => {
+            if let Some(url) = cfg.base_url.as_deref() {
+                if let Ok((_, host, _)) = extract_host_port(url) {
+                    if is_loopback_host(&host) {
+                        probe_loopback_url(url)
+                    } else {
+                        ProviderProbeResult {
+                            id: cfg.id.clone(),
+                            ok: false,
+                            kind: "local-tcp",
+                            summary: "TCP probe only runs on loopback addresses".into(),
+                        }
+                    }
+                } else {
+                    ProviderProbeResult {
+                        id: cfg.id.clone(),
+                        ok: false,
+                        kind: "local-tcp",
+                        summary: "Invalid base URL".into(),
+                    }
+                }
+            } else {
+                ProviderProbeResult {
+                    id: cfg.id.clone(),
+                    ok: false,
+                    kind: "local-tcp",
+                    summary: "No base URL configured".into(),
+                }
+            }
+        }
+        AuthMethod::Subscription | AuthMethod::Oauth => ProviderProbeResult {
+            id: cfg.id.clone(),
+            ok: status.ready,
+            kind: "cli-auth",
+            summary: status.status_summary,
+        },
+        AuthMethod::ApiKey => {
+            let url_ok = cfg.base_url.as_deref().map(|u| validate_base_url(u).is_ok()).unwrap_or(false);
+            let ok = status.ready && url_ok;
+            let summary = if ok {
+                "Vault/env key present and HTTPS endpoint valid".into()
+            } else if !url_ok {
+                "Invalid endpoint URL".into()
+            } else {
+                "Missing API key in Vault or environment".into()
+            };
+            ProviderProbeResult {
+                id: cfg.id.clone(),
+                ok,
+                kind: "vault-key",
+                summary,
+            }
+        }
+    };
+    result.id = cfg.id;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_url_allows_https_and_loopback_http_only() {
+        assert_eq!(
+            validate_base_url("https://api.openai.com/v1/").unwrap(),
+            "https://api.openai.com/v1"
+        );
+        assert_eq!(
+            validate_base_url("http://127.0.0.1:11434/v1").unwrap(),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert!(validate_base_url("http://localhost:1234/v1").is_ok());
+        assert!(validate_base_url("http://[::1]:11434/v1").is_ok());
+        assert!(validate_base_url("http://api.openai.com/v1").is_err());
+        assert!(validate_base_url("https://user:pass@api.openai.com/v1").is_err());
+        assert!(validate_base_url("ftp://example.com").is_err());
+    }
+
+    #[test]
+    fn secret_ref_rejects_raw_api_keys() {
+        assert!(validate_secret_ref("anthropic_api_key").is_ok());
+        assert!(validate_secret_ref("provider_my_llm_api_key").is_ok());
+        assert!(validate_secret_ref("sk-proj-1234567890").is_err());
+        assert!(validate_secret_ref("ghp_1234567890").is_err());
+        assert!(validate_secret_ref("has spaces").is_err());
+    }
+
+    #[test]
+    fn cli_bin_blocks_paths_and_shell_metachars() {
+        assert_eq!(validate_cli_bin("claude").unwrap(), "claude");
+        assert!(validate_cli_bin("/bin/sh").is_err());
+        assert!(validate_cli_bin("claude;whoami").is_err());
+        assert!(validate_cli_bin("codex && id").is_err());
+    }
+
+    #[test]
+    fn normalize_custom_provider_validates_and_never_stores_keys() {
+        let cfg = normalize_custom_input(CustomProviderInput {
+            id: "deepseek-api".into(),
+            label: "DeepSeek API".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://api.deepseek.com/v1".into()),
+            cli_bin: None,
+            secret_name: None,
+            env_var: Some("DEEPSEEK_API_KEY".into()),
+            login_command: None,
+            model_hint: Some("deepseek-chat".into()),
+        })
+        .unwrap();
+        assert_eq!(cfg.secret_name.as_deref(), Some("provider_deepseek-api_api_key"));
+        assert!(cfg.custom);
+
+        let serialized = serde_json::to_string(&cfg).unwrap();
+        assert!(!serialized.contains("sk-"));
+    }
+
+    #[test]
+    fn custom_provider_rejects_builtin_id_collision() {
+        let err = normalize_custom_input(CustomProviderInput {
+            id: "openai-api".into(),
+            label: "Fake".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://example.com/v1".into()),
+            cli_bin: None,
+            secret_name: None,
+            env_var: None,
+            login_command: None,
+            model_hint: None,
+        })
+        .unwrap_err();
+        assert!(err.contains("reserved"));
+    }
+}

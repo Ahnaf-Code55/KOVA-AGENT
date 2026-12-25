@@ -11,6 +11,10 @@ import {
 } from '../gitReplay';
 import type { CheckpointDiff, GitDiffSummary, ReplayDocument } from '../gitReplay';
 import './diagnostics.css';
+import './ops.css';
+import './ops-v1.css';
+import { Icon } from './work-icons';
+import OpsPreviewGrid from './OpsPreviewGrid';
 
 type Checkpoint = { id: string; commit: string; label: string; createdAt: number };
 export default function Checkpoints() {
@@ -147,14 +151,44 @@ export default function Checkpoints() {
       setReplayBusy(false);
     }
   }
-  return <main className="kova-diagnostics kova-settings">
-    <header className="settings-heading"><div><h1>Checkpoints</h1><p>Save and restore tracked repository changes</p></div></header>
-    <p className="settings-warning">Snapshots include tracked changes only. Restoring resets the index to the snapshot, removes tracked files added since the snapshot, and aborts on untracked or ignored file collisions. HEAD is left intact. Review the working tree afterwards.</p>
-    {!available && <p role="status">Available in the Tauri desktop app.</p>}
-    <section><h2>Repository</h2><div className="settings-form"><label>Repository path <input value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); setTotal(0); setDiff(null); setDiffError(''); }} disabled={busy} /></label>{' '}
-    <button type="button" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>Load checkpoints</button>
-    </div><div className="settings-form"><label>Checkpoint label <input value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy} /></label>{' '}
-    <button className="settings-primary" type="button" disabled={!available || !repoCwd || busy} onClick={() => run('save')}>Save checkpoint</button></div></section>
+  return <main className="kova-diagnostics kova-ops ops-v1">
+    <header>
+      <div>
+        <span className="ops-eyebrow">Operations · Checkpoints</span>
+        <h1>Checkpoints</h1>
+        <p>Save and restore tracked repository changes stored safely in Git refs.</p>
+      </div>
+      <button type="button" className="ops-btn" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>
+        <Icon name="activity" size={15} />
+        Refresh
+      </button>
+    </header>
+    {!available ? <OpsPreviewGrid
+      message="Open the Tauri desktop app to save, inspect, diff, and restore Git-backed checkpoints."
+      note="Snapshots include tracked changes only. Restoring resets the index to the snapshot, removes tracked files added since the snapshot, and aborts on untracked or ignored file collisions. HEAD is left intact. Review the working tree afterwards."
+      capabilities={[
+        { icon: 'check-circle', title: 'Save snapshot', description: 'Record tracked working-tree changes with an optional label without moving HEAD.', command: 'checkpoint_save' },
+        { icon: 'list', title: 'List checkpoints', description: 'Browse saved repository snapshots ordered newest first from Git refs.', command: 'checkpoint_list' },
+        { icon: 'file-text', title: 'Inspect diffs', description: 'Review tracked file changes cleanly before applying a rollback snapshot.', command: 'checkpoint_diff' },
+        { icon: 'branch', title: 'Safe restore', description: 'Restore tracked files with collision guards and confirmation prompt.', command: 'checkpoint_restore' },
+      ]}
+    /> : <>
+      <div className="ops-info-banner">
+        <Icon name="shield" size={14} strokeWidth={1.7} />
+        <p>Snapshots include tracked changes only. Restoring resets the index to the snapshot, removes tracked files added since the snapshot, and aborts on untracked or ignored file collisions. HEAD is left intact. Review the working tree afterwards.</p>
+      </div>
+      <section className="ops-form-panel">
+        <h2>Repository</h2>
+        <div className="ops-form-row">
+          <label>Repository path <input placeholder="/path/to/repository" value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); setTotal(0); setDiff(null); setDiffError(''); }} disabled={busy} /></label>
+          <button type="button" className="ops-btn" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>Load checkpoints</button>
+        </div>
+        <div className="ops-form-row">
+          <label>Checkpoint label <input placeholder="before-refactor" value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy} /></label>
+          <button className="kova-ops-primary" type="button" disabled={!available || !repoCwd || busy} onClick={() => run('save')}>Save checkpoint</button>
+        </div>
+      </section>
+    </>}
     {message && (failed ? <div role="alert">{message}{' '}
       <button type="button" disabled={busy || !repoCwd} onClick={() => void run('list')}>Retry checkpoint list</button>
     </div> : <p role="status">{message}</p>)}

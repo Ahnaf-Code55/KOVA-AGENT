@@ -28,7 +28,11 @@ import type {
   RunnerRetryPlan,
   RunnerStartResult,
 } from '../harnessOrchestration';
+import './diagnostics.css';
 import './ops.css';
+import './ops-v1.css';
+import { Icon } from './work-icons';
+import OpsPreviewGrid from './OpsPreviewGrid';
 
 type Worktree = { taskId: string; path: string; branch: string };
 type Check = { name: string; ok: boolean; summary: string };
@@ -502,9 +506,36 @@ export default function HarnessTools() {
       }
     });
   }
-  if (!isTauri()) return <main className="kova-diagnostics"><h1>Harness tools</h1><p role="status">Open the desktop app to manage repositories and skill drafts.</p></main>;
-  return <main className="kova-diagnostics">
-    <header className="settings-heading"><div><h1>Harness tools</h1><p>Manage trusted repositories, worktrees, orchestration, leases and handoffs.</p></div></header>
+  if (!isTauri()) return <main className="kova-diagnostics kova-ops ops-v1">
+    <header>
+      <div>
+        <span className="ops-eyebrow">Operations · Harness</span>
+        <h1>Harness tools</h1>
+        <p>Manage trusted repositories, worktrees, orchestration, leases and handoffs.</p>
+      </div>
+      <button type="button" className="ops-btn" disabled>
+        <Icon name="activity" size={15} />
+        Refresh
+      </button>
+    </header>
+    <OpsPreviewGrid
+      message="Open the Tauri desktop app to manage trusted repositories, worktrees, orchestration, leases and handoffs."
+      capabilities={[
+        { icon: 'shield', title: 'Trusted repositories', description: 'Register canonical local repo paths before permitting mutating harness operations.', command: 'harness_trusted_repo_add' },
+        { icon: 'branch', title: 'Worktree isolation', description: 'Create and safely remove task worktrees with dirty-worktree protection.', command: 'harness_worktree_create' },
+        { icon: 'check-circle', title: 'Safety verification', description: 'Run repository verification checks and inspect pass/fail summaries.', command: 'harness_verify' },
+        { icon: 'file-text', title: 'Skill drafts', description: 'Review, edit, and promote reusable markdown skill drafts generated from wins.', command: 'skill_draft_list' },
+      ]}
+    />
+  </main>;
+  return <main className="kova-diagnostics kova-ops ops-v1">
+    <header>
+      <div>
+        <span className="ops-eyebrow">Operations · Harness</span>
+        <h1>Harness tools</h1>
+        <p>Manage trusted repositories, worktrees, orchestration, leases and handoffs.</p>
+      </div>
+    </header>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     <section className="kova-ops-panel"><h2>Trusted repositories</h2>
       <form className="settings-form" onSubmit={submitRepo}>

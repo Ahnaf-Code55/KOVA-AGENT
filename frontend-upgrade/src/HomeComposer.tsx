@@ -24,18 +24,22 @@ const sources = [
   { key: 'web', name: 'Web search', description: 'Mention a web search request', icon: Globe02Icon },
 ];
 const models = [
-  { key: 'nova-3', name: 'Nova 3', tag: 'Preview' },
-  { key: 'nova-mini', name: 'Nova Mini', tag: 'Preview' },
+  { key: 'claude-sub', name: 'Claude CLI', tag: 'Subscription' },
+  { key: 'codex-sub', name: 'Codex CLI', tag: 'Subscription' },
+  { key: 'gemini-sub', name: 'Gemini CLI', tag: 'OAuth' },
+  { key: 'opencode-sub', name: 'OpenCode CLI', tag: 'Subscription' },
 ];
 const promptCommands = commands.map(page => ({ key: commandName(page).slice(1), name: commandName(page), description: page }));
 
-export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, onModelChange, onEffortChange }: {
+export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, onModelChange, onProviderChange, onEffortChange, onStartSession }: {
   draft: string;
   setDraft: (value: string) => void;
   onNavigate: (page: string) => void;
   onHideBot?: () => void;
   onModelChange?: (name: string) => void;
+  onProviderChange?: (id: string) => void;
   onEffortChange?: (effort: string) => void;
+  onStartSession?: (message: string) => void;
 }) {
   const file = useRef<HTMLInputElement>(null);
   const fileResult = useRef<((name?: string) => void) | null>(null);
@@ -111,6 +115,11 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
       return false;
     }
     setNotice('');
+    if (onStartSession) {
+      onStartSession(message);
+      setDraft('');
+      return true;
+    }
     setDraft(message);
     onNavigate('Recent');
     return true;
@@ -123,10 +132,10 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
       sources={sources} commands={promptCommands} models={models} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       onSend={(text, detail) => send(text, detail.attachments)} onAttach={attach}
       onDictate={dictate} onStopDictate={() => speech.current?.stop()}
-      onModelChange={model => onModelChange?.(model.name)}
+      onModelChange={model => { onModelChange?.(model.name); onProviderChange?.(model.key); }}
       onEffortChange={effort => onEffortChange?.(effort)}
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
-      sparkColor="var(--accent)" sparkBoost={1.35} width={560} radius={22} maxRows={5}
+      sparkColor="var(--accent)" sparkBoost={1.35} width={540} radius={18} maxRows={5}
       morphDuration={280} squash={0.18} tilt={10} pressScale={0.93} />
     {notice && <p className="composer-notice" role="status">{notice}</p>}
   </div>;

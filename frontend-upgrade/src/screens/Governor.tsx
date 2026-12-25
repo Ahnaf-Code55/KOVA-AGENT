@@ -54,6 +54,7 @@ import {
 } from '../schedulerUi';
 import type { ParsedSchedule, ScheduledMission } from '../schedulerUi';
 import { Icon } from './work-icons';
+import OpsPreviewGrid from './OpsPreviewGrid';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -719,7 +720,17 @@ export default function Governor() {
       </button>
     </header>
 
-    {!available ? <p role="status" className="ops-notice">Open the Tauri desktop app to inspect live harness breakers, budgets, router config, and local CLIs.</p> : <>
+    {!available ? <OpsPreviewGrid
+      message="Open the Tauri desktop app to inspect live harness breakers, budget limits, router config, and local CLIs."
+      capabilities={[
+        { icon: 'shield', title: 'Agent circuit breakers', description: 'Track open, half-open, and closed breakers per agent with failure counts and resets.', command: 'harness_breaker_status' },
+        { icon: 'activity', title: 'Budget preflight limits', description: 'Enforce max turns, max minutes, and spend ceilings before launching runs.', command: 'harness_budget_read' },
+        { icon: 'branch', title: 'Smart Model Router', description: 'Configure task-tier routing rules backed by Vault-stored provider key names.', command: 'router_health_stats' },
+        { icon: 'layers', title: 'Harness² agent cards', description: 'Review per-agent roles, guardrails, and runtime retry policies.', command: 'harness_agents' },
+        { icon: 'calendar', title: 'Scheduled routines', description: 'Manage cron schedules and preview upcoming trigger times locally.', command: 'scheduler_list' },
+        { icon: 'folder', title: 'Local CLI readiness', description: 'Probe installed coding CLIs and confirm executable availability.', command: 'cli_status' },
+      ]}
+    /> : <>
       <section className="kova-ops-panel" aria-labelledby="gov-breakers-heading">
         <div className="kova-ops-head">
           <h2 id="gov-breakers-heading">Agent circuit breakers</h2>

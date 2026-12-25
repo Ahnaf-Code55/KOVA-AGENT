@@ -289,8 +289,8 @@ export default function LiveDashboard() {
     </header>
     {!available && <p role="status" className="live-preview-note"><Icon name="board" size={16} />
       Browser preview · Sample data. Open the desktop app for live harness activity.</p>}
-    <MagicBento className="live-metric-bento" columns={4} rowHeight={200} gap={12} radius={20}
-      theme="light" glowColor="#5779c8" enableBorderGlow enableSpotlight spotlightRadius={300}
+    <MagicBento className="live-metric-bento" columns={4} rowHeight={164} gap={12} radius={14}
+      theme="dark" glowColor="#5b8cff" enableBorderGlow enableSpotlight spotlightRadius={260}
       enableStars={false} enableTilt={false} enableMagnetism={false} clickEffect textAutoHide intro
       items={[
         { content: <MetricCard icon="activity" label="Event stream" value={connection} tone={connection === 'Connected' ? 'good' : undefined}
