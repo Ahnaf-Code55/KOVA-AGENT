@@ -74,8 +74,9 @@ export default function LiveDashboard() {
     setBufferedCount(0);
     setDroppedEvents(0);
     eventBuffer.current.clear();
-    invoke<StreamStatus>('event_stream_start').then(status => {
+    invoke<unknown>('event_stream_start').then(raw => {
       if (!active) return;
+      const status = parseEventStreamStatus(raw);
       if (!status.running || status.url !== 'http://127.0.0.1:48125/events') {
         throw new Error('The event stream is not available at the expected local address.');
       }
@@ -149,10 +150,13 @@ export default function LiveDashboard() {
     if (!available) return;
     let alive = true;
     const checkStatus = () => {
-      invoke<{ running?: boolean }>('event_stream_status')
-        .then(status => {
+      invoke<unknown>('event_stream_status')
+        .then(statusRaw => {
           if (!alive) return;
-          const stopped = status?.running === false;
+          const status = parseEventStreamStatus(statusRaw);
+          setSubscribers(status.subscribers);
+          setDroppedEvents(status.droppedEvents);
+          const stopped = !status.running;
           setStreamStoppedAlert(stopped);
           if (stopped) {
             setConnection('Disconnected');
