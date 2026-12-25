@@ -17,6 +17,56 @@ use tauri::State;
 const MAX_JOBS_LIST: usize = 200;
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_PROMPT_CHARS: usize = 4096;
+const MAX_WEBHOOK_LABELS: usize = 32;
+const MAX_LABEL_CHARS: usize = 64;
+
+fn bound_labels(labels: Vec<String>) -> Vec<String> {
+    labels
+        .into_iter()
+        .take(MAX_WEBHOOK_LABELS)
+        .map(|s| {
+            s.trim()
+                .chars()
+                .take(MAX_LABEL_CHARS)
+                .collect::<String>()
+                .to_ascii_lowercase()
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn prepare_webhook_job(
+    workspace_id: &str,
+    issue_number: u64,
+    title: &str,
+    body: &str,
+    labels: Vec<String>,
+    allowed_labels: Option<Vec<String>>,
+) -> Result<Option<(String, String, i32)>, String> {
+    if !valid_ws_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let allow = bound_labels(allowed_labels.unwrap_or_else(|| vec!["kova-auto".to_string()]));
+    let clean_labels = bound_labels(labels);
+    if !clean_labels.iter().any(|l| allow.contains(l)) {
+        return Ok(None);
+    }
+    let priority = if clean_labels
+        .iter()
+        .any(|l| l == "bug" || l == "critical")
+    {
+        20
+    } else {
+        80
+    };
+    let bounded_title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
+    let job_title: String = format!("#{issue_number}: {bounded_title}")
+        .chars()
+        .take(MAX_TITLE_CHARS)
+        .collect();
+    let bounded_body: String = body.trim().chars().take(MAX_PROMPT_CHARS).collect();
+    Ok(Some((job_title, bounded_body, priority)))
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -391,29 +441,19 @@ pub fn job_enqueue_from_webhook(
     labels: Vec<String>,
     allowed_labels: Option<Vec<String>>,
 ) -> Result<Option<WorkerJob>, String> {
-    let allow: Vec<String> = allowed_labels
-        .unwrap_or_else(|| vec!["kova-auto".to_string()])
-        .into_iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let matched = labels
-        .iter()
-        .any(|l| allow.contains(&l.trim().to_ascii_lowercase()));
-    if !matched {
+    let Some((job_title, bounded_body, priority)) = prepare_webhook_job(
+        &workspace_id,
+        issue_number,
+        &title,
+        &body,
+        labels,
+        allowed_labels,
+    )?
+    else {
         return Ok(None);
-    }
-    let priority = if labels
-        .iter()
-        .any(|l| l.eq_ignore_ascii_case("bug") || l.eq_ignore_ascii_case("critical"))
-    {
-        20
-    } else {
-        80
     };
-    let job_title = format!("#{issue_number}: {}", title.trim());
     let routed = crate::router::route_task_internal(crate::router::RouteRequest {
-        prompt: format!("{job_title}\n{}", body.trim()),
+        prompt: format!("{job_title}\n{bounded_body}"),
         file_count: 2,
         estimated_tokens: 6_000,
         previous_failures: 0,
@@ -427,7 +467,7 @@ pub fn job_enqueue_from_webhook(
         &conn,
         &workspace_id,
         &job_title,
-        body.trim(),
+        &bounded_body,
         priority,
         2,
         routed.as_deref(),
@@ -522,5 +562,39 @@ mod tests {
         // Invalid workspace ids are rejected outright.
         assert!(complete_in_conn(&conn, "", job.id).is_err());
         assert!(cancel_in_conn(&conn, "../evil", job.id).is_err());
+    }
+
+    #[test]
+    fn webhook_job_prep_bounds_payloads_and_honors_allowlist() {
+        // Invalid workspace rejected before routing/enqueue.
+        assert!(prepare_webhook_job("../bad", 1, "t", "b", vec!["kova-auto".into()], None).is_err());
+
+        // Blank override drops everything cleanly.
+        assert!(
+            prepare_webhook_job("company", 2, "t", "b", vec!["kova-auto".into()], Some(vec!["".into()]))
+                .unwrap()
+                .is_none()
+        );
+
+        // Oversized title, body, and >32 labels are bounded deterministically.
+        let mut many_labels: Vec<String> = (0..40).map(|i| format!("lbl-{i}")).collect();
+        many_labels.push("kova-auto".into()); // index 40 -> past MAX_WEBHOOK_LABELS (32)
+        assert!(prepare_webhook_job("company", 3, "t", "b", many_labels, None).unwrap().is_none());
+
+        let huge_title = "T".repeat(1_000);
+        let huge_body = "B".repeat(20_000);
+        let (job_title, job_body, prio) = prepare_webhook_job(
+            "company",
+            42,
+            &huge_title,
+            &huge_body,
+            vec!["  KOVA-AUTO  ".into(), "Bug".into()],
+            None,
+        )
+        .unwrap()
+        .expect("should match");
+        assert_eq!(prio, 20);
+        assert_eq!(job_title.chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(job_body.chars().count(), MAX_PROMPT_CHARS);
     }
 }
