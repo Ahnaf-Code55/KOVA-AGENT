@@ -71,9 +71,12 @@ pub struct RelayStatus {
     pub total_messages: usize,
 }
 
-/// Opaque federation envelope contract (#102). Wire-level AEAD encryption is
-/// intentionally handled separately with a standard audited crate; this struct
-/// only models the non-crypto admission boundary.
+/// Wire type for the E2E federation envelope (#102, delivered by #246).
+///
+/// AEAD is XChaCha20-Poly1305 from the audited `chacha20poly1305` crate (see
+/// `encrypt_envelope_with_key` / `decrypt_envelope_with_key`); this struct is
+/// only the serialized envelope that travels over HTTP/relay — ciphertext and
+/// metadata, never plaintext or key bytes.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EncryptedEnvelope {
