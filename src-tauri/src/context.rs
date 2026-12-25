@@ -25,6 +25,7 @@ const MAX_SLICE_BYTES: usize = 64 * 1024;
 const MAX_SEARCH_HITS: usize = 30;
 const MAX_SEARCH_QUERY_CHARS: usize = 128;
 const MAX_WALK_FILES: usize = 1200;
+const MAX_RELATED_FILES: usize = 30;
 
 fn resolve_repo(repo_cwd: Option<String>) -> Result<PathBuf, String> {
     let candidate = if let Some(ref raw) = repo_cwd {
@@ -215,11 +216,94 @@ fn write_cached_map(cache_path: &Path, fingerprint: &str, result: &RepoMapResult
     let _ = fs::remove_file(&tmp);
 }
 
+/// Computes PageRank-like centrality scores (Aider-style) over the repo's
+/// import graph so the most referenced files appear first inside the byte-capped map.
+fn rank_files_by_import_centrality(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
+    let n = files.len();
+    if n <= 1 {
+        return files.to_vec();
+    }
+    let rel_files: Vec<String> = files
+        .iter()
+        .map(|f| {
+            f.strip_prefix(root)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let idx_by_rel: std::collections::HashMap<&str, usize> = rel_files
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), i))
+        .collect();
+    let known: std::collections::HashSet<String> = rel_files.iter().cloned().collect();
+
+    let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, (abs, rel)) in files.iter().zip(rel_files.iter()).enumerate() {
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(abs) else {
+            continue;
+        };
+        let mut seen = std::collections::HashSet::new();
+        for spec in extract_raw_imports(&content, &ext) {
+            if let Some(dest) = resolve_import_spec(rel, &spec, &known) {
+                if let Some(&j) = idx_by_rel.get(dest.as_str()) {
+                    if j != i && seen.insert(j) {
+                        out_edges[i].push(j);
+                    }
+                }
+            }
+        }
+    }
+
+    // 12 power-iteration steps with damping 0.85 (converges cleanly, < 1ms on typical repos).
+    let d = 0.85_f64;
+    let base = (1.0 - d) / n as f64;
+    let mut scores = vec![1.0 / n as f64; n];
+    for _ in 0..12 {
+        let mut next = vec![base; n];
+        let mut sink_mass = 0.0_f64;
+        for (i, edges) in out_edges.iter().enumerate() {
+            if edges.is_empty() {
+                sink_mass += scores[i];
+            } else {
+                let share = d * scores[i] / edges.len() as f64;
+                for &j in edges {
+                    next[j] += share;
+                }
+            }
+        }
+        let sink_share = d * sink_mass / n as f64;
+        for s in &mut next {
+            *s += sink_share;
+        }
+        scores = next;
+    }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| rel_files[a].cmp(&rel_files[b]))
+    });
+    order.into_iter().map(|i| files[i].clone()).collect()
+}
+
 fn build_repo_map_uncached(root: &Path, files: &[PathBuf], cap: usize) -> RepoMapResult {
+    let ranked = rank_files_by_import_centrality(root, files);
     let mut out = String::new();
     let mut truncated = false;
 
-    for path in files {
+    for path in &ranked {
         let rel = path
             .strip_prefix(root)
             .unwrap_or(path)
@@ -635,6 +719,340 @@ pub fn ox_cache_clear() -> Result<CacheStats, String> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// AST-lite Import / Dependency Graph (`ox_related_files`)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedFilesResult {
+    pub target: String,
+    pub imports: Vec<String>,
+    pub imported_by: Vec<String>,
+    pub transitive: Vec<String>,
+}
+
+fn extract_quoted_specifier(line: &str) -> Option<&str> {
+    for quote in ['\'', '"'] {
+        if let Some(start) = line.find(quote) {
+            let rest = &line[start + 1..];
+            if let Some(end) = rest.find(quote) {
+                return Some(&rest[..end]);
+            }
+        }
+    }
+    None
+}
+
+fn extract_raw_imports(content: &str, ext: &str) -> Vec<String> {
+    let mut specs = Vec::new();
+    for line in content.lines().take(400) {
+        let trimmed = line.trim();
+        match ext {
+            "rs" => {
+                if let Some(rest) = trimmed
+                    .strip_prefix("mod ")
+                    .or_else(|| trimmed.strip_prefix("pub mod "))
+                    .or_else(|| trimmed.strip_prefix("pub(crate) mod "))
+                {
+                    if let Some(name) = rest.strip_suffix(';') {
+                        let ident = name.trim();
+                        if !ident.is_empty()
+                            && ident
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            specs.push(format!("rs-mod:{ident}"));
+                        }
+                    }
+                } else if let Some(rest) = trimmed
+                    .strip_prefix("use crate::")
+                    .or_else(|| trimmed.strip_prefix("pub use crate::"))
+                {
+                    if let Some(seg) = rest.split("::").next() {
+                        let ident = seg.trim_end_matches(';').trim();
+                        if !ident.is_empty()
+                            && ident
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            specs.push(format!("rs-crate:{ident}"));
+                        }
+                    }
+                } else if let Some(rest) = trimmed.strip_prefix("use super::") {
+                    if let Some(seg) = rest.split("::").next() {
+                        let ident = seg.trim_end_matches(';').trim();
+                        if !ident.is_empty()
+                            && ident
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            specs.push(format!("rs-mod:{ident}"));
+                        }
+                    }
+                }
+            }
+            "ts" | "tsx" | "js" | "jsx" => {
+                let is_import_export = (trimmed.starts_with("import ")
+                    || trimmed.starts_with("export "))
+                    && trimmed.contains(" from ");
+                if is_import_export || trimmed.starts_with("import ") {
+                    if let Some(spec) = extract_quoted_specifier(trimmed) {
+                        if spec.starts_with('.') {
+                            specs.push(spec.to_string());
+                        }
+                    }
+                } else if let Some(idx) = trimmed.find("require(") {
+                    if let Some(spec) = extract_quoted_specifier(&trimmed[idx + 8..]) {
+                        if spec.starts_with('.') {
+                            specs.push(spec.to_string());
+                        }
+                    }
+                }
+            }
+            "py" => {
+                if let Some(rest) = trimmed.strip_prefix("from ") {
+                    if let Some((module, _)) = rest.split_once(" import ") {
+                        let mod_clean = module.trim();
+                        if !mod_clean.is_empty() {
+                            specs.push(format!("py:{mod_clean}"));
+                        }
+                    }
+                } else if let Some(rest) = trimmed.strip_prefix("import ") {
+                    if let Some(first) = rest.split(',').next() {
+                        let mod_clean = first
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .trim();
+                        if !mod_clean.is_empty() {
+                            specs.push(format!("py:{mod_clean}"));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    specs
+}
+
+fn normalize_rel(path: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            _ => {}
+        }
+    }
+    parts.join("/")
+}
+
+fn resolve_import_spec(
+    from_rel: &str,
+    spec: &str,
+    known_files: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let parent = Path::new(from_rel).parent().unwrap_or_else(|| Path::new(""));
+    if let Some(mod_name) = spec.strip_prefix("rs-mod:") {
+        for cand in [
+            parent.join(format!("{mod_name}.rs")),
+            parent.join(mod_name).join("mod.rs"),
+        ] {
+            let rel = normalize_rel(&cand);
+            if known_files.contains(&rel) {
+                return Some(rel);
+            }
+        }
+        return None;
+    }
+    if let Some(mod_name) = spec.strip_prefix("rs-crate:") {
+        // Find the crate `src/` ancestor for `from_rel` (works for both `src/...` and `src-tauri/src/...`).
+        let mut cur = Some(parent);
+        while let Some(dir) = cur {
+            if dir.file_name().and_then(|n| n.to_str()) == Some("src") {
+                for cand in [
+                    dir.join(format!("{mod_name}.rs")),
+                    dir.join(mod_name).join("mod.rs"),
+                ] {
+                    let rel = normalize_rel(&cand);
+                    if known_files.contains(&rel) {
+                        return Some(rel);
+                    }
+                }
+                break;
+            }
+            cur = dir.parent();
+        }
+        return None;
+    }
+    if let Some(py_mod) = spec.strip_prefix("py:") {
+        let stripped = py_mod.trim_start_matches('.');
+        let dot_count = py_mod.len() - stripped.len();
+        let mut base = parent.to_path_buf();
+        if dot_count > 1 {
+            for _ in 0..(dot_count - 1) {
+                base = base.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+            }
+        }
+        let mod_path = stripped.replace('.', "/");
+        if mod_path.is_empty() {
+            return None;
+        }
+        let root_base = if dot_count > 0 { base } else { PathBuf::new() };
+        for cand in [
+            root_base.join(format!("{mod_path}.py")),
+            root_base.join(&mod_path).join("__init__.py"),
+        ] {
+            let rel = normalize_rel(&cand);
+            if known_files.contains(&rel) {
+                return Some(rel);
+            }
+        }
+        return None;
+    }
+    // JS/TS relative specifier.
+    let joined = parent.join(spec);
+    let candidates = [
+        joined.clone(),
+        joined.with_extension("ts"),
+        joined.with_extension("tsx"),
+        joined.with_extension("js"),
+        joined.with_extension("jsx"),
+        joined.join("index.ts"),
+        joined.join("index.tsx"),
+        joined.join("index.js"),
+        joined.join("index.jsx"),
+    ];
+    for cand in candidates {
+        let rel = normalize_rel(&cand);
+        if known_files.contains(&rel) {
+            return Some(rel);
+        }
+    }
+    None
+}
+
+/// Computes direct imports, reverse callers (`importedBy`), and bounded transitive
+/// neighbors for a source file inside `repo_cwd`. Blocks path traversal and
+/// symlink escapes outside the repository root.
+#[tauri::command]
+pub fn ox_related_files(
+    path: String,
+    repo_cwd: Option<String>,
+    max_depth: Option<usize>,
+) -> Result<RelatedFilesResult, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || has_traversal(trimmed) || Path::new(trimmed).is_absolute() {
+        return Err("invalid relative path".to_string());
+    }
+    let root = resolve_repo(repo_cwd)?;
+    let target_abs = fs::canonicalize(root.join(trimmed))
+        .map_err(|e| format!("target file not found: {e}"))?;
+    if !target_abs.starts_with(&root) || !target_abs.is_file() {
+        return Err("target path escapes repository root".to_string());
+    }
+    let target_rel = target_abs
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map_err(|_| "failed computing relative target path".to_string())?;
+
+    let mut files = Vec::new();
+    collect_source_files(&root, &mut files);
+    files.sort();
+
+    let rel_files: Vec<String> = files
+        .iter()
+        .filter_map(|f| {
+            f.strip_prefix(&root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    let known: std::collections::HashSet<String> = rel_files.iter().cloned().collect();
+
+    let mut forward: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
+        std::collections::HashMap::new();
+    let mut reverse: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
+        std::collections::HashMap::new();
+
+    for (abs, rel) in files.iter().zip(rel_files.iter()) {
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(abs) else {
+            continue;
+        };
+        for spec in extract_raw_imports(&content, &ext) {
+            if let Some(dest) = resolve_import_spec(rel, &spec, &known) {
+                if dest != *rel {
+                    forward.entry(rel.clone()).or_default().insert(dest.clone());
+                    reverse.entry(dest).or_default().insert(rel.clone());
+                }
+            }
+        }
+    }
+
+    let direct_imports: Vec<String> = forward
+        .get(&target_rel)
+        .map(|s| s.iter().take(MAX_RELATED_FILES).cloned().collect())
+        .unwrap_or_default();
+    let direct_importers: Vec<String> = reverse
+        .get(&target_rel)
+        .map(|s| s.iter().take(MAX_RELATED_FILES).cloned().collect())
+        .unwrap_or_default();
+
+    let depth_limit = max_depth.unwrap_or(2).clamp(1, 3);
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    visited.insert(target_rel.clone());
+    for p in direct_imports.iter().chain(direct_importers.iter()) {
+        visited.insert(p.clone());
+    }
+
+    let mut frontier: Vec<String> = direct_imports
+        .iter()
+        .chain(direct_importers.iter())
+        .cloned()
+        .collect();
+    let mut transitive = std::collections::BTreeSet::new();
+    for _ in 1..depth_limit {
+        let mut next = Vec::new();
+        for node in frontier {
+            let neighbors = forward
+                .get(&node)
+                .into_iter()
+                .flatten()
+                .chain(reverse.get(&node).into_iter().flatten());
+            for n in neighbors {
+                if visited.insert(n.clone()) {
+                    transitive.insert(n.clone());
+                    next.push(n.clone());
+                }
+            }
+        }
+        frontier = next;
+        if frontier.is_empty() || transitive.len() >= MAX_RELATED_FILES {
+            break;
+        }
+    }
+
+    Ok(RelatedFilesResult {
+        target: target_rel,
+        imports: direct_imports,
+        imported_by: direct_importers,
+        transitive: transitive.into_iter().take(MAX_RELATED_FILES).collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +1064,75 @@ mod tests {
         assert!(!res.output.contains("\x1b["));
         assert!(res.trimmed_bytes < res.original_bytes);
         assert!(res.saved_pct > 50.0);
+    }
+
+    #[test]
+    fn related_files_resolves_rust_ts_and_transitive_edges() {
+        let dir = std::env::temp_dir().join(format!("kova-rel-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        fs::write(dir.join("src/util.rs"), "pub fn helper() {}\n").expect("write util");
+        fs::write(
+            dir.join("src/core.rs"),
+            "use crate::util::helper;\npub fn run() { helper(); }\n",
+        )
+        .expect("write core");
+        fs::write(
+            dir.join("src/main.rs"),
+            "mod core;\nmod util;\nfn main() { core::run(); }\n",
+        )
+        .expect("write main");
+
+        let rel = ox_related_files(
+            "src/core.rs".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some(2),
+        )
+        .expect("related rust");
+        assert!(rel.imports.contains(&"src/util.rs".to_string()));
+        assert!(rel.imported_by.contains(&"src/main.rs".to_string()));
+
+        // TS relative import check.
+        fs::write(dir.join("src/api.ts"), "export const ping = () => 1;\n").expect("write api");
+        fs::write(
+            dir.join("src/view.tsx"),
+            "import { ping } from './api';\nexport const v = ping();\n",
+        )
+        .expect("write view");
+        let ts_rel = ox_related_files(
+            "src/view.tsx".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some(2),
+        )
+        .expect("related ts");
+        assert!(ts_rel.imports.contains(&"src/api.ts".to_string()));
+
+        // Traversal must be rejected.
+        assert!(ox_related_files(
+            "../secret.rs".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            None,
+        )
+        .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_map_pagerank_places_central_imported_file_first() {
+        let dir = std::env::temp_dir().join(format!("kova-pr-map-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        // Named `z_hub.rs` so lexicographical sort would put it LAST,
+        // proving PageRank promotes it ahead of leaf files that import it.
+        fs::write(dir.join("src/z_hub.rs"), "pub fn core_api() {}\n").expect("write hub");
+        fs::write(dir.join("src/a_leaf.rs"), "use crate::z_hub::core_api;\npub fn a() { core_api(); }\n").expect("write a");
+        fs::write(dir.join("src/b_leaf.rs"), "use crate::z_hub::core_api;\npub fn b() { core_api(); }\n").expect("write b");
+
+        let res = ox_repo_map(Some(dir.to_string_lossy().to_string()), Some(4096)).expect("map");
+        let first_line = res.map.lines().next().unwrap_or("");
+        assert_eq!(first_line, "src/z_hub.rs", "central imported hub must rank first, got:\n{}", res.map);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

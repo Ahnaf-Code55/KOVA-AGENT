@@ -25,6 +25,90 @@ pub struct RunnerFinishResult {
     pub handoff: HandoffPacket,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerRetryPlan {
+    pub should_retry: bool,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub reason: String,
+    pub reflections: Vec<crate::governor::ReflectionEntry>,
+    pub route: Option<crate::router::RouteDecision>,
+}
+
+/// Self-healing retry planner connecting breaker state, budget guard,
+/// ranked Harness² reflections, and smart model-router escalation.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn runner_retry_plan(
+    prompt: String,
+    domain: Option<String>,
+    agent_id: String,
+    attempt: u32,
+    max_attempts: Option<u32>,
+    used_turns: i64,
+    used_minutes: f64,
+    used_cost_usd: f64,
+) -> Result<RunnerRetryPlan, String> {
+    let cap = max_attempts.unwrap_or(3).clamp(1, 5);
+    let reflections =
+        crate::governor::search_reflections_internal(Some(&prompt), domain.as_deref(), 5)?;
+    let budget = crate::governor::harness_budget_check(used_turns, used_minutes, used_cost_usd)?;
+    let open = crate::governor::open_breaker_ids();
+    if open.iter().any(|id| id == &agent_id) {
+        return Ok(RunnerRetryPlan {
+            should_retry: false,
+            attempt,
+            max_attempts: cap,
+            reason: format!("circuit breaker open for agent '{agent_id}'"),
+            reflections,
+            route: None,
+        });
+    }
+    if attempt >= cap {
+        return Ok(RunnerRetryPlan {
+            should_retry: false,
+            attempt,
+            max_attempts: cap,
+            reason: format!("max retry attempts ({cap}) reached"),
+            reflections,
+            route: None,
+        });
+    }
+    if !budget.allowed {
+        return Ok(RunnerRetryPlan {
+            should_retry: false,
+            attempt,
+            max_attempts: cap,
+            reason: budget.reason,
+            reflections,
+            route: None,
+        });
+    }
+    let cfg = crate::router::load_router_config_internal()?;
+    let route = crate::router::route_with_budget_guard(
+        &cfg,
+        crate::router::RouteRequest {
+            prompt,
+            file_count: 2,
+            estimated_tokens: 8_000,
+            previous_failures: attempt,
+            preferred_tier: None,
+            exclude_providers: vec![],
+        },
+        budget.status,
+        &open,
+    )?;
+    Ok(RunnerRetryPlan {
+        should_retry: true,
+        attempt: attempt + 1,
+        max_attempts: cap,
+        reason: route.reason.clone(),
+        reflections,
+        route: Some(route),
+    })
+}
+
 /// Closed-loop task start:
 /// 1) Save rollback checkpoint  2) Create isolated git worktree  3) Claim file lease  4) Audit log.
 #[tauri::command]
