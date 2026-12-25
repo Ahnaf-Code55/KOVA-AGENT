@@ -17,6 +17,7 @@ export type SettingsSectionId =
   | 'schedules'
   | 'services'
   | 'integrations'
+  | 'extensions'
   | 'vault'
   | 'cache'
   | 'bundle'
@@ -223,6 +224,15 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     icon: 'message',
     resettable: false,
     keywords: ['smtp', 'email', 'mail', 'desktop', 'deskdive', 'freefall', 'doctor'],
+  },
+  {
+    id: 'extensions',
+    group: 'services',
+    label: 'Extensions',
+    description: 'External MCP servers and local plugin/skill bundles',
+    icon: 'cube',
+    resettable: false,
+    keywords: ['extensions', 'mcp', 'server', 'plugin', 'skill', 'bundle', 'manifest', 'tools', 'stdio', 'https'],
   },
   {
     id: 'vault',

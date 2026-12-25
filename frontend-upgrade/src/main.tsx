@@ -44,6 +44,7 @@ import type { ReportTask } from './reportTasks';
 import MeetingRoom from './screens/MeetingRoom';
 import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
+import Extensions from './screens/Extensions';
 
 type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
@@ -53,6 +54,7 @@ const pageIcons: Record<string, WorkIconName> = {
   'Context explorer': 'folder', 'Terminal': 'code', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
   'Harness tools': 'shield', 'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
+  'Extensions': 'cube',
 };
 type SidebarMode = 'chat' | 'workspace';
 type SidebarItem = { id: string; label: string; icon: WorkIconName };
@@ -66,6 +68,8 @@ const workspaceSidebarItems: SidebarItem[] = [
   { id: 'Meetings', label: 'Meetings', icon: 'calendar' },
   { id: 'Tasks', label: 'Tasks', icon: 'check-square' },
   { id: 'AI Team', label: 'AI Team', icon: 'layers' },
+  { id: 'Extensions', label: 'Extensions', icon: 'cube' },
+  { id: 'Terminal', label: 'Terminal', icon: 'code' },
   { id: 'Report', label: 'Report', icon: 'file-text' },
   { id: 'Operations', label: 'Operations', icon: 'activity' },
 ];
@@ -439,6 +443,7 @@ function App() {
       {section === 'Harness tools' && <HarnessTools />}
       {section === 'Context explorer' && <ContextExplorer />}
       {section === 'Terminal' && <Terminal />}
+      {section === 'Extensions' && <Extensions onOpenVault={() => openSettingsSection('vault')} />}
       {section === 'Jobs' && <Jobs workspaceId={workspaceId} />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Report'}>
@@ -495,6 +500,7 @@ function App() {
           onModelChange={setHomeModel}
           onProviderChange={setHomeProviderId}
           onStartSession={startChatSession}
+          workspaceId={workspaceId}
         />
       </div>
     </main>}
