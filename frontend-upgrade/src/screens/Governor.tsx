@@ -674,6 +674,26 @@ export default function Governor() {
     }
   }
 
+  async function deleteRoutine(id: string) {
+    if (!available || routineLoading) return;
+    setRoutineError('');
+    setRoutineNotice('');
+    try {
+      const remaining = parseScheduledMissionList(await invoke<unknown>('scheduler_delete', { id }));
+      setRoutines(remaining);
+      if (routineId === id) {
+        setRoutineId('');
+        setRoutineName('');
+        setRoutinePrompt('');
+        setRoutineExpr('');
+        setRoutinePreview(null);
+      }
+      setRoutineNotice(`Deleted routine '${id}'.`);
+    } catch (reason) {
+      setRoutineError(String(reason));
+    }
+  }
+
   return <main className="kova-diagnostics kova-ops ops-v1">
     <header>
       <div>
@@ -1254,6 +1274,9 @@ export default function Governor() {
                   }}>Edit</button>
                   <button type="button" className="ops-btn ops-btn--sm" onClick={() => void toggleRoutine(m.id, !m.paused)}>
                     {m.paused ? 'Resume' : 'Pause'}
+                  </button>
+                  <button type="button" className="ops-btn ops-btn--sm" aria-label={`Delete routine ${m.id}`} onClick={() => void deleteRoutine(m.id)}>
+                    Delete
                   </button>
                 </div>
               </li>

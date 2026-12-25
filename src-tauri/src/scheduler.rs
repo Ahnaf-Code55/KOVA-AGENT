@@ -358,6 +358,36 @@ pub fn scheduler_toggle(
     Ok(updated)
 }
 
+/// Removes one mission by id, returning the removed mission. Unknown ids use
+/// the same not-found error shape as `scheduler_toggle` (Issue #219).
+fn remove_schedule(
+    items: &mut Vec<ScheduledMission>,
+    id: &str,
+) -> Result<ScheduledMission, String> {
+    let pos = items
+        .iter()
+        .position(|m| m.id == id)
+        .ok_or_else(|| format!("schedule '{id}' not found"))?;
+    Ok(items.remove(pos))
+}
+
+/// Deletes a scheduled mission and persists the updated list (Issue #219).
+/// Returns the remaining missions so callers can refresh in one round trip.
+#[tauri::command]
+pub fn scheduler_delete(
+    lock: State<'_, SchedulerLock>,
+    id: String,
+) -> Result<Vec<ScheduledMission>, String> {
+    if !valid_id(&id) {
+        return Err("invalid schedule id".to_string());
+    }
+    let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let mut list = read_schedules()?;
+    remove_schedule(&mut list, &id)?;
+    write_schedules(&list)?;
+    Ok(list)
+}
+
 /// Lists unpaused missions due at or before `now_ms` (defaults to current clock).
 /// When `advance` is `true`, updates each due mission's `nextRunMs` atomically.
 #[tauri::command]
@@ -509,5 +539,41 @@ mod tests {
         assert_eq!(items[0].next_run_ms, 902_000);
         assert_eq!(items[1].next_run_ms, 500);
         assert_eq!(items[2].next_run_ms, 99_999);
+    }
+
+    #[test]
+    fn remove_schedule_deletes_existing_and_errors_on_missing() {
+        // Issue #219: scheduler_delete removes exactly one mission by id and
+        // uses the same not-found error shape as scheduler_toggle.
+        let sched = parse_natural_schedule("every 15m").expect("15m");
+        let mission = |id: &str| ScheduledMission {
+            id: id.to_string(),
+            name: id.to_string(),
+            prompt: "run".to_string(),
+            schedule: sched.clone(),
+            target: "notification".to_string(),
+            paused: false,
+            next_run_ms: 1_000,
+            updated_at: 0,
+        };
+        let mut items = vec![mission("keep-1"), mission("drop-me"), mission("keep-2")];
+
+        let removed = remove_schedule(&mut items, "drop-me").expect("existing id removes");
+        assert_eq!(removed.id, "drop-me");
+        assert_eq!(
+            items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["keep-1", "keep-2"]
+        );
+
+        let err = remove_schedule(&mut items, "drop-me").expect_err("second delete must fail");
+        assert_eq!(err, "schedule 'drop-me' not found");
+        assert_eq!(items.len(), 2, "failed delete must not mutate the list");
+
+        // Id validation untouched: scheduler_delete rejects these before lookup.
+        assert!(valid_id("qa205-smoke"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("has space"));
+        assert!(!valid_id("slash/id"));
+        assert!(!valid_id(&"x".repeat(65)));
     }
 }

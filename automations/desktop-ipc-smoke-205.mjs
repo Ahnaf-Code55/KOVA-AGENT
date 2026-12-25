@@ -156,8 +156,20 @@ async function main() {
       due.ok && Array.isArray(due.value) && due.value.some((m) => m.id === "qa205-smoke"),
       due.ok ? `due=${due.value.map((m) => m.id).join(",")}` : due.error);
     const toggled = await invokeTry("scheduler_toggle", { id: "qa205-smoke", paused: true });
-    record("scheduler/ipc", "scheduler_toggle pauses it (no delete API — pause is cleanup)", toggled.ok && toggled.value?.paused === true,
+    record("scheduler/ipc", "scheduler_toggle pauses it", toggled.ok && toggled.value?.paused === true,
       toggled.ok ? `paused=${toggled.value.paused}` : toggled.error);
+
+    // Issue #219: scheduler_delete removes the mission and returns the list.
+    const deleted = await invokeTry("scheduler_delete", { id: "qa205-smoke" });
+    record("scheduler/delete", "scheduler_delete removes mission and returns remaining list",
+      deleted.ok && Array.isArray(deleted.value) && !deleted.value.some((m) => m.id === "qa205-smoke"),
+      deleted.ok ? `remaining=${deleted.value.map((m) => m.id).join(",")}` : deleted.error);
+    const deletedAgain = await invokeTry("scheduler_delete", { id: "qa205-smoke" });
+    record("scheduler/delete", "deleting a missing id errors with the toggle not-found shape",
+      !deletedAgain.ok && /not found/.test(deletedAgain.error), deletedAgain.ok ? "unexpectedly ok" : deletedAgain.error);
+    const deletedInvalid = await invokeTry("scheduler_delete", { id: "bad id!" });
+    record("scheduler/delete", "invalid id rejected before lookup", !deletedInvalid.ok && /invalid schedule id/.test(deletedInvalid.error),
+      deletedInvalid.ok ? "unexpectedly ok" : deletedInvalid.error);
 
     const health = await invokeTry("router_health_stats");
     record("router/ipc", "router_health_stats returns a valid array",
