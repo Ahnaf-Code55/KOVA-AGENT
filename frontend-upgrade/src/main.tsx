@@ -13,6 +13,7 @@ import WebhookServer from './screens/WebhookServer';
 import Groups from './screens/Groups';
 import { Icon as PageIcon, type WorkIconName } from './screens/work-icons';
 import Governor from './screens/Governor';
+import HarnessTools from './screens/HarnessTools';
 import Evals from './screens/Evals';
 import Jobs from './screens/Jobs';
 import WorkspaceBundle from './screens/WorkspaceBundle';
@@ -47,14 +48,14 @@ const pageIcons: Record<string, WorkIconName> = {
   'KOVA Agent': 'home', 'Report': 'file-text', 'Relay chat': 'message',
   'People': 'user', 'Agents': 'sparkle', 'Groups': 'users', 'Meetings': 'calendar', 'Team Activity': 'users',
   'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
-  'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
+  'Harness tools': 'shield', 'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
 };
 const menuGroups: { label: string; icon: WorkIconName; pages: string[] }[] = [
   { label: 'Workspace', icon: 'home', pages: ['KOVA Agent', 'Report', 'Workspace settings'] },
   { label: 'Communications', icon: 'message', pages: ['Team Activity'] },
   { label: 'Work', icon: 'check-square', pages: ['Tasks', 'AI Team', 'Jobs', 'Context explorer', 'Swarm graph'] },
-  { label: 'Operations', icon: 'activity', pages: operationCards.map(card => card.page) },
+  { label: 'Operations', icon: 'activity', pages: [...operationCards.map(card => card.page), 'Harness tools'] },
 ];
 const sections = Object.keys(pageIcons);
 const menuItems: BranchedMenuItem[] = menuGroups.map(group => group.label === 'Communications'
@@ -203,6 +204,7 @@ function App() {
       {section === 'Groups' && <Groups key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
       {section === 'Governor' && <Governor />}
+      {section === 'Harness tools' && <HarnessTools />}
       {section === 'Evals' && <Evals />}
 {section === 'Audit log' && <AuditLog />}
       {section === 'Context explorer' && <ContextExplorer />}

@@ -21,6 +21,7 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
   const [members, setMembers] = useState<GroupMember[]>(() => desktop ? [] : [...demoGroupMembers(workspace), ...demoGroupAgents(workspace)]);
   const [selected, setSelected] = useState('');
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
@@ -64,7 +65,19 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
     try {
       const selectedMembers = members.filter(member => chosen.includes(memberKey(member)));
       let group: Group;
-      if (desktop && workspaceId) {
+      if (editing && current) {
+        if (desktop && workspaceId) {
+          const record = await invoke('groups_update', {
+            workspaceId, id: current.id, name: name.trim(),
+            members: selectedMembers.map(({ kind, id }) => ({ kind, id })),
+          });
+          group = parseSharedGroup(record, workspaceId, members);
+        } else {
+          group = { ...current, name: name.trim(), members: selectedMembers };
+        }
+        const next = groups.map(item => item.id === group.id ? group : item);
+        if (desktop) setGroups(next); else save(next);
+      } else if (desktop && workspaceId) {
         const roomId = pendingRoom.current ??= GROUP_PREFIX + crypto.randomUUID();
         await invoke('relay_create_room', { workspaceId, roomId });
         const record = await invoke('groups_create', {
@@ -80,10 +93,11 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
       }
       setSelected(group.id);
       setCreating(false);
+      setEditing(false);
       setName('');
       setChosen([]);
       setMessage('');
-    } catch (reason) { setNotice('Could not create group. ' + String(reason)); }
+    } catch (reason) { setNotice('Could not save group. ' + String(reason)); }
     finally { setBusy(false); }
   }
 
@@ -98,7 +112,7 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
 
   return <main className="groups-screen">
     <header className="groups-heading"><div><h1>Groups</h1><p>Conversations with people and AI agents.</p></div>
-      <button type="button" onClick={() => { setCreating(!creating); setNotice(''); }} disabled={!scope || !ready || busy}>
+      <button type="button" onClick={() => { setCreating(!creating); setEditing(false); setName(''); setChosen([]); setNotice(''); }} disabled={!scope || !ready || busy}>
         {creating ? 'Cancel' : 'Create group'}
       </button>
     </header>
@@ -120,19 +134,23 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
         </div>)}
       </fieldset>
       {chosen.length > 64 && <p role="alert">Choose up to 64 members.</p>}
-      <button type="submit" disabled={busy || !name.trim() || !chosen.length || chosen.length > 64}>{busy ? 'Creating…' : 'Create group'}</button>
+      <button type="submit" disabled={busy || !name.trim() || !chosen.length || chosen.length > 64}>{busy ? 'Saving…' : editing ? 'Save group' : 'Create group'}</button>
     </form>}
     <div className="groups-layout">
       <aside className="groups-list" aria-label="Groups">
         {groups.map(group => <button key={group.id} aria-current={selected === group.id ? 'true' : undefined}
-          onClick={() => { setSelected(group.id); setMessage(''); }}>{group.name}</button>)}
+          onClick={() => { setSelected(group.id); setMessage(''); setCreating(false); setEditing(false); }}>{group.name}</button>)}
         {!groups.length && <p>No groups yet.</p>}
       </aside>
       <section className="group-conversation">
         {current ? <>
           <header className="group-conversation-head">
             <div><h2>{current.name}</h2><p>Group conversation</p></div>
-            <CommunicationActions context="Members" members={current.members.map(member => ({ name: member.name, isAgent: member.kind === 'agent' }))} />
+            <CommunicationActions context="Members" members={current.members.map(member => ({ name: member.name, isAgent: member.kind === 'agent' }))}
+              actions={[{ label: 'Edit group', run: () => {
+                setName(current.name); setChosen(current.members.map(memberKey));
+                setEditing(true); setCreating(true); setNotice('');
+              } }]} />
           </header>
           {desktop ? <RelayChat key={current.id} workspaceId={workspaceId} fixedRoom={current.roomId} /> : <>
             <div className="group-messages" role="log" aria-label="Preview messages">
