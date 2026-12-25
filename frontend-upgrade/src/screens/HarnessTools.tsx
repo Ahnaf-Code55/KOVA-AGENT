@@ -18,6 +18,7 @@ export default function HarnessTools() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [markdown, setMarkdown] = useState('');
   const [busy, setBusy] = useState(false);
+  const [dirtyTaskId, setDirtyTaskId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -63,11 +64,19 @@ export default function HarnessTools() {
       await refreshTrees(); setTask(''); setNotice('Worktree created.');
     });
   }
-  function removeTree(tree: Worktree) {
-    if (!window.confirm(`Force-remove ${tree.path}? Uncommitted changes in this worktree will be lost.`)) return;
+  function removeTree(tree: Worktree, force = false) {
+    if (force && !window.confirm(`Force-remove ${tree.path}? Uncommitted changes in this worktree will be lost.`)) return;
     void run(async () => {
-      const removed = await invoke<boolean>('harness_worktree_remove', { repoCwd: repo, taskId: tree.taskId });
-      await refreshTrees(); setNotice(removed ? 'Worktree removed.' : 'Worktree no longer exists.');
+      try {
+        const removed = await invoke<boolean>('harness_worktree_remove', { repoCwd: repo, taskId: tree.taskId, force });
+        setDirtyTaskId(null);
+        await refreshTrees();
+        setNotice(removed ? 'Worktree removed.' : 'Worktree no longer exists.');
+      } catch (reason) {
+        const msg = String(reason);
+        if (!force && msg.toLowerCase().includes('uncommitted changes')) setDirtyTaskId(tree.taskId);
+        throw reason;
+      }
     });
   }
   if (!isTauri()) return <main className="kova-diagnostics"><h1>Harness tools</h1><p role="status">Open the desktop app to manage repositories and skill drafts.</p></main>;
@@ -96,7 +105,7 @@ export default function HarnessTools() {
       {checks && <ul>{checks.map(check => <li key={check.name}>{check.ok ? 'Passed' : 'Failed'} · {check.name} · {check.summary}</li>)}</ul>}
       <form className="settings-form" onSubmit={createTree}><label>Task ID <input required pattern="[A-Za-z0-9_-]+" value={task} onChange={e => setTask(e.target.value)} /></label>
         <button disabled={busy || !repo || !task.trim()}>Create worktree</button></form>
-      {trees.length ? <ul>{trees.map(tree => <li key={tree.taskId}>{tree.branch} · {tree.path} <button disabled={busy} onClick={() => removeTree(tree)}>Force remove</button></li>)}</ul> : <p>No worktrees listed.</p>}
+      {trees.length ? <ul>{trees.map(tree => <li key={tree.taskId}>{tree.branch} · {tree.path} <button disabled={busy} onClick={() => removeTree(tree, false)}>Remove</button>{dirtyTaskId === tree.taskId && <> <button disabled={busy} onClick={() => removeTree(tree, true)}>Force remove</button></>}</li>)}</ul> : <p>No worktrees listed.</p>}
     </section>
     <section className="kova-ops-panel"><h2>Desktop tool readiness</h2>
       <button disabled={busy} onClick={() => void run(async () => {
