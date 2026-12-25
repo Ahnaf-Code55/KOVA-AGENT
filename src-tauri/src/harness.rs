@@ -362,6 +362,18 @@ fn ensure_worktree_root_contained(repo_dir: &Path, create: bool) -> Result<PathB
     Ok(canon_root)
 }
 
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    let stripped = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        return path.to_path_buf();
+    };
+    PathBuf::from(stripped)
+}
+
 fn create_worktree_in_trusted_repo(
     task_id: String,
     repo_cwd: Option<String>,
@@ -376,6 +388,10 @@ fn create_worktree_in_trusted_repo(
     if target.exists() || fs::symlink_metadata(&target).is_ok() {
         return Err(format!("worktree already exists: {task_id}"));
     }
+    // Windows: fs::canonicalize returns verbatim `\\?\C:\...` paths which break
+    // `git worktree add` (fails with Invalid argument on `//?/C:/...`).
+    let git_dir = strip_windows_verbatim(&dir);
+    let git_target = strip_windows_verbatim(&target);
     let branch = format!("ox/{task_id}");
     let out = Command::new("git")
         .args([
@@ -384,9 +400,9 @@ fn create_worktree_in_trusted_repo(
             "-b",
             &branch,
             "--",
-            target.to_str().ok_or("non-utf8 path")?,
+            git_target.to_str().ok_or("non-utf8 path")?,
         ])
-        .current_dir(&dir)
+        .current_dir(&git_dir)
         .output()
         .map_err(|e| format!("git worktree failed: {e}"))?;
     if !out.status.success() {
@@ -394,7 +410,7 @@ fn create_worktree_in_trusted_repo(
     }
     Ok(WorktreeInfo {
         task_id,
-        path: target.to_string_lossy().to_string(),
+        path: git_target.to_string_lossy().to_string(),
         branch,
     })
 }
@@ -424,10 +440,12 @@ fn remove_worktree_in_trusted_repo(
     if !canon_target.starts_with(&wt_root) {
         return Err("worktree path escapes .ox-worktrees".to_string());
     }
+    let git_dir = strip_windows_verbatim(&dir);
+    let git_target = strip_windows_verbatim(&canon_target);
     if !force {
         let status = Command::new("git")
             .args(["status", "--porcelain", "--untracked-files=all"])
-            .current_dir(&canon_target)
+            .current_dir(&git_target)
             .output()
             .map_err(|e| format!("git status failed: {e}"))?;
         if !status.status.success() {
@@ -447,10 +465,10 @@ fn remove_worktree_in_trusted_repo(
         args.push("--force");
     }
     args.push("--");
-    args.push(canon_target.to_str().ok_or("non-utf8 path")?);
+    args.push(git_target.to_str().ok_or("non-utf8 path")?);
     let out = Command::new("git")
         .args(args)
-        .current_dir(&dir)
+        .current_dir(&git_dir)
         .output()
         .map_err(|e| format!("git worktree remove failed: {e}"))?;
     if !out.status.success() {
@@ -1008,6 +1026,22 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].held_by_agent, "ahnaf");
         assert_eq!(hits[0].held_by_task, "t-backend");
+    }
+
+    #[test]
+    fn strip_windows_verbatim_handles_drive_unc_and_posix_paths() {
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\C:\Users\dev\repo")),
+            PathBuf::from(r"C:\Users\dev\repo")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\server\share\repo")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new("/tmp/kova/repo")),
+            PathBuf::from("/tmp/kova/repo")
+        );
     }
 
     fn init_temp_git_repo(tag: &str) -> PathBuf {
