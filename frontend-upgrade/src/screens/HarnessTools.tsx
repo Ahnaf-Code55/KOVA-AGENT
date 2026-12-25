@@ -65,7 +65,7 @@ export default function HarnessTools() {
     });
   }
   function removeTree(tree: Worktree, force = false) {
-    if (force && !window.confirm(`Force-remove ${tree.path}? Uncommitted changes in this worktree will be lost.`)) return;
+    if (force && !window.confirm(`Force-remove ${tree.path}? Uncommitted changes and ignored files in this worktree will be lost.`)) return;
     void run(async () => {
       try {
         const removed = await invoke<boolean>('harness_worktree_remove', { repoCwd: repo, taskId: tree.taskId, force });

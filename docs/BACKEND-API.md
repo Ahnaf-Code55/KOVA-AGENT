@@ -30,7 +30,7 @@ Standalone MCP `stdio` server binary: `cargo build --manifest-path src-tauri/Car
 - `harness_verify({ repoCwd })` → `{ ok, cwd, checks: [{ name, ok, durationMs, summary, errors }] }` (60s timeout, 256 KB stream cap)
 - `harness_worktree_list({ repoCwd? })` → `[{ taskId, path, branch }]`
 - `harness_worktree_create({ taskId, repoCwd? })` → `{ taskId, path, branch }` (requires canonicalized `repoCwd` in `trusted-repos.json`; rejects `.ox-worktrees` symlinks or escapes)
-- `harness_worktree_remove({ taskId, repoCwd?, force? })` → `boolean` (requires trusted canonicalized `repoCwd`; rejects symlinked `.ox-worktrees` or worktree entries; defaults to **`force: false`** and fails with `worktree '<taskId>' has uncommitted changes; pass force: true to discard them` on tracked or untracked modifications — pass `force: true` only after explicit user confirmation)
+- `harness_worktree_remove({ taskId, repoCwd?, force? })` → `boolean` (requires trusted canonicalized `repoCwd`; rejects symlinked `.ox-worktrees` or worktree entries; defaults to **`force: false`** and fails with `worktree '<taskId>' has uncommitted changes or ignored files; pass force: true to discard them` on tracked, untracked or ignored files — pass `force: true` only after explicit user confirmation)
 - `harness_check_loop({ history: string[] })` → `{ thrashing, pattern, advice }`
 - `harness_lease_list()` → `[{ taskId, agentId, patterns, claimedAt }]`
 - `harness_lease_check({ patterns })` → `[{ requestedPattern, heldByAgent, heldByTask, heldPattern }]`

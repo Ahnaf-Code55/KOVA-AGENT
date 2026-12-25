@@ -430,8 +430,10 @@ fn remove_worktree_in_trusted_repo(
         return Ok(false);
     }
     let target = wt_root.join(&task_id);
-    let Ok(meta) = fs::symlink_metadata(&target) else {
-        return Ok(false);
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("unable to inspect worktree: {e}")),
     };
     if meta.file_type().is_symlink() {
         return Err("refusing to remove symlink worktree".to_string());
@@ -444,7 +446,7 @@ fn remove_worktree_in_trusted_repo(
     let git_target = strip_windows_verbatim(&canon_target);
     if !force {
         let status = Command::new("git")
-            .args(["status", "--porcelain", "--untracked-files=all"])
+            .args(["status", "--porcelain", "--untracked-files=all", "--ignored"])
             .current_dir(&git_target)
             .output()
             .map_err(|e| format!("git status failed: {e}"))?;
@@ -456,7 +458,7 @@ fn remove_worktree_in_trusted_repo(
         }
         if !status.stdout.is_empty() {
             return Err(format!(
-                "worktree '{task_id}' has uncommitted changes; pass force: true to discard them"
+                "worktree '{task_id}' has uncommitted changes or ignored files; pass force: true to discard them"
             ));
         }
     }
@@ -475,7 +477,7 @@ fn remove_worktree_in_trusted_repo(
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if !force && stderr.to_ascii_lowercase().contains("modified or untracked") {
             return Err(format!(
-                "worktree '{task_id}' has uncommitted changes; pass force: true to discard them"
+                "worktree '{task_id}' has uncommitted changes or ignored files; pass force: true to discard them"
             ));
         }
         return Err(stderr);
@@ -1128,6 +1130,16 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         )
         .unwrap_err();
         assert!(err2.contains("uncommitted changes"), "{err2}");
+
+        // Ignored files are also deleted by git worktree remove.
+        fs::remove_file(PathBuf::from(&dirty.path).join("scratch.txt")).unwrap();
+        fs::write(repo.join(".git/info/exclude"), "ignored.txt\n").unwrap();
+        fs::write(PathBuf::from(&dirty.path).join("ignored.txt"), "local data\n").unwrap();
+        let err = remove_worktree_in_trusted_repo(
+            "dirty-task".into(), Some(canon.clone()), false, &trusted,
+        ).unwrap_err();
+        assert!(err.contains("ignored files"), "{err}");
+        assert!(PathBuf::from(&dirty.path).join("ignored.txt").exists());
 
         // Explicit force: true removes the dirty worktree.
         assert!(
