@@ -88,6 +88,8 @@ impl Drop for RunningGuard {
 }
 
 fn send_http(stream: &mut TcpStream, status: &str, body: &str) {
+    // Bound response writes so a stalled client cannot block the webhook server (#112).
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let resp = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()

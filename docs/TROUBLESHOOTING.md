@@ -61,10 +61,45 @@ Searchable by exact error message. Format per entry: **Symptom / Error** → **C
 - **Cause:** Older `prepare` copied fixture + tests together (fixed: `prepare` copies fixture only; `verify` overlays hidden tests after the model exits).
 - **Fix:** Always use the current runner: `python evals/run_evals.py self-check` (6/6 gate), `prepare` for a model attempt, `verify` afterwards. Automated sweep: `python evals/run_scoreboard.py --out evals/scoreboard/runs/<date>-weekly.json`.
 
-## @Ahnaf-Code55 — pending owner entries
+## @Ahnaf-Code55 — Linux/WebKit, git checkpoints, Windows & `ox-ctx`
 
-Topics assigned in Issue #119: Linux Wayland/WebKit (`WEBKIT_DISABLE_DMABUF_RENDERER=1`), `git stash create` failures, Windows `sh`/CRLF notes, `ox-ctx --doctor`.
-_Index only — please replace with your top 2 real gotchas in the Symptom/Cause/Fix format above._
+### 1. Linux Wayland/WebKit renders blank, white, or crashes on launch
+
+- **Symptom / Error:** Desktop window opens blank, flickers, or logs `AcceleratedSurfaceDMABuf` / WebKitGTK DMA-BUF errors on Linux (especially Wayland / hybrid GPUs).
+- **Cause:** WebKitGTK's DMA-BUF renderer conflicts with certain Linux GPU/Wayland compositor stacks.
+- **Fix:** Launch with DMA-BUF disabled:
+  ```bash
+  WEBKIT_DISABLE_DMABUF_RENDERER=1 ./src-tauri/target/release/kova-agent
+  ```
+  (On dual-monitor setups, move the window to your primary display if GTK places it off-screen.)
+
+### 2. `checkpoint_save` fails when `git stash create` returns non-zero or empty
+
+- **Symptom / Error:** `git stash create failed: ...` or `checkpoint_save` fails inside a brand-new repo or dirty working tree with unresolved conflicts.
+- **Cause:** `git stash create` requires at least one commit (`HEAD`) and clean merge state; it also writes empty stdout when the tracked working tree is completely clean (only falling back to `HEAD` on exit code 0).
+- **Fix:** Ensure the repo has an initial commit and no merge conflicts before saving a checkpoint:
+  ```bash
+  git status -sb
+  git log -n 1 --oneline
+  ```
+  If `checkpoint_restore` aborts on an untracked collision or file/dir mismatch, move or commit the untracked file manually — restore is intentionally fail-closed so it never wipes untracked work.
+
+### 3. Windows shell / CRLF quirks break hook tests or script parsing
+
+- **Symptom / Error:** Line-ending mismatches (`\r\n`) or POSIX `sh` path issues when running cross-platform scripts or parsing compiler output on Windows.
+- **Cause:** Git `core.autocrlf=true` converts `\n` to `\r\n`, and Windows paths use backslashes plus verbatim `\\?\` prefixes from `fs::canonicalize`.
+- **Fix:** Normalize line endings to LF in scripts/fixtures (`.gitattributes` or `git config core.autocrlf input`), and verify path normalization uses forward slashes (`/`) when matching import graphs or diagnostics.
+
+### 4. `ox-ctx` MCP server not detected or stale binary after backend changes
+
+- **Symptom / Error:** Coding agents don't see new `ox-ctx` tools (`ox_outline`, `ox_related_files`, `ox_discover_context`) or report stale responses after pulling `main`.
+- **Cause:** The prebuilt `src-tauri/target/debug/ox-ctx` (or release binary) wasn't rebuilt after pulling Rust updates, or OpenCode/Claude config points at an old binary path.
+- **Fix:** Rebuild and inspect live configuration with `--doctor`:
+  ```bash
+  cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx
+  ./src-tauri/target/debug/ox-ctx --doctor
+  ```
+  Restart your MCP host so it respawns the updated binary.
 
 ## @TRahman2414 — pending owner entries
 
