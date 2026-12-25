@@ -34,3 +34,20 @@ test('mergeActivityItems deduplicates by seq, caps at 50, and tracks unread coun
   const deduped = mergeActivityItems(merged, [batch[64]]);
   assert.equal(deduped.length, ACTIVITY_MAX_ITEMS);
 });
+
+test('activity mapper strips angle brackets, control chars, and enforces length caps', () => {
+  const nasty = mapEventToActivity({
+    id: 9,
+    seq: 9,
+    ts: 5000,
+    kind: '<script>breaker_tripped\u0007',
+    actor: 'agent\u0000x',
+    payload: { reason: '<b>boom</b>\u001b' + 'z'.repeat(250) },
+  });
+  assert.ok(!nasty.title.includes('<') && !nasty.title.includes('>'));
+  assert.ok(!nasty.detail.includes('<') && !nasty.detail.includes('>'));
+  assert.ok(!/[\u0000-\u001f\u007f]/.test(nasty.title + nasty.detail));
+  assert.ok(nasty.detail.length <= 140);
+  assert.equal(mapEventToActivity({ seq: -1, ts: 1 }), null);
+  assert.equal(mapEventToActivity({ seq: 1, ts: Number.NaN }), null);
+});
