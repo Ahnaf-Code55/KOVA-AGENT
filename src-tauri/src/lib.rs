@@ -1,4 +1,5 @@
 mod audit;
+mod bundle;
 mod checkpoint;
 mod comms;
 mod config;
@@ -12,11 +13,16 @@ mod fs_ops;
 pub mod governor;
 pub mod harness;
 mod hive;
+pub mod job_queue;
+pub mod lsp_diag;
 mod pty;
+pub mod pipeline;
 mod relay;
 pub mod router;
 mod runner;
+pub mod scheduler;
 mod secrets;
+pub mod skills_auto;
 mod usage;
 pub mod util;
 mod webhooks;
@@ -54,6 +60,8 @@ pub fn run() {
         usage::UsageDbState::init().expect("failed to initialize KOVA AGENT usage database");
     let relay_state =
         relay::RelayState::init().expect("failed to initialize KOVA AGENT relay database");
+    let job_queue_state =
+        job_queue::JobQueueState::init().expect("failed to initialize KOVA AGENT job queue");
 
     tauri::Builder::default()
         .manage(config::ConfigLock::default())
@@ -62,6 +70,7 @@ pub fn run() {
         .manage(harness::HarnessLock::default())
         .manage(governor::GovernorLock::default())
         .manage(router::RouterLock::default())
+        .manage(scheduler::SchedulerLock::default())
         .manage(evals::EvalsLock::default())
         .manage(events::EventStreamState::default())
         .manage(workspaces::WorkspaceLock::default())
@@ -71,6 +80,7 @@ pub fn run() {
         .manage(comms_state)
         .manage(usage_state)
         .manage(relay_state)
+        .manage(job_queue_state)
         .invoke_handler(tauri::generate_handler![
             app_info,
             hive::hive_health,
@@ -115,7 +125,6 @@ pub fn run() {
             checkpoint::checkpoint_restore,
             runner::runner_start_task,
             runner::runner_finish_task,
-            runner::runner_retry_plan,
             harness::harness_verify,
             harness::harness_trusted_repos_list,
             harness::harness_trusted_repo_add,
@@ -132,25 +141,50 @@ pub fn run() {
             harness::harness_budget_write,
             harness::harness_handoff_write,
             harness::harness_handoff_list,
-            harness::harness_agent_card_match,
             governor::harness_breaker_status,
             governor::harness_breaker_record,
             governor::harness_breaker_reset,
             governor::harness_reflection_add,
             governor::harness_reflection_search,
             governor::harness_budget_check,
+            governor::harness_contrastive_select,
             governor::harness_cli_status,
             context::ox_repo_map,
             context::ox_trim_output,
             context::ox_read_slice,
             context::ox_symbol_search,
             context::ox_related_files,
+            context::ox_outline,
+            context::ox_syntax_check,
+            context::ox_discover_context,
+            context::ox_expand_refs,
             context::ox_cache_stats,
             context::ox_cache_clear,
+            skills_auto::skills_suggest_from_reflections,
+            skills_auto::skills_write_draft,
+            job_queue::job_enqueue,
+            job_queue::job_list,
+            job_queue::job_claim_next,
+            job_queue::job_complete,
+            job_queue::job_fail,
+            job_queue::job_cancel,
+            job_queue::job_enqueue_from_webhook,
+            scheduler::scheduler_parse,
+            scheduler::scheduler_list,
+            scheduler::scheduler_upsert,
+            scheduler::scheduler_toggle,
+            scheduler::scheduler_due_missions,
             router::router_config_read,
             router::router_config_write,
             router::router_select_model,
             router::router_estimate_cost,
+            router::router_record_outcome,
+            router::router_health_stats,
+            bundle::workspace_bundle_export,
+            bundle::workspace_bundle_import,
+            lsp_diag::harness_lsp_diagnostics,
+            harness::harness_agent_card_match,
+            runner::runner_retry_plan,
             workspaces::workspace_list,
             workspaces::workspace_switch,
             workspaces::workspace_create,

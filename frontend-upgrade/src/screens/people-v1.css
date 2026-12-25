@@ -120,6 +120,13 @@
   filter: none;
 }
 
+.people-screen.people-v1 .people-btn.danger,
+.people-screen.people-v1 .people-btn.danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .people-screen.people-v1 .people-btn.full {
   width: 100%;
   padding: 8px 12px;

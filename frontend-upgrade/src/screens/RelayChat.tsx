@@ -38,7 +38,7 @@ function readSavedSender(): string {
 
 type StatusAction = 'start' | 'stop';
 
-export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImported }: { workspaceId: string | null; incomingDraft?: string; onDraftImported?: () => void }) {
+export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImported, fixedRoom }: { workspaceId: string | null; incomingDraft?: string; onDraftImported?: () => void; fixedRoom?: string }) {
   const available = isTauri();
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [statusLoadError, setStatusLoadError] = useState('');
@@ -87,6 +87,12 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     setActionError('');
     stickToBottom.current = true;
   }, [workspaceId]);
+
+  useEffect(() => {
+    if (workspaceId && fixedRoom && isValidRoomId(fixedRoom)) {
+      dispatch({ type: 'room_opened', workspaceId, room: fixedRoom });
+    }
+  }, [workspaceId, fixedRoom]);
 
   useEffect(() => {
     if (!available) return;
@@ -288,7 +294,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   }
 
   return <main className="kova-diagnostics relay-chat relay-v1">
-    <header>
+    {!fixedRoom && <header>
       <div>
         <span className="relay-eyebrow">Operations · Shared office</span>
         <h1>Shared office relay</h1>
@@ -300,9 +306,9 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
           Refresh
         </button>
       </div>
-    </header>
+    </header>}
     {!available ? <p role="status" className="relay-notice">Open the Tauri desktop app to connect to the shared office relay.</p> : <>
-      <section className="relay-panel relay-status" aria-labelledby="relay-status-heading">
+      {!fixedRoom && <section className="relay-panel relay-status" aria-labelledby="relay-status-heading">
         <div className="relay-status-top">
           <div className="relay-status-title">
             <span className="relay-icon-tile" aria-hidden="true"><Icon name="activity" size={18} /></span>
@@ -341,7 +347,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
         </div>
         {actionError && <p className="relay-alert" role="alert">{actionError}</p>}
         {actionMessage && <p className="relay-success" role="status">{actionMessage}</p>}
-      </section>
+      </section>}
 
       {!workspaceId
         ? <div className="relay-panel">
@@ -352,8 +358,8 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
             icon={<Icon name="laptop" size={20} />}
           />
         </div>
-        : <div className="relay-grid">
-          <section className="relay-panel relay-rooms-panel" aria-labelledby="relay-rooms-heading">
+        : <div className={fixedRoom ? "relay-group-grid" : "relay-grid"}>
+          {!fixedRoom && <section className="relay-panel relay-rooms-panel" aria-labelledby="relay-rooms-heading">
             <div className="relay-panel-head">
               <div>
                 <h2 id="relay-rooms-heading">Rooms</h2>
@@ -398,7 +404,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
               </div>
             </form>
             {roomError && <p className="relay-alert" role="alert">{roomError}</p>}
-          </section>
+          </section>}
 
           <section className="relay-panel relay-conversation" aria-labelledby="relay-room-heading">
             <div className="relay-room-head">

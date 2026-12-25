@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createRequestGate,
+  contrastivePayload,
+  isContrastiveDecision,
   formatBytes,
   formatDelta,
   isAgentBreaker,
@@ -12,12 +14,26 @@ import {
   isEvalComparison,
   isEvalRun,
   isReflectionEntry,
-  isRunnerRetryPlanResult,
+  isRetryHandoffPlanResult,
   isScheduledMission,
+  isWorkerJob,
   parseBudgetConfig,
-  parseRunnerRetryPlanResult,
+  parseJobListResult,
+  parseRetryHandoffPlanResult,
+  parseRouterVaultNames,
   parseScheduledMissionList,
+  parseWorkerJob,
 } from '../src/governorEvals.ts';
+
+test('router offers only configured vault names supported by route references', () => {
+  assert.deepEqual(parseRouterVaultNames([
+    { name: 'chutes_api_key', present: true }, { name: 'chutes_api_key', present: true },
+    { name: 'unused_key', present: false }, { name: 'a'.repeat(65), present: true },
+    { name: 'bad name', present: true }, { name: 'gemini_api_key', present: true },
+  ]), ['chutes_api_key', 'gemini_api_key']);
+  assert.throws(() => parseRouterVaultNames([{ name: 'key' }]));
+  assert.throws(() => parseRouterVaultNames(null));
+});
 
 const validCase = { name: 'repo_map', ok: true, durationMs: 12, detail: '12 files, 2048 bytes' };
 
@@ -209,7 +225,7 @@ test('context benchmark accepts optional outline cache timing fields', () => {
   assert.equal(isContextBenchmark({ ...base, outlineSavedPct: null }), false);
 });
 
-test('runner retry plan result validates with and without the handoff packet', () => {
+test('retry handoff plan result validates with and without the handoff packet', () => {
   const basePlan = {
     shouldRetry: true,
     attempt: 1,
@@ -218,7 +234,7 @@ test('runner retry plan result validates with and without the handoff packet', (
     reflections: [],
     route: null,
   };
-  assert.equal(isRunnerRetryPlanResult(basePlan), true);
+  assert.equal(isRetryHandoffPlanResult(basePlan), true);
   const withHandoff = {
     ...basePlan,
     handoffPacket: {
@@ -230,27 +246,27 @@ test('runner retry plan result validates with and without the handoff packet', (
       summary: 'Retry with kova-local and 2 reflections.',
     },
   };
-  assert.equal(isRunnerRetryPlanResult(withHandoff), true);
+  assert.equal(isRetryHandoffPlanResult(withHandoff), true);
 
-  // parseRunnerRetryPlanResult returns the value untouched when valid.
-  assert.deepEqual(parseRunnerRetryPlanResult(withHandoff), withHandoff);
+  // parseRetryHandoffPlanResult returns the value untouched when valid.
+  assert.deepEqual(parseRetryHandoffPlanResult(withHandoff), withHandoff);
 
   // Malformed handoff packets reject the plan.
-  assert.equal(isRunnerRetryPlanResult({
+  assert.equal(isRetryHandoffPlanResult({
     ...basePlan,
     handoffPacket: { attempt: '2', maxAttempts: 3, recommendedModel: null, reflectionLessons: [], diagnostics: '', summary: '' },
   }), false);
-  assert.equal(isRunnerRetryPlanResult({
+  assert.equal(isRetryHandoffPlanResult({
     ...basePlan,
     handoffPacket: { attempt: 2, maxAttempts: 3, recommendedModel: null, reflectionLessons: [42], diagnostics: '', summary: '' },
   }), false);
 
   // Core fields must stay well-formed.
-  assert.equal(isRunnerRetryPlanResult({ ...basePlan, shouldRetry: 'yes' }), false);
-  assert.equal(isRunnerRetryPlanResult({ ...basePlan, attempt: -1 }), false);
-  assert.equal(isRunnerRetryPlanResult(null), false);
+  assert.equal(isRetryHandoffPlanResult({ ...basePlan, shouldRetry: 'yes' }), false);
+  assert.equal(isRetryHandoffPlanResult({ ...basePlan, attempt: -1 }), false);
+  assert.equal(isRetryHandoffPlanResult(null), false);
 
-  assert.throws(() => parseRunnerRetryPlanResult({ ...basePlan, maxAttempts: '3' }), /Malformed/);
+  assert.throws(() => parseRetryHandoffPlanResult({ ...basePlan, maxAttempts: '3' }), /Malformed/);
 });
 
 test('scheduled missions validate individually and as a list', () => {
@@ -274,4 +290,67 @@ test('scheduled missions validate individually and as a list', () => {
   assert.deepEqual(parseScheduledMissionList([]), []);
   assert.throws(() => parseScheduledMissionList({ ...mission }), /Malformed/);
   assert.throws(() => parseScheduledMissionList([mission, { ...mission, id: undefined }]), /Malformed/);
+});
+
+test('contrastive payload requires distinct known runs and explicit finite costs', () => {
+  const runs = ['base', 'a', 'b'].map(id => ({
+    id, label: id, passRatePct: 80, durationMs: 100,
+  }));
+  const costs = { base: '0.2', a: '0', b: '0.15' };
+  const payload = contrastivePayload(runs, 'base', ['a', 'b'], costs);
+  assert.deepEqual(payload.baseline, { id: 'base', passRatePct: 80, durationMs: 100, costUsd: 0.2, note: 'base' });
+  assert.deepEqual(payload.candidates.map(p => p.costUsd), [0, 0.15]);
+  for (const invalid of ['', ' ', '-1', 'Infinity', 'NaN']) {
+    assert.equal(contrastivePayload(runs, 'base', ['a'], { ...costs, a: invalid }), null);
+  }
+  assert.equal(contrastivePayload(runs, 'base', [], costs), null);
+  assert.equal(contrastivePayload(runs, 'base', ['base'], costs), null);
+  assert.equal(contrastivePayload(runs, 'base', ['a', 'a'], costs), null);
+  assert.equal(contrastivePayload(runs, 'base', ['missing'], costs), null);
+  assert.equal(contrastivePayload([{ ...runs[0], passRatePct: NaN }, runs[1]], 'base', ['a'], costs), null);
+});
+
+test('contrastive decisions must identify a submitted winner or explicitly keep baseline', () => {
+  const decision = { winnerId: 'a', improved: true, passRateDeltaPct: 5, costDeltaUsd: -0.1, reason: 'better' };
+  assert.equal(isContrastiveDecision(decision, ['a']), true);
+  assert.equal(isContrastiveDecision(decision, ['b']), false);
+  assert.equal(isContrastiveDecision({ ...decision, costDeltaUsd: Infinity }, ['a']), false);
+  assert.equal(isContrastiveDecision({ ...decision, improved: false }, ['a']), false);
+  assert.equal(isContrastiveDecision({ ...decision, improved: false, winnerId: null }, ['a']), true);
+});
+
+test('job guards validate worker job payloads and parse job list results', () => {
+  const validJob = {
+    id: 7,
+    workspaceId: 'company',
+    title: 'Process inbound events',
+    prompt: 'Handle the webhook payload',
+    status: 'queued',
+    priority: 10,
+    attempts: 0,
+    maxRetries: 2,
+    assignedAgent: 'kova-worker',
+    routedModel: 'chutes-fast',
+    lastError: null,
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+  assert.equal(isWorkerJob(validJob), true);
+
+  assert.equal(isWorkerJob({ ...validJob, status: 'paused' }), false);
+  assert.equal(isWorkerJob({ ...validJob, id: '7' }), false);
+  assert.equal(isWorkerJob({ ...validJob, priority: 'high' }), false);
+  assert.equal(isWorkerJob({ ...validJob, assignedAgent: 42 }), false);
+  assert.equal(isWorkerJob({ ...validJob, createdAt: 'yesterday' }), false);
+
+  const parsed = parseJobListResult([validJob, { ...validJob, id: 8, status: 'running' }]);
+  assert.deepEqual(parsed, [
+    { ...validJob },
+    { ...validJob, id: 8, status: 'running' },
+  ]);
+  assert.throws(() => parseJobListResult([{ ...validJob, status: 'bad' }]), /Malformed job list/);
+
+  const single = parseWorkerJob(validJob);
+  assert.deepEqual(single, validJob);
+  assert.throws(() => parseWorkerJob({ ...validJob, maxRetries: -1 }), /Malformed worker job/);
 });

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createWorkspaceController } from './workspaceController';
+import { previewWorkspaceInvoke } from './previewWorkspaces';
 import type { WorkspaceRecord } from './workspace';
+import './workspace-rail.css';
 
-/** Changes are reported only after the backend confirms the active workspace. */
+/** The rail and desktop use the same workspace controller and confirmed selection. */
 export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: WorkspaceRecord) => void }) {
   const available = isTauri();
   const onChangeRef = useRef(onChange);
@@ -11,36 +13,59 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
   const controllerRef = useRef<ReturnType<typeof createWorkspaceController> | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = createWorkspaceController({
-      invoke: (command, args) => invoke<unknown>(command, args),
-      onChange: (workspace) => onChangeRef.current(workspace),
+      invoke: (command, args) => available ? invoke<unknown>(command, args) : previewWorkspaceInvoke(command, args),
+      onChange: workspace => onChangeRef.current(workspace),
     });
   }
   const controller = controllerRef.current;
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
+  const addButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!available) return;
     void controller.loadList();
     return () => { controller.cancelPending(); };
-  }, [available, controller]);
+  }, [controller]);
 
-  if (!available) return <p>Workspace connection is available in the Tauri app.</p>;
-  return <section><h2>Switch workspace</h2><div className="settings-form">
-    <label>Workspace workspace <select value={state.snapshot?.activeId ?? ''} disabled={!state.snapshot || state.busy}
-      onChange={event => void controller.change('workspace_switch', { id: event.target.value })}>
-      {!state.snapshot && <option value="">{state.error ? 'Unavailable' : 'Loading…'}</option>}
-      {state.snapshot?.workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name} ({workspace.kind})</option>)}
-    </select></label>
-    <button type="button" disabled={state.busy} aria-expanded={state.creating} aria-controls="create-workspace" onClick={() => controller.toggleCreating()}>{state.creating ? 'Cancel' : 'Add workspace'}</button>
+  function closeCreate() {
+    controller.toggleCreating();
+    addButton.current?.focus();
+  }
+
+  return <div className="workspace-rail">
+    <div className="workspace-rail-list" aria-label="Workspaces">
+      {state.snapshot?.workspaces.map(workspace => <button key={workspace.id} type="button"
+        className="workspace-shortcut" title={workspace.name} aria-label={`Switch to ${workspace.name} workspace`}
+        aria-pressed={state.snapshot?.activeId === workspace.id} disabled={state.busy}
+        onClick={() => void controller.change('workspace_switch', { id: workspace.id })}>
+        <span aria-hidden="true">{workspace.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</span>
+      </button>)}
+
     </div>
-    {state.creating && <form id="create-workspace" className="settings-form" onSubmit={event => { event.preventDefault(); void controller.change('workspace_create', { id: state.id, name: state.name, kind: state.kind }); }}>
-      <label>Workspace ID <input value={state.id} onChange={event => controller.setField('id', event.target.value)} required pattern="[A-Za-z0-9_-]+" maxLength={64} /></label>
-      <label>Name <input value={state.name} onChange={event => controller.setField('name', event.target.value)} required maxLength={64} /></label>
-      <label>Type <select value={state.kind} onChange={event => controller.setField('kind', event.target.value)}><option value="personal">Personal</option><option value="company">Company</option></select></label>
-      <button className="settings-primary" disabled={state.busy} type="submit">Create workspace</button>
-    </form>}
-    {state.busy && <p role="status">Updating workspace…</p>}
-    {state.error && <p role="alert">Workspace operation failed. {state.error}</p>}
-    {!state.snapshot && state.error && <button type="button" onClick={() => void controller.loadList()}>Retry</button>}
-  </section>;
+      <button ref={addButton} type="button" className="workspace-add" title="Create workspace" aria-label="Create workspace"
+        aria-expanded={state.creating} aria-controls="workspace-create-panel" disabled={state.busy || !state.snapshot}
+        onClick={() => state.creating ? closeCreate() : controller.toggleCreating()}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    {state.creating && <div className="workspace-create-panel" id="workspace-create-panel" role="dialog" aria-label="Create workspace"
+      onKeyDown={event => { if (event.key === 'Escape' && !state.busy) { event.stopPropagation(); closeCreate(); } }}>
+      <h2>Create workspace</h2>
+      <form onSubmit={event => {
+        event.preventDefault();
+        void controller.change('workspace_create', { id: 'ws-' + crypto.randomUUID(), name: state.name.trim(), kind: state.kind });
+      }}>
+        <label>Name <input autoFocus value={state.name} onChange={event => controller.setField('name', event.target.value)} required maxLength={64}/></label>
+        <label>Type <select value={state.kind} onChange={event => controller.setField('kind', event.target.value)}>
+          <option value="personal">Personal</option><option value="company">Company</option>
+        </select></label>
+        <div className="workspace-create-actions">
+          <button type="button" disabled={state.busy} onClick={closeCreate}>Cancel</button>
+          <button type="submit" disabled={state.busy || !state.name.trim()}>{state.busy ? 'Creating…' : 'Create'}</button>
+        </div>
+      </form>
+      {state.error && <p role="alert">{state.error}</p>}
+    </div>}
+    {!state.creating && state.error && <div className="workspace-create-panel" role="alert">
+      <p>{state.error}</p><button type="button" onClick={() => void controller.loadList()}>Retry</button>
+    </div>}
+  </div>;
 }

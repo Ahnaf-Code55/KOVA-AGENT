@@ -274,26 +274,36 @@ fn write_reflections(list: &[ReflectionEntry]) -> Result<(), String> {
     write_json_atomic(&path, &json!({ "reflections": list }), MAX_JSON_BYTES)
 }
 
-fn score_reflection_relevance(r: &ReflectionEntry, query_tokens: &[String], full_query: &str) -> u32 {
+/// Corpus-aware BM25 scoring (`k1 = 1.5, b = 0.75`) so rare technical terms
+/// (like `refname`, `E0425`, `CORS`) decisively outrank generic words (`fix`, `error`).
+fn bm25_score_reflection(
+    doc_text: &str,
+    full_query: &str,
+    query_tokens: &[String],
+    idf_map: &std::collections::HashMap<String, f64>,
+    avg_dl: f64,
+) -> f64 {
     if query_tokens.is_empty() {
-        return 1;
+        return 1.0;
     }
-    let lesson_lc = r.lesson.to_ascii_lowercase();
-    let domain_lc = r.domain.to_ascii_lowercase();
-    let outcome_lc = r.outcome.to_ascii_lowercase();
-    let mut score = 0u32;
-    if lesson_lc.contains(full_query) || domain_lc.contains(full_query) {
-        score += 10;
-    }
+    let words: Vec<&str> = doc_text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .filter(|t| t.len() >= 2)
+        .collect();
+    let dl = words.len().max(1) as f64;
+    let k1 = 1.5_f64;
+    let b = 0.75_f64;
+
+    let mut score = if doc_text.contains(full_query) { 2.5 } else { 0.0 };
     for tok in query_tokens {
-        if lesson_lc.contains(tok) {
-            score += 3;
-        }
-        if domain_lc.contains(tok) {
-            score += 2;
-        }
-        if outcome_lc.contains(tok) {
-            score += 1;
+        let tf = words.iter().filter(|w| **w == tok.as_str()).count() as f64;
+        if tf > 0.0 {
+            let idf = idf_map.get(tok).copied().unwrap_or(1.0);
+            let denom = tf + k1 * (1.0 - b + b * (dl / avg_dl.max(1.0)));
+            score += idf * ((tf * (k1 + 1.0)) / denom);
+        } else if doc_text.contains(tok.as_str()) {
+            // Partial substring fallback for hyphenated identifiers.
+            score += idf_map.get(tok).copied().unwrap_or(1.0) * 0.4;
         }
     }
     score
@@ -310,26 +320,68 @@ fn filter_reflections(
     let tokens: Vec<String> = q
         .as_deref()
         .map(|s| {
-            s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            let mut uniq = Vec::new();
+            for t in s
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
                 .filter(|t| t.len() >= 2)
-                .map(String::from)
-                .collect()
+            {
+                let owned = t.to_string();
+                if !uniq.contains(&owned) {
+                    uniq.push(owned);
+                }
+            }
+            uniq
         })
         .unwrap_or_default();
 
-    let mut scored: Vec<(u32, usize, ReflectionEntry)> = list
+    let domain_filtered: Vec<(usize, ReflectionEntry)> = list
         .into_iter()
         .enumerate()
         .filter(|(_, r)| {
             d.as_deref()
                 .is_none_or(|dom| r.domain.to_ascii_lowercase() == dom)
         })
-        .filter_map(|(idx, r)| {
-            let s = match q.as_deref() {
-                None => 1,
-                Some(full) => score_reflection_relevance(&r, &tokens, full),
-            };
-            if s > 0 {
+        .collect();
+
+    let Some(full) = q.as_deref() else {
+        return domain_filtered
+            .into_iter()
+            .rev()
+            .take(limit.clamp(1, 50))
+            .map(|(_, r)| r)
+            .collect();
+    };
+
+    let docs: Vec<String> = domain_filtered
+        .iter()
+        .map(|(_, r)| {
+            format!("{} {} {}", r.lesson, r.domain, r.outcome).to_ascii_lowercase()
+        })
+        .collect();
+    let n_docs = docs.len().max(1) as f64;
+    let avg_dl = docs
+        .iter()
+        .map(|doc| {
+            doc.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .filter(|t| t.len() >= 2)
+                .count() as f64
+        })
+        .sum::<f64>()
+        / n_docs;
+
+    let mut idf_map = std::collections::HashMap::new();
+    for tok in &tokens {
+        let df = docs.iter().filter(|doc| doc.contains(tok.as_str())).count() as f64;
+        let idf = ((n_docs - df + 0.5) / (df + 0.5) + 1.0).ln();
+        idf_map.insert(tok.clone(), idf.max(0.1));
+    }
+
+    let mut scored: Vec<(f64, usize, ReflectionEntry)> = domain_filtered
+        .into_iter()
+        .zip(docs.iter())
+        .filter_map(|((idx, r), doc)| {
+            let s = bm25_score_reflection(doc, full, &tokens, &idf_map, avg_dl);
+            if s > 0.0 {
                 Some((s, idx, r))
             } else {
                 None
@@ -337,8 +389,12 @@ fn filter_reflections(
         })
         .collect();
 
-    // Highest relevance first; break ties by newest entry (higher index).
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    // Highest BM25 score first; break ties by newest entry (higher index).
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+    });
     scored
         .into_iter()
         .take(limit.clamp(1, 50))
@@ -570,6 +626,89 @@ fn cli_available(bin: &str) -> bool {
         .is_ok()
 }
 
+// ---------------------------------------------------------------------------
+// Contrastive Propose -> Probe -> Compose (inspired by google-research/harness2)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateProbe {
+    pub id: String,
+    pub pass_rate_pct: f32,
+    pub duration_ms: u64,
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ContrastiveDecision {
+    pub winner_id: Option<String>,
+    pub improved: bool,
+    pub pass_rate_delta_pct: f32,
+    pub cost_delta_usd: f64,
+    pub reason: String,
+}
+
+/// Keeps a candidate ONLY when it strictly beats baseline pass rate (or ties
+/// pass rate at meaningfully lower cost/duration). Regressions are always rejected.
+#[tauri::command]
+pub fn harness_contrastive_select(
+    baseline: CandidateProbe,
+    candidates: Vec<CandidateProbe>,
+) -> ContrastiveDecision {
+    let mut best: Option<&CandidateProbe> = None;
+    for c in &candidates {
+        if !c.pass_rate_pct.is_finite() || !c.cost_usd.is_finite() {
+            continue;
+        }
+        let strictly_higher_pass = c.pass_rate_pct > baseline.pass_rate_pct + 0.01;
+        let same_pass_cheaper = (c.pass_rate_pct - baseline.pass_rate_pct).abs() <= 0.01
+            && (c.cost_usd + 1e-6 < baseline.cost_usd
+                || ((c.cost_usd - baseline.cost_usd).abs() <= 1e-6
+                    && c.duration_ms < baseline.duration_ms));
+        if !strictly_higher_pass && !same_pass_cheaper {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some(cur) => {
+                c.pass_rate_pct > cur.pass_rate_pct + 0.01
+                    || ((c.pass_rate_pct - cur.pass_rate_pct).abs() <= 0.01
+                        && (c.cost_usd + 1e-6 < cur.cost_usd
+                            || ((c.cost_usd - cur.cost_usd).abs() <= 1e-6
+                                && c.duration_ms < cur.duration_ms)))
+            }
+        };
+        if replace {
+            best = Some(c);
+        }
+    }
+
+    match best {
+        Some(w) => ContrastiveDecision {
+            winner_id: Some(w.id.clone()),
+            improved: true,
+            pass_rate_delta_pct: w.pass_rate_pct - baseline.pass_rate_pct,
+            cost_delta_usd: w.cost_usd - baseline.cost_usd,
+            reason: format!(
+                "selected '{}' (pass delta {:+.1}%, cost delta {:+.4} USD)",
+                w.id,
+                w.pass_rate_pct - baseline.pass_rate_pct,
+                w.cost_usd - baseline.cost_usd
+            ),
+        },
+        None => ContrastiveDecision {
+            winner_id: None,
+            improved: false,
+            pass_rate_delta_pct: 0.0,
+            cost_delta_usd: 0.0,
+            reason: "no candidate beat baseline; keeping baseline".to_string(),
+        },
+    }
+}
+
 #[tauri::command]
 pub fn harness_cli_status() -> Vec<CliStatus> {
     ["claude", "codex", "gemini", "opencode", "git", "cargo", "node", "python3"]
@@ -629,6 +768,38 @@ mod tests {
         let hits = filter_reflections(entries, Some("stash exit"), Some("rust"), 5);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "1");
+    }
+
+    #[test]
+    fn contrastive_select_rejects_regressions_and_picks_best_improvement() {
+        let base = CandidateProbe {
+            id: "base".into(),
+            pass_rate_pct: 80.0,
+            duration_ms: 1000,
+            cost_usd: 0.20,
+            note: String::new(),
+        };
+        let regress = CandidateProbe {
+            id: "regress".into(),
+            pass_rate_pct: 70.0,
+            duration_ms: 200,
+            cost_usd: 0.05,
+            note: String::new(),
+        };
+        let better = CandidateProbe {
+            id: "better".into(),
+            pass_rate_pct: 90.0,
+            duration_ms: 1200,
+            cost_usd: 0.25,
+            note: String::new(),
+        };
+        let dec = harness_contrastive_select(base.clone(), vec![regress.clone(), better]);
+        assert!(dec.improved);
+        assert_eq!(dec.winner_id.as_deref(), Some("better"));
+
+        let no_win = harness_contrastive_select(base, vec![regress]);
+        assert!(!no_win.improved);
+        assert_eq!(no_win.winner_id, None);
     }
 
     #[test]

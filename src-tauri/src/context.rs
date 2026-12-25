@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -937,6 +937,103 @@ fn resolve_import_spec(
     None
 }
 
+#[derive(Serialize, Deserialize)]
+struct CachedImportGraph {
+    fingerprint: String,
+    forward: std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+    reverse: std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+type ImportGraphMaps = (
+    std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+    std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+);
+
+fn graph_cache_file_path(root: &Path) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_update(h, root.to_string_lossy().as_bytes());
+    Some(
+        base.join("kova-agent")
+            .join("ox-ctx")
+            .join(format!("graph-{h:016x}.json")),
+    )
+}
+
+fn load_or_build_import_graph(root: &Path, files: &[PathBuf]) -> ImportGraphMaps {
+    let fingerprint = compute_files_fingerprint(files);
+    let cache_path = graph_cache_file_path(root);
+    if let Some(ref cp) = cache_path {
+        if let Ok(raw) = fs::read_to_string(cp) {
+            if let Ok(entry) = serde_json::from_str::<CachedImportGraph>(&raw) {
+                if entry.fingerprint == fingerprint {
+                    return (entry.forward, entry.reverse);
+                }
+            }
+        }
+    }
+
+    let rel_files: Vec<String> = files
+        .iter()
+        .filter_map(|f| {
+            f.strip_prefix(root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    let known: std::collections::HashSet<String> = rel_files.iter().cloned().collect();
+    let mut forward: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
+        std::collections::HashMap::new();
+    let mut reverse: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
+        std::collections::HashMap::new();
+
+    for (abs, rel) in files.iter().zip(rel_files.iter()) {
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(abs) else {
+            continue;
+        };
+        for spec in extract_raw_imports(&content, &ext) {
+            if let Some(dest) = resolve_import_spec(rel, &spec, &known) {
+                if dest != *rel {
+                    forward.entry(rel.clone()).or_default().insert(dest.clone());
+                    reverse.entry(dest).or_default().insert(rel.clone());
+                }
+            }
+        }
+    }
+
+    if let Some(ref cp) = cache_path {
+        if let Some(parent) = cp.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let entry = CachedImportGraph {
+                    fingerprint,
+                    forward: forward.clone(),
+                    reverse: reverse.clone(),
+                };
+                if let Ok(bytes) = serde_json::to_vec(&entry) {
+                    let tmp = cp.with_extension(format!("graph-tmp-{}", std::process::id()));
+                    if let Ok(mut f) = File::create(&tmp) {
+                        if f.write_all(&bytes).is_ok() {
+                            drop(f);
+                            let _ = fs::rename(&tmp, cp);
+                        } else {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (forward, reverse)
+}
+
 /// Computes direct imports, reverse callers (`importedBy`), and bounded transitive
 /// neighbors for a source file inside `repo_cwd`. Blocks path traversal and
 /// symlink escapes outside the repository root.
@@ -965,42 +1062,7 @@ pub fn ox_related_files(
     collect_source_files(&root, &mut files);
     files.sort();
 
-    let rel_files: Vec<String> = files
-        .iter()
-        .filter_map(|f| {
-            f.strip_prefix(&root)
-                .ok()
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-        })
-        .collect();
-    let known: std::collections::HashSet<String> = rel_files.iter().cloned().collect();
-
-    let mut forward: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
-        std::collections::HashMap::new();
-    let mut reverse: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
-        std::collections::HashMap::new();
-
-    for (abs, rel) in files.iter().zip(rel_files.iter()) {
-        let ext = abs
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(abs) else {
-            continue;
-        };
-        for spec in extract_raw_imports(&content, &ext) {
-            if let Some(dest) = resolve_import_spec(rel, &spec, &known) {
-                if dest != *rel {
-                    forward.entry(rel.clone()).or_default().insert(dest.clone());
-                    reverse.entry(dest).or_default().insert(rel.clone());
-                }
-            }
-        }
-    }
+    let (forward, reverse) = load_or_build_import_graph(&root, &files);
 
     let direct_imports: Vec<String> = forward
         .get(&target_rel)
@@ -1053,9 +1115,533 @@ pub fn ox_related_files(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Structural File Outline (`ox_outline`, inspired by Zed)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineResult {
+    pub path: String,
+    pub total_lines: usize,
+    pub outline_lines: usize,
+    pub original_bytes: usize,
+    pub outline_bytes: usize,
+    pub saved_pct: f32,
+    pub outline: String,
+    #[serde(default)]
+    pub cached: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedOutline {
+    fingerprint: String,
+    result: OutlineResult,
+}
+
+fn outline_cache_file_path(abs_path: &Path) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_update(h, abs_path.to_string_lossy().as_bytes());
+    Some(
+        base.join("kova-agent")
+            .join("ox-ctx")
+            .join(format!("outline-{h:016x}.json")),
+    )
+}
+
+fn is_outline_line(trimmed: &str, ext: &str) -> bool {
+    if is_symbol_line(trimmed, ext) {
+        return true;
+    }
+    match ext {
+        "rs" => {
+            trimmed.starts_with("impl ")
+                || trimmed.starts_with("impl<")
+                || trimmed.starts_with("pub(crate) fn ")
+                || trimmed.starts_with("async fn ")
+                || trimmed.starts_with("pub(crate) struct ")
+                || trimmed.starts_with("struct ")
+                || trimmed.starts_with("enum ")
+                || trimmed.starts_with("trait ")
+                || trimmed.starts_with("pub mod ")
+        }
+        "ts" | "tsx" | "js" | "jsx" => {
+            trimmed.starts_with("function ")
+                || trimmed.starts_with("async function ")
+                || trimmed.starts_with("class ")
+                || trimmed.starts_with("interface ")
+                || trimmed.starts_with("type ")
+        }
+        "md" => trimmed.starts_with('#'),
+        _ => false,
+    }
+}
+
+/// Returns a compact, line-numbered structural outline (signatures & headings
+/// only, function bodies collapsed) for a file strictly inside `repo_cwd`.
+#[tauri::command]
+pub fn ox_outline(path: String, repo_cwd: Option<String>) -> Result<OutlineResult, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || has_traversal(trimmed) || Path::new(trimmed).is_absolute() {
+        return Err("invalid relative path".to_string());
+    }
+    let root = resolve_repo(repo_cwd)?;
+    let abs = fs::canonicalize(root.join(trimmed))
+        .map_err(|e| format!("outline target not found: {e}"))?;
+    if !abs.starts_with(&root) || !abs.is_file() {
+        return Err("outline path escapes repository root".to_string());
+    }
+    let fingerprint = compute_files_fingerprint(std::slice::from_ref(&abs));
+    let cache_path = outline_cache_file_path(&abs);
+    if let Some(ref cp) = cache_path {
+        if let Ok(raw_cache) = fs::read_to_string(cp) {
+            if let Ok(entry) = serde_json::from_str::<CachedOutline>(&raw_cache) {
+                if entry.fingerprint == fingerprint {
+                    let mut hit = entry.result;
+                    hit.cached = true;
+                    return Ok(hit);
+                }
+            }
+        }
+    }
+    let raw = fs::read_to_string(&abs).map_err(|e| format!("outline read failed: {e}"))?;
+    let ext = abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let original_bytes = raw.len();
+    let mut total_lines = 0usize;
+    let mut out_lines = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        total_lines += 1;
+        let t = line.trim();
+        if is_outline_line(t, &ext) {
+            let sig: String = t.chars().take(120).collect();
+            out_lines.push(format!("L{}: {sig}", idx + 1));
+            if out_lines.len() >= 200 {
+                break;
+            }
+        }
+    }
+    let outline = out_lines.join("\n");
+    let outline_bytes = outline.len();
+    let saved_pct = if original_bytes > 0 {
+        ((1.0 - (outline_bytes as f32 / original_bytes as f32)) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let result = OutlineResult {
+        path: trimmed.replace('\\', "/"),
+        total_lines,
+        outline_lines: out_lines.len(),
+        original_bytes,
+        outline_bytes,
+        saved_pct,
+        outline,
+        cached: false,
+    };
+    if let Some(ref cp) = cache_path {
+        if let Some(parent) = cp.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let entry = CachedOutline {
+                    fingerprint,
+                    result: result.clone(),
+                };
+                if let Ok(bytes) = serde_json::to_vec(&entry) {
+                    let tmp = cp.with_extension(format!("outline-tmp-{}", std::process::id()));
+                    if let Ok(mut f) = File::create(&tmp) {
+                        if f.write_all(&bytes).is_ok() {
+                            drop(f);
+                            let _ = fs::rename(&tmp, cp);
+                        } else {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// ACI Pre-Write Syntax Gate (`ox_syntax_check`, inspired by SWE-agent)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxIssue {
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxCheckResult {
+    pub ok: bool,
+    pub language: String,
+    pub errors: Vec<SyntaxIssue>,
+}
+
+/// Fast zero-dependency pre-write syntax gate (JSON strict parse + balanced
+/// delimiter/quote check for Rust/TS/JS/Python) returning line-numbered issues.
+#[tauri::command]
+pub fn ox_syntax_check(content: String, extension: String) -> SyntaxCheckResult {
+    let ext = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    if ext == "json" {
+        return match serde_json::from_str::<serde_json::Value>(&content) {
+            Ok(_) => SyntaxCheckResult {
+                ok: true,
+                language: "json".to_string(),
+                errors: Vec::new(),
+            },
+            Err(e) => SyntaxCheckResult {
+                ok: false,
+                language: "json".to_string(),
+                errors: vec![SyntaxIssue {
+                    line: e.line(),
+                    message: e.to_string(),
+                }],
+            },
+        };
+    }
+
+    let mut errors = Vec::new();
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut in_string: Option<(char, usize)> = None;
+    let mut in_block_comment = false;
+    let is_py = ext == "py";
+
+    for (idx, line) in content.lines().enumerate() {
+        let ln = idx + 1;
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let next = chars.get(i + 1).copied();
+
+            if in_block_comment {
+                if c == '*' && next == Some('/') {
+                    in_block_comment = false;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+
+            if let Some((q, _)) = in_string {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == q {
+                    in_string = None;
+                }
+                i += 1;
+                continue;
+            }
+
+            // Skip line/block comments outside strings.
+            if is_py && c == '#' {
+                break;
+            }
+            if !is_py && c == '/' && next == Some('/') {
+                break;
+            }
+            if !is_py && c == '/' && next == Some('*') {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+
+            // Rust lifetimes like `'a` aren't unclosed char literals.
+            if c == '\'' && ext == "rs" {
+                let is_char_lit = chars.get(i + 2) == Some(&'\'')
+                    || (chars.get(i + 1) == Some(&'\\') && chars.get(i + 3) == Some(&'\''));
+                if !is_char_lit {
+                    i += 1;
+                    continue;
+                }
+            }
+
+            if matches!(c, '"' | '\'') {
+                in_string = Some((c, ln));
+                i += 1;
+                continue;
+            }
+
+            match c {
+                '(' | '{' | '[' => stack.push((c, ln)),
+                ')' | '}' | ']' => {
+                    let expected = match c {
+                        ')' => '(',
+                        '}' => '{',
+                        _ => '[',
+                    };
+                    match stack.pop() {
+                        Some((open, _)) if open == expected => {}
+                        Some((open, open_ln)) => errors.push(SyntaxIssue {
+                            line: ln,
+                            message: format!(
+                                "mismatched closing '{c}'; expected match for '{open}' opened at line {open_ln}"
+                            ),
+                        }),
+                        None => errors.push(SyntaxIssue {
+                            line: ln,
+                            message: format!("unexpected closing '{c}' with no matching opener"),
+                        }),
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    if let Some((q, ln)) = in_string {
+        errors.push(SyntaxIssue {
+            line: ln,
+            message: format!("unclosed string literal ({q})"),
+        });
+    }
+    if in_block_comment {
+        errors.push(SyntaxIssue {
+            line: content.lines().count().max(1),
+            message: "unclosed block comment /*".to_string(),
+        });
+    }
+    for (open, ln) in stack {
+        errors.push(SyntaxIssue {
+            line: ln,
+            message: format!("unclosed delimiter '{open}'"),
+        });
+    }
+
+    SyntaxCheckResult {
+        ok: errors.is_empty(),
+        language: ext,
+        errors,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Project Context Auto-Discovery & `@file` / `@diff` Expansion (vs Hermes)
+// ---------------------------------------------------------------------------
+
+const CONTEXT_CANDIDATES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".hermes.md",
+    ".cursorrules",
+    "SOUL.md",
+    "OPENCODE_HANDOFF.md",
+];
+const MAX_DISCOVER_BYTES: usize = 24 * 1024;
+const MAX_EXPAND_REF_BYTES: usize = 12 * 1024;
+
+fn read_text_prefix(path: &Path, limit: usize) -> std::io::Result<(String, bool)> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok((text, truncated)),
+        Err(e) if truncated && e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            Ok((String::from_utf8(bytes).expect("validated UTF-8 prefix"), true))
+        }
+        Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredContextFile {
+    pub path: String,
+    pub bytes: usize,
+    pub truncated: bool,
+    pub content: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverContextResult {
+    pub repo_cwd: String,
+    pub total_bytes: usize,
+    pub files: Vec<DiscoveredContextFile>,
+}
+
+/// Automatically discovers project instruction files (`AGENTS.md`, `CLAUDE.md`,
+/// `GEMINI.md`, `.hermes.md`, `.cursorrules`, `SOUL.md`, `OPENCODE_HANDOFF.md`)
+/// strictly inside `repo_cwd` with a bounded total byte budget.
+#[tauri::command]
+pub fn ox_discover_context(repo_cwd: Option<String>) -> Result<DiscoverContextResult, String> {
+    let root = resolve_repo(repo_cwd)?;
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+
+    for name in CONTEXT_CANDIDATES {
+        if total_bytes >= MAX_DISCOVER_BYTES {
+            break;
+        }
+        let candidate = root.join(name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(canon) = fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon.starts_with(&root) {
+            continue;
+        }
+        let remaining = MAX_DISCOVER_BYTES.saturating_sub(total_bytes);
+        let Ok((content, truncated)) = read_text_prefix(&canon, remaining) else {
+            continue;
+        };
+        total_bytes += content.len();
+        files.push(DiscoveredContextFile {
+            path: (*name).to_string(),
+            bytes: content.len(),
+            truncated,
+            content,
+        });
+    }
+
+    Ok(DiscoverContextResult {
+        repo_cwd: root.to_string_lossy().to_string(),
+        total_bytes,
+        files,
+    })
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpandedRef {
+    pub token: String,
+    pub ok: bool,
+    pub bytes: usize,
+    pub content: String,
+}
+
+/// Safely expands inline `@path/to/file` and `@diff` tokens inside a prompt.
+/// Blocks traversal (`../`), absolute paths, and symlink escapes outside `repo_cwd`.
+#[tauri::command]
+pub fn ox_expand_refs(text: String, repo_cwd: Option<String>) -> Result<Vec<ExpandedRef>, String> {
+    let root = resolve_repo(repo_cwd)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut results = Vec::new();
+
+    for raw_tok in text.split_whitespace() {
+        let Some(after_at) = raw_tok.strip_prefix('@') else {
+            continue;
+        };
+        let cleaned = after_at
+            .trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']' | '"' | '\'' | '`'));
+        if cleaned.is_empty() || !seen.insert(cleaned.to_string()) {
+            continue;
+        }
+        if results.len() >= 10 {
+            break;
+        }
+        if cleaned == "diff" {
+            let out = std::process::Command::new("git")
+                .args(["diff", "--stat", "-p"])
+                .current_dir(&root)
+                .output();
+            match out {
+                Ok(res) if res.status.success() => {
+                    let s = String::from_utf8_lossy(&res.stdout).into_owned();
+                    let cut = if s.len() > MAX_EXPAND_REF_BYTES {
+                        s.floor_char_boundary(MAX_EXPAND_REF_BYTES)
+                    } else {
+                        s.len()
+                    };
+                    let body = s[..cut].to_string();
+                    results.push(ExpandedRef {
+                        token: "@diff".to_string(),
+                        ok: true,
+                        bytes: body.len(),
+                        content: body,
+                    });
+                }
+                Ok(res) => results.push(ExpandedRef {
+                    token: "@diff".to_string(),
+                    ok: false,
+                    bytes: 0,
+                    content: String::from_utf8_lossy(&res.stderr).trim().to_string(),
+                }),
+                Err(e) => results.push(ExpandedRef {
+                    token: "@diff".to_string(),
+                    ok: false,
+                    bytes: 0,
+                    content: format!("git diff failed: {e}"),
+                }),
+            }
+            continue;
+        }
+
+        // Only expand path-like refs (contains `/` or `.`) so `@username` mentions are skipped.
+        if !cleaned.contains('/') && !cleaned.contains('.') {
+            continue;
+        }
+        if has_traversal(cleaned) || Path::new(cleaned).is_absolute() {
+            results.push(ExpandedRef {
+                token: format!("@{cleaned}"),
+                ok: false,
+                bytes: 0,
+                content: "blocked: path escapes repository root".to_string(),
+            });
+            continue;
+        }
+        match fs::canonicalize(root.join(cleaned)) {
+            Ok(canon) if canon.starts_with(&root) && canon.is_file() => match read_text_prefix(&canon, MAX_EXPAND_REF_BYTES) {
+                Ok((body, _)) => {
+                    results.push(ExpandedRef {
+                        token: format!("@{cleaned}"),
+                        ok: true,
+                        bytes: body.len(),
+                        content: body,
+                    });
+                }
+                Err(e) => results.push(ExpandedRef {
+                    token: format!("@{cleaned}"),
+                    ok: false,
+                    bytes: 0,
+                    content: format!("read failed: {e}"),
+                }),
+            },
+            _ => results.push(ExpandedRef {
+                token: format!("@{cleaned}"),
+                ok: false,
+                bytes: 0,
+                content: "not found or outside repository root".to_string(),
+            }),
+        }
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_prefix_bounds_reads_and_preserves_utf8() {
+        let path = std::env::temp_dir().join(format!("kova-prefix-{}", std::process::id()));
+        fs::write(&path, "abéxyz").unwrap();
+        assert_eq!(read_text_prefix(&path, 3).unwrap(), ("ab".into(), true));
+        assert_eq!(read_text_prefix(&path, 4).unwrap(), ("abé".into(), true));
+        assert_eq!(read_text_prefix(&path, 7).unwrap(), ("abéxyz".into(), false));
+        fs::write(&path, [0xff]).unwrap();
+        assert!(read_text_prefix(&path, 3).is_err());
+        let _ = fs::remove_file(path);
+    }
 
     #[test]
     fn trim_output_strips_ansi_and_dedups() {
@@ -1136,6 +1722,60 @@ mod tests {
     }
 
     #[test]
+    fn outline_collapses_bodies_and_syntax_check_catches_errors() {
+        let dir = std::env::temp_dir().join(format!("kova-outline-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let sample = "pub fn alpha(x: i32) -> i32 {\n    let a = x + 1;\n    let b = a * 2;\n    let c = b + 3;\n    let d = c * 4;\n    d\n}\n\npub struct Widget {\n    pub id: u64,\n}\n";
+        fs::write(dir.join("lib.rs"), sample).expect("write");
+
+        let out = ox_outline("lib.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("outline");
+        assert!(out.outline.contains("pub fn alpha"));
+        assert!(out.outline.contains("pub struct Widget"));
+        assert!(!out.outline.contains("let a = x + 1"));
+        assert!(out.saved_pct > 50.0);
+
+        assert!(ox_syntax_check("{\"ok\": true}".to_string(), "json".to_string()).ok);
+        let bad_json = ox_syntax_check("{\"ok\": }".to_string(), "json".to_string());
+        assert!(!bad_json.ok);
+        assert_eq!(bad_json.errors[0].line, 1);
+
+        let bad_rs = ox_syntax_check("fn f<'a>(x: &'a str) { println!(\"hi\"); ".to_string(), "rs".to_string());
+        assert!(!bad_rs.ok);
+        assert!(bad_rs.errors[0].message.contains("unclosed delimiter '{'"));
+
+        let ok_rs = ox_syntax_check("fn f<'a>(x: &'a str) { let _ = x; }".to_string(), "rs".to_string());
+        assert!(ok_rs.ok);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_context_and_expand_refs_work_and_block_traversal() {
+        let dir = std::env::temp_dir().join(format!("kova-disc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("AGENTS.md"), "# Agent Rules\n").expect("write agents");
+        fs::write(dir.join("note.txt"), "hello world").expect("write note");
+
+        let disc = ox_discover_context(Some(dir.to_string_lossy().to_string())).expect("discover");
+        assert_eq!(disc.files.len(), 1);
+        assert_eq!(disc.files[0].path, "AGENTS.md");
+
+        let refs = ox_expand_refs(
+            "Check @note.txt and ping @rahat and block @../secret.txt".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+        )
+        .expect("expand");
+        assert_eq!(refs.len(), 2); // `@rahat` skipped cleanly
+        assert!(refs[0].ok && refs[0].content == "hello world");
+        assert!(!refs[1].ok && refs[1].content.contains("blocked"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn read_slice_rejects_parent_traversal() {
         assert!(ox_read_slice("../secret.txt".to_string(), 1, 10, None).is_err());
     }
@@ -1201,6 +1841,70 @@ mod tests {
         if let Some(cp) = sym_cache_file_path(&fs::canonicalize(&dir).unwrap()) {
             let _ = fs::remove_file(cp);
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_cache_hits_and_invalidates_on_change() {
+        let dir = std::env::temp_dir().join(format!("kova-outline-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("mod.rs");
+        fs::write(&file, "pub fn one() {}\n").expect("write");
+
+        let first = ox_outline("mod.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("first outline");
+        assert!(!first.cached);
+        assert!(first.outline.contains("pub fn one()"));
+
+        let second = ox_outline("mod.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("second outline");
+        assert!(second.cached);
+        assert_eq!(second.outline, first.outline);
+
+        fs::write(&file, "pub fn one() {}\npub fn two() {}\n").expect("rewrite");
+        let third = ox_outline("mod.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("third outline");
+        assert!(!third.cached);
+        assert!(third.outline.contains("pub fn two()"));
+
+        if let Some(cp) = outline_cache_file_path(&fs::canonicalize(&file).unwrap()) {
+            let _ = fs::remove_file(cp);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn related_files_writes_and_reuses_import_graph_cache() {
+        let dir = std::env::temp_dir().join(format!("kova-graph-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("mkdir");
+        fs::write(dir.join("src/util.rs"), "pub fn help() {}\n").expect("util");
+        fs::write(
+            dir.join("src/main.rs"),
+            "use crate::util::help;\npub fn main() { help(); }\n",
+        )
+        .expect("main");
+
+        let first = ox_related_files(
+            "src/main.rs".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some(1),
+        )
+        .expect("first related");
+        assert!(first.imports.contains(&"src/util.rs".to_string()));
+        let cp = graph_cache_file_path(&fs::canonicalize(&dir).unwrap()).expect("cache path");
+        assert!(cp.exists(), "import graph cache should be written");
+
+        let second = ox_related_files(
+            "src/util.rs".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some(1),
+        )
+        .expect("second related");
+        assert!(second.imported_by.contains(&"src/main.rs".to_string()));
+
+        let _ = fs::remove_file(cp);
         let _ = fs::remove_dir_all(&dir);
     }
 

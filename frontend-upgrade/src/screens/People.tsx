@@ -461,7 +461,7 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
               <circle cx="9" cy="7" r="4" />
             </svg>
-            Directory
+            {mode === 'agents' ? 'Agents' : 'Connected'}
           </button>
         </div>
 
@@ -474,8 +474,8 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search people, teams, or messages..."
-            aria-label="Search people, teams, or messages"
+            placeholder={mode === 'agents' ? 'Search agents…' : 'Search people, teams, or messages...'}
+            aria-label={mode === 'agents' ? 'Search agents' : 'Search people, teams, or messages'}
           />
         </label>
 
@@ -822,4 +822,10 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
 export default function People(props: PeopleProps) {
   if (isTauri() && props.mode === 'agents') return <AiTeam workspace={props.workspace} workspaceId={props.workspaceId} conversationsOnly />;
   return isTauri() ? <PeopleBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} /> : <PeopleDemo {...props} />;
+}
+
+export function demoGroupMembers(workspace: Workspace) {
+  return INITIAL_CONVERSATIONS[workspace].filter(person => !person.isGroup && !person.isAgent).map(person => ({
+    id: person.id, name: person.name, kind: person.isAgent ? 'agent' as const : 'person' as const,
+  }));
 }

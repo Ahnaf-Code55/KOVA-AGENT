@@ -1,4 +1,4 @@
-/* Unslop by @heydamir, CC BY 4.0. KOVA keeps its existing graphite and teal palette. */
+/* Unslop by @heydamir, CC BY 4.0. KOVA keeps its blue palette. */
 .app .sidebar-item { min-height: 36px; padding: 8px 12px; font-weight: 400; }
 .app .sidebar-item[aria-current=page] { font-weight: 600; box-shadow: inset 2px 0 var(--shell-mark); }
 .app .sidebar-label { margin: 8px 12px; font-weight: 500; }
