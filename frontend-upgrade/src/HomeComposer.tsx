@@ -17,7 +17,7 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => SpeechInput;
 };
 
-const commands = ['Relay chat', 'Tasks', 'AI Team', 'Live dashboard', 'Hide bot'];
+const commands = ['Recent', 'Tasks', 'AI Team', 'Live dashboard', 'Hide bot'];
 const commandName = (page: string) => '/' + page.toLowerCase().replaceAll(' ', '');
 const sources = [
   { key: 'files', name: 'Text files', description: 'Add a text file to the draft', icon: Attachment01Icon, attach: true },
@@ -110,7 +110,7 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot }:
     }
     setNotice('');
     setDraft(message);
-    onNavigate('Relay chat');
+    onNavigate('Recent');
     return true;
   }
 
@@ -124,7 +124,7 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot }:
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
       sparkColor="#5779c8" sparkBoost={1} width={560} radius={22} maxRows={5}
       morphDuration={240} squash={0.12} tilt={8} pressScale={0.96} />
-    <small className="kova-prompt-hint">Opens Relay chat · Model settings are preview only</small>
+    <small className="kova-prompt-hint">Opens Recent · Model settings are preview only</small>
     {notice && <p className="composer-notice" role="status">{notice}</p>}
   </div>;
 }

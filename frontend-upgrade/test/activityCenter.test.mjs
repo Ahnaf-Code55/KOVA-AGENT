@@ -27,7 +27,7 @@ test('activity mapper classifies breaker, budget, and relay events with safe rou
 
   const relay = mapEventToActivity({ id: 3, seq: 3, ts: 3000, kind: 'relay_message', actor: 'relay', payload: {} });
   assert.equal(relay.source, 'relay');
-  assert.equal(relay.targetScreen, 'Relay chat');
+  assert.equal(relay.targetScreen, 'Recent');
 });
 
 test('mergeActivityItems deduplicates by seq, caps at 50, and tracks unread count', () => {

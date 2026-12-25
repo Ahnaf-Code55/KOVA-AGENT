@@ -43,7 +43,7 @@ function cleanText(raw: unknown, maxLen: number): string {
 export function targetScreenForSource(source: ActivitySource): string {
   switch (source) {
     case 'relay':
-      return 'Relay chat';
+      return 'Recent';
     case 'governor':
     case 'budget':
       return 'Governor';
