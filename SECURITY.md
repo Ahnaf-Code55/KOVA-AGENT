@@ -45,3 +45,8 @@ Status · Pending owner verification. This checklist records the requested accep
 | Context | Related files and outlines reject parent traversal, absolute paths and paths outside the repository, including symlinks. UI errors do not disclose host paths. | @Ahnaf-Code55 and @TRahman2414 |
 
 Record verification results and the tested commit on #173 before closing it. Report any sensitive findings privately through the channel above and track remediation with the appropriate owner.
+
+## Workspace bundle review (#185)
+
+Status · Pending backend owner security sign-off for `bundle.rs`.
+The required review covers the bundle allowlist and secret-value scanning on both import and export, including relay tokens and API keys. Record the reviewed commit and sign-off on #185. Report sensitive findings privately using the channel above.
