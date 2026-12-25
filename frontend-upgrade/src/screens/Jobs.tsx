@@ -39,7 +39,7 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
     setError('');
     try {
       const res = await invoke<unknown>('job_list', {
-        workspace_id: workspaceId!,
+        workspaceId: workspaceId!,
         status: statusFilter === 'all' ? null : statusFilter,
       });
       if (loadGate.current !== token) return;
@@ -72,11 +72,11 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
     setEnqueueError('');
     try {
       const res = await invoke<unknown>('job_enqueue', {
-        workspace_id: workspaceId!,
+        workspaceId: workspaceId!,
         title: title.trim(),
         prompt: prompt.trim(),
         priority: Number(priority) || 100,
-        max_retries: Number(maxRetries) || 2,
+        maxRetries: maxRetries.trim() ? Number(maxRetries) : 2,
       });
       if (!isWorkerJob(res)) throw new Error('Malformed enqueue response.');
       setTitle('');
@@ -95,8 +95,8 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
     if (!available) return;
     try {
       const res = await invoke<unknown>('job_claim_next', {
-        workspace_id: workspaceId!,
-        agent_id: 'kova-worker',
+        workspaceId: workspaceId!,
+        agentId: 'kova-worker',
       });
       if (res === null || res === undefined) {
         setError('No queued job available to claim.');
