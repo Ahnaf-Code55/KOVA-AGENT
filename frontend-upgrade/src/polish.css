@@ -3,7 +3,6 @@
 .app .sidebar-item[aria-current=page] { font-weight: 600; box-shadow: inset 2px 0 var(--shell-mark); }
 .app .sidebar-label { margin: 8px 12px; font-weight: 500; }
 .app .sidebar-brand strong { font-weight: 600; letter-spacing: .03em; }
-.app .app-rail button[aria-pressed=true] { box-shadow: inset 2px 0 var(--shell-mark); }
 .app .home-composer { border-radius: 12px; padding: 12px; }
 .app .home-composer:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .app .home-composer textarea:focus-visible { outline: none; }

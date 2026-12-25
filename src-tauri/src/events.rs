@@ -453,6 +453,9 @@ pub fn event_stream_start(
     port: Option<u16>,
 ) -> Result<EventStreamStatus, String> {
     let target_port = port.unwrap_or(DEFAULT_EVENT_PORT);
+    if target_port < 1024 {
+        return Err("Port must be >= 1024".to_string());
+    }
     let mut guard = state.0.lock().map_err(|_| "event stream lock poisoned")?;
     if let Some(ref existing) = *guard {
         let (subs, buf) = subscriber_and_buffer_counts();

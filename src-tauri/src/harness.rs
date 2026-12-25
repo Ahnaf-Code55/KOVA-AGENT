@@ -739,14 +739,44 @@ pub fn harness_budget_read(lock: State<'_, HarnessLock>) -> Result<Value, String
     Ok(val)
 }
 
-#[tauri::command]
-pub fn harness_budget_write(lock: State<'_, HarnessLock>, payload: Value) -> Result<Value, String> {
-    if payload.as_object().is_none() {
+fn validate_budget_payload(payload: &Value) -> Result<(), String> {
+    let Some(obj) = payload.as_object() else {
         return Err(format!(
             "Invalid budgets.json payload: expected object, got {}; refusing to write it",
-            json_shape_name(&payload)
+            json_shape_name(payload)
         ));
+    };
+    crate::config::guard_no_secrets(payload)?;
+    if let Some(v) = obj.get("maxTurns") {
+        let Some(n) = v.as_u64() else {
+            return Err("budgets.maxTurns must be an integer between 1 and 200".to_string());
+        };
+        if !(1..=200).contains(&n) {
+            return Err("budgets.maxTurns must be between 1 and 200".to_string());
+        }
     }
+    if let Some(v) = obj.get("maxMinutes") {
+        let Some(n) = v.as_u64() else {
+            return Err("budgets.maxMinutes must be an integer between 1 and 480".to_string());
+        };
+        if !(1..=480).contains(&n) {
+            return Err("budgets.maxMinutes must be between 1 and 480".to_string());
+        }
+    }
+    if let Some(v) = obj.get("maxCostUsd") {
+        let Some(n) = v.as_f64() else {
+            return Err("budgets.maxCostUsd must be a number between 0 and 1000".to_string());
+        };
+        if !n.is_finite() || !(0.0..=1000.0).contains(&n) {
+            return Err("budgets.maxCostUsd must be a finite number between 0 and 1000".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn harness_budget_write(lock: State<'_, HarnessLock>, payload: Value) -> Result<Value, String> {
+    validate_budget_payload(&payload)?;
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     let path = hive_root()?.join("budgets.json");
     write_json_atomic(&path, &payload, MAX_HARNESS_JSON_BYTES)?;

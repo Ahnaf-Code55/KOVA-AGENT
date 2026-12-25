@@ -105,17 +105,17 @@ export default function WorkspaceBundle() {
     <section className="kova-ops-panel" aria-labelledby="workspace-bundle-heading">
       <div className="kova-ops-head">
         <h2 id="workspace-bundle-heading">Workspace bundle</h2>
-        <span className="kova-ops-meta">Budgets, reflections &amp; router config — zero secrets by allowlist</span>
+        <span className="kova-ops-meta">Budgets, reflections, and router config with zero secrets by allowlist</span>
       </div>
       {!available ? (
-        <p role="status" className="ops-notice">Open the Tauri desktop app to export or import a workspace bundle.</p>
+        <p role="status" className="ops-notice">Open the Tauri desktop app to export or import a workspace bundle</p>
       ) : (
         <>
           <div className="kova-ops-row">
             <button type="button" className="kova-ops-primary" disabled={exportBusy} onClick={() => void handleExport()}>
-              {exportBusy ? 'Exporting.' : 'Export bundle'}
+              {exportBusy ? 'Exporting' : 'Export bundle'}
             </button>
-            <span className="ops-hint">Downloads <code>kova-workspace-bundle.json</code>; no tokens or vault secrets are included.</span>
+            <span className="ops-hint">Downloads <code>kova-workspace-bundle.json</code> with no tokens or vault secrets</span>
           </div>
           {exportError && <div className="ops-alert" role="alert"><span>{exportError}</span></div>}
           {exportText && (
@@ -146,7 +146,7 @@ export default function WorkspaceBundle() {
             <div className="kova-ops-row">
               <input type="file" accept="application/json,.json" aria-label="Pick a bundle file" onChange={e => void handleFile(e)} />
               <button type="submit" className="ops-btn" disabled={importBusy || !importText.trim()}>
-                {importBusy ? 'Previewing.' : 'Preview import (dry run)'}
+                {importBusy ? 'Previewing' : 'Preview import (dry run)'}
               </button>
               <button
                 type="button"
@@ -156,15 +156,15 @@ export default function WorkspaceBundle() {
               >
                 Confirm import
               </button>
-              <span className="ops-hint">Confirm unlocks only after a dry-run preview of the exact same text.</span>
+              <span className="ops-hint">Confirm unlocks only after a dry-run preview of the exact same text</span>
             </div>
           </form>
           {importError && <div className="ops-alert" role="alert"><span>{importError}</span></div>}
           {importNotice && <p className="ops-success" role="status">{importNotice}</p>}
           {previewMatchesText && preview && (
-            <div className="kova-ops-card" role="status">
-              <div className="kova-ops-card-head"><strong>Import preview (nothing written yet)</strong></div>
-              <p className="kova-ops-meta">Schema v{preview.schemaVersion} · budgets {preview.budgetsUpdated ? 'would be replaced' : 'unchanged'} · {preview.reflectionsImported} reflection(s) · {preview.routesCount} route(s)</p>
+            <div className="bundle-preview-strip" role="status">
+              <strong>Import preview (nothing written yet)</strong>
+              <p className="kova-ops-meta">Schema v{preview.schemaVersion}, budgets {preview.budgetsUpdated ? 'would be replaced' : 'unchanged'}, {preview.reflectionsImported} reflection(s), {preview.routesCount} route(s)</p>
             </div>
           )}
         </>

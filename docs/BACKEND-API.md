@@ -148,7 +148,12 @@ Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes com
 - `secrets_backend_info()` → `{ backend, permissions, returnsValuesToRenderer, osKeychainAvailable, osKeychainBackend, osKeychainPlanned }` (auto-uses OS keychain via `secret-tool` on Linux with zero plaintext on disk, falling back cleanly to `0600` atomic `file-vault`)
 
 ## 14. Core (`config.rs`, `fs_ops.rs`, `pty.rs`, `hive.rs`, `db.rs`, `features.rs`)
-- Config: `config_read`, `config_write`
+- Config: `config_read`, `config_write` (raw `config_write` rejects `"settings"` patches and credential-shaped keys/values)
+- Settings (typed, validated, stored under `settings` in `config.json` with `0600` atomic writes, preserving unrelated top-level keys):
+  - `settings_get()` → `{ theme, reducedMotion, sidebarDefaultHidden, showFloatingAgent, defaultRelaySender, defaultWorkspaceId, harness: { maxTurns, maxMinutes, maxCostUsd, autoVerify, worktreeNonForceDefault }, notifications: { enabled, sound, minSeverity }, privacy: { redactHostPaths, storeUsageMetadataOnly } }`
+  - `settings_update({ patch })` → `AppSettings` (allowlisted fields only; validates enums/bounds/ASCII workspace IDs, blocks C0/C1/bidi chars and credential markers/keys)
+  - `settings_reset({ section? })` → `AppSettings` (`section`: `all` | `general` | `appearance` | `workspaces` | `harness` | `notifications` | `privacy`; recovers a broken targeted section cleanly)
+  - `settings_meta()` → `{ configPath, appName, appVersion, runtime, os, arch, exists, sizeBytes, updatedAtMs }`
 - FS: `fs_list_dir`, `fs_read_text`, `fs_write_text`, `fs_stat`
 - PTY: `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, `pty_list` (events: `pty:data:<id>`, `pty:exit:<id>`)
 - Hive: `hive_health`, `hive_list_agents`, `hive_board`, `hive_read_memory`, `hive_read_tasks`, `hive_write_tasks`
