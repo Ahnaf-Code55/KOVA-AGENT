@@ -69,6 +69,7 @@ export interface PromptBarProps {
   defaultModel?: string;
   efforts?: string[];
   defaultEffort?: string;
+  onModelChange?: (model: PromptBarModel) => void;
   onEffortChange?: (effort: string) => void;
   busy?: boolean;
   onSend?: (text: string, detail: PromptBarSendDetail) => void | boolean;
@@ -99,7 +100,7 @@ type Row = {
   attach?: boolean;
 };
 type Token = { kind: 'at' | 'slash'; query: string; start: number };
-type Latest = Pick<PromptBarProps, 'onSend' | 'onStop' | 'onAttach' | 'onDictate' | 'onEffortChange'>;
+type Latest = Pick<PromptBarProps, 'onSend' | 'onStop' | 'onAttach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
 
 interface SendGlyphProps {
   busy: boolean;
@@ -258,6 +259,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   defaultModel = '',
   efforts = DEFAULT_EFFORTS,
   defaultEffort = '',
+  onModelChange,
   onEffortChange,
   busy = false,
   onSend,
@@ -288,7 +290,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const lastOpen = useRef<string | null>(null);
   const dictation = useRef(0);
   const latest = useRef<Latest>({});
-  latest.current = { onSend, onStop, onAttach, onDictate, onEffortChange };
+  latest.current = { onSend, onStop, onAttach, onDictate, onModelChange, onEffortChange };
 
   const [localDraft, setLocalDraft] = useState('');
   const draft = value ?? localDraft;
@@ -310,6 +312,29 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const [active, setActive] = useState(0);
   const [listening, setListening] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [effortDir, setEffortDir] = useState<'up' | 'down'>('up');
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const sendTimer = useRef<number | null>(null);
+  const pulseTimer = useRef<number | null>(null);
+
+  const triggerPulse = useCallback(() => {
+    const el = fieldRef.current;
+    if (!el || reduce) return;
+    el.removeAttribute('data-pulse');
+    void el.offsetWidth;
+    el.setAttribute('data-pulse', '');
+    if (pulseTimer.current) window.clearTimeout(pulseTimer.current);
+    pulseTimer.current = window.setTimeout(() => {
+      el.removeAttribute('data-pulse');
+    }, 520);
+  }, [reduce]);
+
+  useEffect(() => () => {
+    if (sendTimer.current) window.clearTimeout(sendTimer.current);
+    if (pulseTimer.current) window.clearTimeout(pulseTimer.current);
+  }, []);
 
   const model = models.find(m => m.key === modelKey) ?? models[0];
   const menuId = useId();
@@ -496,7 +521,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const setEffort = (i: number) => {
     const next = Math.max(0, Math.min(efforts.length - 1, i));
     if (next === effortIndex) return;
+    setEffortDir(next > effortIndex ? 'up' : 'down');
     setEffortIndex(next);
+    triggerPulse();
     latest.current.onEffortChange?.(efforts[next]);
   };
   const effortFromPointer = (e: PointerEvent<HTMLDivElement>) => {
@@ -530,6 +557,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
     if (open === 'model') {
       setModelKey(row.key);
       setModelOpen(false);
+      triggerPulse();
+      const chosen = models.find(m => m.key === row.key);
+      if (chosen) latest.current.onModelChange?.(chosen);
       focusInput();
       return;
     }
@@ -539,11 +569,14 @@ const PromptBar: React.FC<PromptBarProps> = ({
       Promise.resolve(latest.current.onAttach?.()).then(files => {
         if (!files) return;
         setAttachments(a => [...a, ...(Array.isArray(files) ? files : [files])]);
+        triggerPulse();
       });
     } else if (open === 'at') {
       setDraft(`${head}@${row.name} `);
+      triggerPulse();
     } else {
       setDraft(`${head}${row.name} `);
+      triggerPulse();
     }
     setPlusOpen(false);
     setDismissed(false);
@@ -553,6 +586,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const send = () => {
     if (!canSend || busy) return;
     if (latest.current.onSend?.(draft.trim(), { attachments, model, effort: level }) === false) return;
+    if (!reduce) {
+      setSending(true);
+      if (sendTimer.current) window.clearTimeout(sendTimer.current);
+      sendTimer.current = window.setTimeout(() => setSending(false), 420);
+      triggerPulse();
+    }
     if (value === undefined) setDraft('');
     setAttachments([]);
     setDismissed(false);
@@ -621,14 +660,22 @@ const PromptBar: React.FC<PromptBarProps> = ({
   return (
     <div
       ref={rootRef}
+      onFocus={() => setFocused(true)}
       onBlur={e => {
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
           closeMenus();
           setDismissed(true);
         }
+        if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) {
+          setFocused(false);
+        }
       }}
       className={`prompt-bar${className ? ` ${className}` : ''}`}
       data-busy={busy ? '' : undefined}
+      data-focused={focused || open ? '' : undefined}
+      data-sending={sending ? '' : undefined}
+      data-listening={listening ? '' : undefined}
+      data-armed={armed ? '' : undefined}
       style={
         {
           '--pb-bg': background,
@@ -658,7 +705,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         >
           {open === 'effort' ? (
             <>
-              <div className="prompt-bar__level">
+              <div className="prompt-bar__level" data-dir={effortDir}>
                 <span key={level}>{level}</span>
               </div>
               <div
@@ -714,6 +761,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   id={`${menuId}-${i}`}
                   aria-selected={i === cursor}
                   className="prompt-bar__row"
+                  style={{ '--pb-i': Math.min(i, 8) } as CSSProperties}
                   onMouseDown={e => e.preventDefault()}
                   onPointerMove={e => {
                     if (e.pointerType === 'mouse') setActive(i);
@@ -740,6 +788,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       ) : null}
 
       <div
+        ref={fieldRef}
         className="prompt-bar__field"
         role="presentation"
         onPointerDown={e => {
@@ -792,6 +841,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           onChange={e => {
             setDraft(e.target.value);
             if (maxed && !reduce && sparkBoost > 0) charge.current = Math.min(1, charge.current + 0.38 * sparkBoost);
+            triggerPulse();
             setDismissed(false);
             closeMenus();
             setActive(0);
@@ -839,7 +889,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 focusInput();
               }}
             >
-              <span>{model.name}</span>
+              <span key={model.key} className="prompt-bar__swap" data-dir="up">{model.name}</span>
               <HugeiconsIcon icon={ArrowDown01Icon} size={14} strokeWidth={2} />
             </button>
           ) : null}
@@ -862,7 +912,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 if (effortOpen) focusInput();
               }}
             >
-              <span>{level}</span>
+              <span key={level} className="prompt-bar__swap" data-dir={effortDir}>{level}</span>
             </button>
           ) : null}
           <span className="prompt-bar__spacer" />

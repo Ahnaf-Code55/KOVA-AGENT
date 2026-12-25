@@ -1,18 +1,434 @@
-.workspace-rail { display: flex; flex-direction: column; align-items: center; gap: 6px; position: relative; width: 100%; min-height: 0; flex: 0 1 auto; }
-.workspace-rail-list { display: flex; flex-direction: column; align-items: center; gap: 6px; max-height: 36vh; overflow-y: auto; scrollbar-width: thin; }
-.app-rail .workspace-shortcut, .app-rail .workspace-add { flex: none; width: 36px; height: 36px; border-radius: 10px; }
-.app-rail .workspace-shortcut { background: var(--sidebar); border: 1px solid var(--shell-line); color: var(--shell-ink); font-size: 13px; font-weight: 650; }
-.app-rail .workspace-shortcut:hover, .app-rail .workspace-shortcut[aria-pressed=true] { background: var(--shell-active); color: var(--shell-mark); }
-.app-rail .workspace-shortcut[aria-pressed=true] { box-shadow: inset 2px 0 var(--shell-mark); border-color: var(--shell-mark); }
-.app-rail .workspace-add { border: 1px dashed var(--shell-line); }
-.workspace-create-panel { position: absolute; left: calc(100% + 8px); top: 0; width: min(280px, calc(100vw - 70px)); padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 6px 20px #0003; z-index: 10; }
-.workspace-create-panel h2 { margin: 0 0 12px; font-size: 16px; }
-.workspace-create-panel form, .workspace-create-panel label { display: grid; gap: 8px; }
-.workspace-create-panel form { gap: 12px; }
-.workspace-create-panel input, .workspace-create-panel select { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
-.workspace-create-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.app-rail .workspace-create-panel button { width: auto; height: auto; padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); }
-.app-rail .workspace-create-panel button:disabled { opacity: .6; }
-.app-rail .workspace-create-panel button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-[data-theme="dark"] .app-rail .workspace-create-panel button[type="submit"]:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-[data-theme="dark"] .workspace-create-panel[role="alert"], [data-theme="dark"] .workspace-create-panel [role="alert"] { color: var(--danger); }
+/* Ultra-refined slim 44px obsidian/alabaster app rail and workspace switcher. */
+
+.app .app-rail {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  width: var(--rail-width);
+  padding: 10px 0;
+  gap: 6px;
+  align-items: center;
+  background: linear-gradient(180deg, #1b1f2a 0%, #141720 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset -1px 0 0 rgba(255, 255, 255, 0.05),
+    6px 0 20px -6px rgba(0, 0, 0, 0.72),
+    2px 0 6px -1px rgba(0, 0, 0, 0.42);
+  overflow: visible;
+}
+
+[data-theme="light"] .app .app-rail {
+  background: linear-gradient(180deg, #ffffff 0%, #f5f7fa 100%);
+  border-right: 1px solid rgba(15, 23, 42, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    5px 0 18px -8px rgba(15, 23, 42, 0.16),
+    1px 0 4px rgba(15, 23, 42, 0.06);
+}
+
+.app .app-rail button {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-base) var(--ease-enter),
+    transform 160ms var(--ease-spring);
+}
+
+.app .app-rail button:hover {
+  background: var(--sp-recessed-bg, var(--hover));
+  border-color: var(--sp-hairline, var(--shell-line));
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+.app .app-rail button:active {
+  transform: scale(0.92);
+}
+
+.app .app-rail button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Detached left-edge active indicator pill (replaces curved inset crescent shadow) */
+.app .app-rail .workspace-shortcut[aria-pressed="true"]::before,
+.app .app-rail .rail-bottom > button[aria-current="page"]::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  width: 2.5px;
+  height: 14px;
+  border-radius: 0 3px 3px 0;
+  background: var(--sp-accent-fill, var(--shell-mark));
+  transform: translateY(-50%);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--sp-accent-fill, var(--shell-mark)) 45%, transparent);
+  animation: kova-rail-pill-in 220ms var(--ease-spring) both;
+}
+
+@keyframes kova-rail-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scaleY(1);
+  }
+}
+
+.app .workspace-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+  width: 100%;
+  min-height: 0;
+  flex: 0 1 auto;
+}
+
+.app .workspace-rail-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 1px 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.app .workspace-rail-list::-webkit-scrollbar {
+  display: none;
+}
+
+.app .app-rail .workspace-shortcut,
+.app .app-rail .workspace-add {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.app .app-rail .workspace-shortcut {
+  background: var(--sp-card-bg, var(--surface));
+  border: 1px solid var(--sp-hairline, var(--shell-line));
+  color: var(--sp-ink-secondary, var(--shell-muted));
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: var(--sp-specular), 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+[data-theme="light"] .app .app-rail .workspace-shortcut {
+  box-shadow: var(--sp-specular), 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.app .app-rail .workspace-shortcut:hover:not(:disabled) {
+  background: var(--sp-control-hover, var(--hover));
+  border-color: var(--sp-control-border, var(--line-strong));
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+.app .app-rail .workspace-shortcut[aria-pressed="true"] {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02)), var(--sp-active-pill, var(--shell-active));
+  border-color: color-mix(in srgb, var(--sp-accent-fill, var(--shell-mark)) 44%, var(--sp-control-border, var(--shell-line)));
+  color: var(--sp-ink, var(--shell-ink));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 6px rgba(0, 0, 0, 0.30);
+}
+
+[data-theme="light"] .app .app-rail .workspace-shortcut[aria-pressed="true"] {
+  background: #ffffff;
+  border-color: color-mix(in srgb, var(--sp-accent-fill, var(--shell-mark)) 44%, var(--sp-control-border));
+  color: var(--sp-accent-fill, var(--shell-mark));
+  box-shadow: var(--sp-shadow-pill), var(--sp-specular);
+}
+
+.app .app-rail .workspace-add {
+  background: transparent;
+  border: 1px solid var(--sp-hairline, var(--shell-line));
+  color: var(--sp-ink-muted, var(--shell-muted));
+  box-shadow: none;
+}
+
+.app .app-rail .workspace-add svg {
+  width: 13px;
+  height: 13px;
+  transition: transform 220ms var(--ease-spring);
+}
+
+.app .app-rail .workspace-add:hover:not(:disabled) {
+  background: var(--sp-recessed-bg, var(--hover));
+  border-color: var(--sp-control-border, var(--line-strong));
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+.app .app-rail .workspace-add:hover:not(:disabled) svg {
+  transform: rotate(90deg);
+}
+
+.app .app-rail .workspace-add:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Collapsed sidebar quick group buttons */
+.app .rail-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  margin-top: 2px;
+  padding-top: 6px;
+}
+
+.app .rail-pages::before,
+.app .rail-bottom::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 1px;
+  margin: 0 auto 4px;
+  background: var(--sp-hairline, var(--shell-line));
+}
+
+.app .app-rail .rail-pages button {
+  width: 28px;
+  height: 28px;
+}
+
+/* Bottom utility group */
+.app .rail-bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  width: 100%;
+}
+
+.app .app-rail .rail-bottom > button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.app .app-rail .rail-bottom > button[aria-label="Settings"] svg {
+  transition: transform 280ms var(--ease-spring);
+}
+
+.app .app-rail .rail-bottom > button[aria-label="Settings"]:hover svg {
+  transform: rotate(45deg);
+}
+
+.app .app-rail .rail-bottom > button[aria-current="page"],
+.app .app-rail .rail-bottom > button[aria-pressed="true"] {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02)), var(--sp-active-pill, var(--shell-active));
+  border-color: color-mix(in srgb, var(--sp-accent-fill, var(--shell-mark)) 40%, var(--sp-control-border, var(--shell-line)));
+  color: var(--sp-accent-fill, var(--shell-mark));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 2px 6px rgba(0, 0, 0, 0.26);
+}
+
+[data-theme="light"] .app .app-rail .rail-bottom > button[aria-current="page"],
+[data-theme="light"] .app .app-rail .rail-bottom > button[aria-pressed="true"] {
+  background: #ffffff;
+  border-color: color-mix(in srgb, var(--sp-accent-fill, var(--shell-mark)) 40%, var(--sp-control-border));
+  box-shadow: var(--sp-shadow-pill), var(--sp-specular);
+}
+
+/* Refined obsidian/alabaster profile badge (replaces loud flat blue circle) */
+.app .rail-profile {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.app .app-rail .rail-profile > button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.app .app-rail .rail-avatar {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #2b3242, #171b24);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #dfe4ee;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.32);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+[data-theme="light"] .app .app-rail .rail-avatar {
+  background: linear-gradient(180deg, #ffffff, #e6eaf0);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #374151;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.app .app-rail .rail-profile > button:hover .rail-avatar,
+.app .app-rail .rail-profile > button[aria-expanded="true"] .rail-avatar {
+  border-color: var(--sp-accent-fill, var(--shell-mark));
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+.app .app-rail .rail-avatar svg {
+  width: 12px;
+  height: 12px;
+}
+
+.app .app-rail .rail-profile .menu {
+  left: calc(100% + 12px);
+  bottom: 0;
+  top: auto;
+  right: auto;
+  min-width: 168px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--sp-control-border, var(--line));
+  background: var(--sp-card-bg, var(--surface));
+  color: var(--sp-ink, var(--text));
+  box-shadow: var(--shadow-lg);
+}
+
+.app .app-rail .rail-profile .menu strong {
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sp-ink-muted, var(--muted));
+}
+
+.app .app-rail .rail-profile .menu button {
+  width: 100%;
+  height: auto;
+  display: flex;
+  justify-content: flex-start;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--sp-ink, var(--text));
+}
+
+.app .app-rail .rail-profile .menu button:hover,
+.app .app-rail .rail-profile .menu button:focus-visible {
+  background: var(--sp-recessed-bg, var(--hover));
+  color: var(--sp-ink, var(--text));
+}
+
+/* Workspace create popover */
+.app .workspace-create-panel {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 0;
+  width: min(260px, calc(100vw - 60px));
+  padding: 14px;
+  border: 1px solid var(--sp-control-border, var(--line));
+  border-radius: 10px;
+  background: var(--sp-card-bg, var(--surface));
+  color: var(--sp-ink, var(--text));
+  box-shadow: var(--shadow-lg);
+  z-index: 12;
+}
+
+.app .workspace-create-panel h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.app .workspace-create-panel form,
+.app .workspace-create-panel label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.app .workspace-create-panel form {
+  gap: 10px;
+}
+
+.app .workspace-create-panel input,
+.app .workspace-create-panel select {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--sp-control-border, var(--line));
+  border-radius: 7px;
+  background: var(--sp-control-bg, var(--bg));
+  color: var(--sp-ink, var(--text));
+  font: inherit;
+}
+
+.app .workspace-create-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.app .app-rail .workspace-create-panel button {
+  width: auto;
+  height: auto;
+  padding: 6px 12px;
+  border: 1px solid var(--sp-control-border, var(--line));
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--sp-ink, var(--text));
+}
+
+.app .app-rail .workspace-create-panel button:disabled {
+  opacity: 0.55;
+}
+
+.app .app-rail .workspace-create-panel button:hover:not(:disabled) {
+  background: var(--sp-control-hover, var(--hover));
+}
+
+[data-theme="dark"] .app .app-rail .workspace-create-panel button[type="submit"]:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+[data-theme="dark"] .app .workspace-create-panel[role="alert"],
+[data-theme="dark"] .app .workspace-create-panel [role="alert"] {
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app .app-rail .workspace-shortcut[aria-pressed="true"]::before,
+  .app .app-rail .rail-bottom > button[aria-current="page"]::before {
+    animation: none;
+  }
+
+  .app .app-rail .workspace-add svg,
+  .app .app-rail .rail-bottom > button[aria-label="Settings"] svg {
+    transition: none;
+  }
+}
+
+[data-reduced-motion="true"] .app .app-rail .workspace-shortcut[aria-pressed="true"]::before,
+[data-reduced-motion="true"] .app .app-rail .rail-bottom > button[aria-current="page"]::before {
+  animation: none !important;
+}

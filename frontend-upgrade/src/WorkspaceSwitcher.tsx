@@ -44,7 +44,7 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
       <button ref={addButton} type="button" className="workspace-add" title="Create workspace" aria-label="Create workspace"
         aria-expanded={state.creating} aria-controls="workspace-create-panel" disabled={state.busy || !state.snapshot}
         onClick={() => state.creating ? closeCreate() : controller.toggleCreating()}>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
     {state.creating && <div className="workspace-create-panel" id="workspace-create-panel" role="dialog" aria-label="Create workspace"
       onKeyDown={event => { if (event.key === 'Escape' && !state.busy) { event.stopPropagation(); closeCreate(); } }}>

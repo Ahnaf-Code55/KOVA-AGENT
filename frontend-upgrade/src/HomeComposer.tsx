@@ -29,11 +29,13 @@ const models = [
 ];
 const promptCommands = commands.map(page => ({ key: commandName(page).slice(1), name: commandName(page), description: page }));
 
-export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot }: {
+export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, onModelChange, onEffortChange }: {
   draft: string;
   setDraft: (value: string) => void;
   onNavigate: (page: string) => void;
   onHideBot?: () => void;
+  onModelChange?: (name: string) => void;
+  onEffortChange?: (effort: string) => void;
 }) {
   const file = useRef<HTMLInputElement>(null);
   const fileResult = useRef<((name?: string) => void) | null>(null);
@@ -121,10 +123,11 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot }:
       sources={sources} commands={promptCommands} models={models} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       onSend={(text, detail) => send(text, detail.attachments)} onAttach={attach}
       onDictate={dictate} onStopDictate={() => speech.current?.stop()}
+      onModelChange={model => onModelChange?.(model.name)}
+      onEffortChange={effort => onEffortChange?.(effort)}
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
-      sparkColor="#5779c8" sparkBoost={1} width={560} radius={22} maxRows={5}
-      morphDuration={240} squash={0.12} tilt={8} pressScale={0.96} />
-    <small className="kova-prompt-hint">Opens Relay chat · Model settings are preview only</small>
+      sparkColor="var(--accent)" sparkBoost={1.35} width={560} radius={22} maxRows={5}
+      morphDuration={280} squash={0.18} tilt={10} pressScale={0.93} />
     {notice && <p className="composer-notice" role="status">{notice}</p>}
   </div>;
 }

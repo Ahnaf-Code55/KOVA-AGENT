@@ -1,0 +1,513 @@
+/* KOVA app-wide motion system — GPU-composited transform/opacity choreography with obsidian surface polish. */
+
+@keyframes kova-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kova-slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kova-rail-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes kova-breadcrumb-swap {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kova-screen-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kova-card-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kova-pop-spring {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kova-mark-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.84) rotate(-6deg);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes kova-composer-enter {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kova-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kova-fab-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.72) translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes kova-bell-chime {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-10deg);
+  }
+  55% {
+    transform: rotate(8deg);
+  }
+  80% {
+    transform: rotate(-4deg);
+  }
+}
+
+/* ── Shell entrance & live navigation feedback ─────────────────────────────── */
+.app-rail {
+  animation: kova-fade-in 260ms var(--ease-enter) both;
+}
+
+.app-rail .workspace-rail-list > *,
+.app-rail .rail-pages > button,
+.app-rail .rail-bottom > * {
+  animation: kova-rail-in 320ms var(--ease-spring) both;
+}
+
+.app-rail .workspace-rail-list > *:nth-child(2),
+.app-rail .rail-pages > button:nth-child(2) { animation-delay: 30ms; }
+.app-rail .workspace-rail-list > *:nth-child(3),
+.app-rail .rail-pages > button:nth-child(3) { animation-delay: 60ms; }
+.app-rail .workspace-rail-list > *:nth-child(4),
+.app-rail .rail-pages > button:nth-child(4) { animation-delay: 90ms; }
+.app-rail .rail-bottom > *:nth-child(2) { animation-delay: 60ms; }
+.app-rail .rail-bottom > *:nth-child(3) { animation-delay: 110ms; }
+
+.app-rail button {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-base) var(--ease-enter),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.app-rail button:hover {
+  transform: translateY(-1px);
+}
+
+.app-rail button:active {
+  transform: scale(0.92);
+  transition-duration: var(--duration-press);
+}
+
+.app-sidebar {
+  animation: kova-fade-in 300ms var(--ease-enter) both;
+}
+
+.sidebar-brand .sidebar-toggle {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.sidebar-brand .sidebar-toggle:active {
+  transform: scale(0.92);
+}
+
+.branched-menu__item {
+  transition:
+    color 180ms ease,
+    transform 180ms var(--ease-enter);
+}
+
+.branched-menu__item:hover {
+  transform: translateX(2px);
+}
+
+.branched-menu__item:active {
+  transform: scale(0.98);
+}
+
+.shell-top {
+  animation: kova-slide-down 280ms var(--ease-enter) both;
+}
+
+.shell-breadcrumb-label {
+  display: inline-block;
+  animation: kova-breadcrumb-swap 240ms var(--ease-enter) both;
+}
+
+.shell-search-trigger {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-spring),
+    box-shadow var(--duration-base) var(--ease-enter);
+}
+
+.shell-search-trigger:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-xs);
+}
+
+.shell-search-trigger:active {
+  transform: scale(0.97);
+}
+
+.shell-top-actions .activity-trigger,
+.shell-top-actions > button {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.shell-top-actions .activity-trigger:hover svg {
+  animation: kova-bell-chime 420ms var(--ease-enter);
+}
+
+.shell-top-actions .activity-trigger:active,
+.shell-top-actions > button:active {
+  transform: scale(0.93);
+}
+
+/* ── Home screen choreography (original mark + composer layout preserved) ──── */
+.chat-home-brand .agent-home-mark {
+  animation: kova-mark-enter 460ms var(--ease-spring) both;
+  transition:
+    transform 260ms var(--ease-spring),
+    box-shadow 260ms var(--ease-enter),
+    border-color 200ms ease;
+}
+
+.chat-home-brand .agent-home-mark:hover {
+  transform: translateY(-2px) scale(1.06) rotate(-3deg);
+  box-shadow: var(--shadow-md);
+}
+
+.chat-home-brand h1 {
+  animation: kova-breadcrumb-swap 420ms var(--ease-enter) 60ms both;
+}
+
+.chat-home-inner > .kova-prompt {
+  animation: kova-composer-enter 480ms var(--ease-enter) 70ms both;
+}
+
+.chat-home-inner > .kova-prompt .kova-prompt-hint {
+  animation: kova-fade-in 360ms var(--ease-enter) 200ms both;
+}
+
+/* ── Screen transitions across all views without unmounting hidden tabs ────── */
+.screen-container > :not([hidden]) {
+  animation: kova-screen-enter var(--duration-enter) var(--ease-enter) both;
+}
+
+/* Staggered card & panel entrances on visible screens */
+.report-section,
+.report-note,
+.sp-card,
+.ops-card,
+.pv-card,
+.agent-tools button {
+  animation: kova-card-rise 360ms var(--ease-enter) both;
+}
+
+.report-section:nth-child(2),
+.sp-card:nth-child(2),
+.ops-card:nth-child(2),
+.pv-card:nth-child(2),
+.agent-tools button:nth-child(2) { animation-delay: 40ms; }
+
+.report-section:nth-child(3),
+.sp-card:nth-child(3),
+.ops-card:nth-child(3),
+.pv-card:nth-child(3),
+.agent-tools button:nth-child(3) { animation-delay: 80ms; }
+
+.report-section:nth-child(4),
+.sp-card:nth-child(4),
+.ops-card:nth-child(4),
+.pv-card:nth-child(4),
+.agent-tools button:nth-child(4) { animation-delay: 120ms; }
+
+.ops-card:nth-child(5),
+.sp-card:nth-child(5) { animation-delay: 160ms; }
+.ops-card:nth-child(6),
+.sp-card:nth-child(6) { animation-delay: 200ms; }
+
+/* Settings section content switches smoothly */
+.sp-panel {
+  animation: kova-screen-enter 280ms var(--ease-enter) both;
+}
+
+/* Tactile hover & press lift for common action controls and cards */
+.agent-tools button,
+.ops-card,
+.report-section,
+.report-stats > div {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-base) var(--ease-enter),
+    transform 180ms var(--ease-spring);
+}
+
+.agent-tools button:hover,
+.ops-card:hover {
+  transform: translateY(-2px);
+}
+
+.agent-tools button:active,
+.ops-card:active {
+  transform: scale(0.985);
+}
+
+.primary,
+.ops-btn,
+.inspector-toggle,
+.sp-btn {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform 140ms var(--ease-spring);
+}
+
+.primary:active:not(:disabled),
+.ops-btn:active:not(:disabled),
+.inspector-toggle:active:not(:disabled),
+.sp-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* ── Floating assistant button & popover ───────────────────────────────────── */
+.floating-agent-button {
+  animation: kova-fab-enter 420ms var(--ease-spring) 180ms both;
+  transition:
+    transform 220ms var(--ease-spring),
+    box-shadow 220ms var(--ease-enter),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.floating-agent-button:hover {
+  transform: translateY(-3px) scale(1.06);
+  box-shadow: var(--shadow-lg);
+}
+
+.floating-agent-button:active {
+  transform: scale(0.92);
+}
+
+.floating-agent-panel {
+  transform-origin: bottom right;
+  animation: kova-pop-spring 260ms var(--ease-spring) both;
+}
+
+/* ── Dialogs, command palette, popovers, and toasts ────────────────────────── */
+.palette[open],
+.wizard-dialog[open],
+.shortcuts-dialog[open] {
+  animation: kova-dialog-enter 240ms var(--ease-enter) both;
+}
+
+.palette[open]::backdrop,
+.wizard-dialog[open]::backdrop,
+.shortcuts-dialog[open]::backdrop {
+  animation: kova-fade-in 200ms var(--ease-enter) both;
+}
+
+.palette-option {
+  transition:
+    background-color 140ms var(--ease-standard),
+    transform 160ms var(--ease-enter);
+}
+
+.palette-option[aria-selected="true"] {
+  transform: translateX(3px);
+}
+
+.palette-enter {
+  transition: opacity 150ms ease, transform 180ms var(--ease-spring);
+  transform: translateX(-4px);
+}
+
+.palette-option[aria-selected="true"] .palette-enter {
+  transform: translateX(0);
+}
+
+.workspace-create-panel,
+.rail-profile .menu,
+.composer-commands,
+.notice {
+  transform-origin: top left;
+  animation: kova-pop-spring 220ms var(--ease-spring) both;
+}
+
+.rail-profile .menu {
+  transform-origin: bottom left;
+}
+
+.composer-commands {
+  transform-origin: bottom left;
+}
+
+.notice {
+  transform-origin: bottom right;
+}
+
+/* ── Accessible reduced motion ─────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .app-rail,
+  .app-rail .workspace-rail-list > *,
+  .app-rail .rail-pages > button,
+  .app-rail .rail-bottom > *,
+  .app-sidebar,
+  .shell-top,
+  .shell-breadcrumb-label,
+  .chat-home-brand .agent-home-mark,
+  .chat-home-brand h1,
+  .chat-home-inner > .kova-prompt,
+  .chat-home-inner > .kova-prompt .kova-prompt-hint,
+  .screen-container > :not([hidden]),
+  .report-section,
+  .report-note,
+  .sp-card,
+  .sp-panel,
+  .ops-card,
+  .pv-card,
+  .agent-tools button,
+  .floating-agent-button,
+  .floating-agent-panel,
+  .palette[open],
+  .palette[open]::backdrop,
+  .wizard-dialog[open],
+  .shortcuts-dialog[open],
+  .workspace-create-panel,
+  .rail-profile .menu,
+  .composer-commands,
+  .notice {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .app-rail button:hover,
+  .app-rail button:active,
+  .branched-menu__item:hover,
+  .shell-search-trigger:hover,
+  .chat-home-brand .agent-home-mark:hover,
+  .agent-tools button:hover,
+  .ops-card:hover,
+  .floating-agent-button:hover,
+  .palette-option[aria-selected="true"] {
+    transform: none !important;
+  }
+}
+
+[data-reduced-motion="true"] .app-rail,
+[data-reduced-motion="true"] .app-rail .workspace-rail-list > *,
+[data-reduced-motion="true"] .app-rail .rail-pages > button,
+[data-reduced-motion="true"] .app-rail .rail-bottom > *,
+[data-reduced-motion="true"] .app-sidebar,
+[data-reduced-motion="true"] .shell-top,
+[data-reduced-motion="true"] .shell-breadcrumb-label,
+[data-reduced-motion="true"] .chat-home-brand .agent-home-mark,
+[data-reduced-motion="true"] .chat-home-brand h1,
+[data-reduced-motion="true"] .chat-home-inner > .kova-prompt,
+[data-reduced-motion="true"] .chat-home-inner > .kova-prompt .kova-prompt-hint,
+[data-reduced-motion="true"] .screen-container > :not([hidden]),
+[data-reduced-motion="true"] .report-section,
+[data-reduced-motion="true"] .report-note,
+[data-reduced-motion="true"] .sp-card,
+[data-reduced-motion="true"] .sp-panel,
+[data-reduced-motion="true"] .ops-card,
+[data-reduced-motion="true"] .pv-card,
+[data-reduced-motion="true"] .agent-tools button,
+[data-reduced-motion="true"] .floating-agent-button,
+[data-reduced-motion="true"] .floating-agent-panel,
+[data-reduced-motion="true"] .palette[open],
+[data-reduced-motion="true"] .palette[open]::backdrop,
+[data-reduced-motion="true"] .wizard-dialog[open],
+[data-reduced-motion="true"] .shortcuts-dialog[open],
+[data-reduced-motion="true"] .workspace-create-panel,
+[data-reduced-motion="true"] .rail-profile .menu,
+[data-reduced-motion="true"] .composer-commands,
+[data-reduced-motion="true"] .notice {
+  animation: none !important;
+  transition: none !important;
+}
