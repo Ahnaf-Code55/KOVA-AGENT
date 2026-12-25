@@ -196,6 +196,7 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
               <h2 id="jobs-queue-heading">Job queue</h2>
               <span className="kova-ops-meta">{filtered.length} jobs</span>
             </div>
+            <p className="ops-hint">GitHub webhook default allowed label <span className="kova-ops-meta">kova-auto</span>. Callers can override labels per request.</p>
             <div className="kova-ops-row">
               {statuses.map(status => statusChip(status))}
               <span className="ops-hint">Filter jobs by status.</span>
