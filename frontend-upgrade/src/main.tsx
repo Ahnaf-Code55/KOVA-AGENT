@@ -14,6 +14,7 @@ import { Icon as PageIcon, type WorkIconName } from './screens/work-icons';
 import Governor from './screens/Governor';
 import Evals from './screens/Evals';
 import Jobs from './screens/Jobs';
+import WorkspaceBundle from './screens/WorkspaceBundle';
 import AuditLog from './screens/AuditLog';
 import ContextExplorer from './screens/ContextExplorer';
 import { isTauri } from '@tauri-apps/api/core';
@@ -122,6 +123,7 @@ function App() {
       <div hidden={section !== 'Workspace settings'} className="kova-diagnostics kova-settings">
         <header className="settings-heading"><div><h1>Workspace settings</h1><p>Choose the workspace used by KOVA’s connected screens</p></div></header>
         <p>Use the workspace shortcuts on the left to switch or create a workspace.</p>
+        <WorkspaceBundle />
       </div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}

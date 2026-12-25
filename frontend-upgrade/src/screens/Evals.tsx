@@ -256,6 +256,11 @@ export default function Evals() {
             <div><small>Cached call</small><strong>{bench.cachedCallMs} ms</strong></div>
             <div><small>Cache hit</small><strong>{bench.secondCallWasCached ? 'Yes' : 'No'}</strong></div>
             <div><small>Trim saved</small><strong>{bench.trimSavedPct.toFixed(1)}%</strong></div>
+            <div><small>Outline cold</small><strong>{bench.outlineFirstCallMs} ms</strong></div>
+            <div><small>Outline cached</small><strong>{bench.outlineCachedCallMs} ms</strong></div>
+            <div><small>Outline cache hit</small><strong>{bench.outlineSecondCallWasCached ? 'Yes' : 'No'}</strong></div>
+            <div><small>Outline saved</small><strong>{bench.outlineSavedPct.toFixed(1)}%</strong></div>
+            <div><small>Context files found</small><strong>{bench.discoveredContextFiles}</strong></div>
           </div>
         </div>}
       </section>

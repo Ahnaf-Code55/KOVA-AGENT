@@ -5,8 +5,8 @@ import {
   countUnreadActivities,
   mapEventToActivity,
   mergeActivityItems,
-} from './activityCenter';
-import type { ActivityItem } from './activityCenter';
+} from './activityCenterLogic';
+import type { ActivityItem } from './activityCenterLogic';
 import { Icon } from './screens/work-icons';
 import './screens/page2.css';
 
