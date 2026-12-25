@@ -342,6 +342,24 @@ fn list_meta(map: BTreeMap<String, VaultEntry>) -> Vec<SecretMeta> {
         .collect()
 }
 
+pub(crate) fn present_secret_names() -> Result<std::collections::HashSet<String>, String> {
+    let map = read_vault(&vault_path()?)?;
+    Ok(map
+        .into_iter()
+        .filter_map(|(name, entry)| {
+            let present = match entry.storage {
+                StorageKind::OsKeychain => true,
+                StorageKind::FileVault => !entry.value.is_empty(),
+            };
+            if present {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect())
+}
+
 /// Lists secret metadata only — raw values are never returned to the renderer.
 #[tauri::command]
 pub fn secrets_list(lock: State<'_, SecretVaultLock>) -> Result<Vec<SecretMeta>, String> {

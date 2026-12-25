@@ -1,0 +1,882 @@
+/* Unified single-row Operations tab bar matching Settings obsidian/alabaster studio chrome. */
+
+.ops-hub {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  width: 100%;
+  min-width: 0;
+}
+
+.ops-hub-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 28px;
+  background: var(--sp-topbar-bg, var(--bg));
+  border-bottom: 1px solid var(--sp-hairline, var(--line));
+  backdrop-filter: blur(14px) saturate(135%);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ops-hub-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.ops-hub-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--sp-hairline, var(--line));
+  border-radius: 10px;
+  background: var(--sp-recessed-bg, var(--hover));
+  flex: none;
+}
+
+.ops-hub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--muted));
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-standard),
+    border-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard),
+    box-shadow 180ms var(--ease-enter),
+    transform 140ms var(--ease-spring);
+}
+
+.ops-hub-tab:hover {
+  color: var(--sp-ink, var(--text));
+  background: color-mix(in srgb, var(--sp-ink, var(--text)) 5%, transparent);
+}
+
+.ops-hub-tab:active {
+  transform: scale(0.96);
+}
+
+.ops-hub-tab[aria-selected="true"] {
+  background: var(--sp-active-pill, var(--surface));
+  border-color: var(--sp-control-border, var(--line));
+  color: var(--sp-ink, var(--text));
+  box-shadow: var(--sp-shadow-pill, none), var(--sp-specular);
+}
+
+.ops-hub-tab[aria-selected="true"] svg {
+  color: var(--sp-accent-fill, var(--accent));
+}
+
+.ops-hub-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.ops-hub-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.ops-hub-link {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--muted));
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 130ms var(--ease-standard),
+    border-color 130ms var(--ease-standard),
+    color 130ms var(--ease-standard);
+}
+
+.ops-hub-link:hover {
+  background: var(--sp-recessed-bg, var(--hover));
+  border-color: var(--sp-hairline, var(--line));
+  color: var(--sp-ink, var(--text));
+}
+
+.ops-hub-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.ops-hub-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  animation: kova-screen-enter 260ms var(--ease-enter) both;
+}
+
+.ops-hub-body > .kova-diagnostics.ops-v1 {
+  padding-top: 22px;
+}
+
+/* Realign the sidebar flush to the left edge when open (no empty 44px rail gutter). */
+@media (min-width: 681px) {
+  .app.app[data-sidebar-hidden="false"] {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+  .app.app[data-sidebar-hidden="false"] .app-rail {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .app.app[data-sidebar-hidden="false"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .app.app[data-sidebar-hidden="false"] .app-rail {
+    display: none;
+  }
+  .app.app[data-sidebar-hidden="false"] .app-sidebar {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .app.app[data-sidebar-hidden="false"] .shell-content {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}
+
+/* Compact pinned bottom utility bar inside the sidebar (Search, Profile, Settings) */
+#kova-sidebar .sidebar-footer {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-footer {
+  border-top-color: rgba(15, 23, 42, 0.075);
+}
+
+#kova-sidebar .sidebar-footer > button,
+#kova-sidebar .sidebar-footer .rail-profile > button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-standard),
+    border-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard),
+    transform 150ms var(--ease-spring);
+}
+
+#kova-sidebar .sidebar-footer > button svg {
+  width: 14px;
+  height: 14px;
+}
+
+#kova-sidebar .sidebar-footer > button:hover,
+#kova-sidebar .sidebar-footer .rail-profile > button:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.09);
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-footer > button:hover,
+[data-theme="light"] #kova-sidebar .sidebar-footer .rail-profile > button:hover {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+#kova-sidebar .sidebar-footer > button:active,
+#kova-sidebar .sidebar-footer .rail-profile > button:active {
+  transform: scale(0.92);
+}
+
+#kova-sidebar .sidebar-footer > button:focus-visible,
+#kova-sidebar .sidebar-footer .rail-profile > button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+#kova-sidebar .sidebar-footer .rail-avatar {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #2b3242, #171b24);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #dfe4ee;
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-footer .rail-avatar {
+  background: linear-gradient(180deg, #ffffff, #e6eaf0);
+  border-color: rgba(15, 23, 42, 0.15);
+  color: #374151;
+}
+
+#kova-sidebar .sidebar-footer .rail-avatar svg {
+  width: 11px;
+  height: 11px;
+}
+
+#kova-sidebar .sidebar-footer .rail-profile .sidebar-profile-menu {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  top: auto;
+  right: auto;
+  transform: translateX(-50%);
+  min-width: 148px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid var(--sp-control-border, var(--line));
+  background: var(--sp-card-bg, var(--surface));
+  color: var(--sp-ink, var(--text));
+  box-shadow: var(--shadow-lg);
+  z-index: 20;
+}
+
+#kova-sidebar .sidebar-footer .rail-profile .sidebar-profile-menu strong {
+  display: block;
+  padding: 5px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--sp-ink-muted, var(--muted));
+}
+
+#kova-sidebar .sidebar-footer .rail-profile .sidebar-profile-menu button {
+  width: 100%;
+  height: auto;
+  display: flex;
+  justify-content: flex-start;
+  padding: 6px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--sp-ink, var(--text));
+  cursor: pointer;
+}
+
+#kova-sidebar .sidebar-footer .rail-profile .sidebar-profile-menu button:hover,
+#kova-sidebar .sidebar-footer .rail-profile .sidebar-profile-menu button:focus-visible {
+  background: var(--sp-recessed-bg, var(--hover));
+}
+
+/* Hermes-style top-left segmented mode switcher: Chat | Workspace */
+#kova-sidebar .sidebar-mode-wrap {
+  padding: 9px 8px 2px;
+}
+
+#kova-sidebar .sidebar-mode-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  padding: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.28);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.36);
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-mode-switch {
+  border-color: rgba(15, 23, 42, 0.09);
+  background: rgba(15, 23, 42, 0.055);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+#kova-sidebar .sidebar-mode-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: 5px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.05) 100%), #1e2330;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 2px 6px -1px rgba(0, 0, 0, 0.45);
+  transform: translateX(0);
+  transition: transform 220ms var(--ease-spring);
+  pointer-events: none;
+}
+
+#kova-sidebar .sidebar-mode-switch[data-mode="workspace"] .sidebar-mode-thumb {
+  transform: translateX(100%);
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-mode-thumb {
+  background: linear-gradient(180deg, #ffffff 0%, #f7f9fc 100%);
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+#kova-sidebar .sidebar-mode-btn {
+  position: relative;
+  z-index: 1;
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms var(--ease-standard);
+}
+
+#kova-sidebar .sidebar-mode-btn:hover {
+  color: var(--sp-ink-secondary, var(--shell-ink));
+}
+
+#kova-sidebar .sidebar-mode-btn[aria-pressed="true"] {
+  color: var(--sp-ink, var(--shell-ink));
+  font-weight: 600;
+}
+
+#kova-sidebar .sidebar-mode-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* Workspace switcher tucked directly under the Workspace tab */
+#kova-sidebar .sidebar-workspaces {
+  position: relative;
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  animation: kova-screen-enter 180ms var(--ease-enter) both;
+}
+
+#kova-sidebar .sidebar-workspaces[hidden] {
+  display: none;
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-workspaces {
+  border-bottom-color: rgba(15, 23, 42, 0.07);
+}
+
+#kova-sidebar .workspace-rail {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+#kova-sidebar .workspace-rail-list {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+#kova-sidebar .workspace-rail-list::-webkit-scrollbar {
+  display: none;
+}
+
+#kova-sidebar .workspace-shortcut,
+#kova-sidebar .workspace-add {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-standard),
+    border-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard),
+    box-shadow 180ms var(--ease-enter),
+    transform 150ms var(--ease-spring);
+}
+
+#kova-sidebar .workspace-shortcut {
+  background: var(--sp-card-bg, var(--surface));
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--sp-ink-secondary, var(--shell-muted));
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: var(--sp-specular), 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+
+[data-theme="light"] #kova-sidebar .workspace-shortcut {
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow: var(--sp-specular), 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+#kova-sidebar .workspace-shortcut:hover:not(:disabled) {
+  background: var(--sp-control-hover, var(--hover));
+  border-color: var(--sp-control-border, var(--line-strong));
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+#kova-sidebar .workspace-shortcut[aria-pressed="true"] {
+  background: linear-gradient(180deg, rgba(91, 140, 255, 0.22), rgba(91, 140, 255, 0.1));
+  border-color: rgba(91, 140, 255, 0.48);
+  color: #dbe6ff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 6px rgba(0, 0, 0, 0.32);
+}
+
+[data-theme="light"] #kova-sidebar .workspace-shortcut[aria-pressed="true"] {
+  background: linear-gradient(180deg, #ffffff 0%, #f4f7ff 100%);
+  border-color: rgba(47, 91, 211, 0.42);
+  color: var(--sp-accent-fill, var(--shell-mark));
+  box-shadow: var(--sp-shadow-pill), var(--sp-specular);
+}
+
+#kova-sidebar .workspace-add {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--sp-ink-muted, var(--shell-muted));
+}
+
+[data-theme="light"] #kova-sidebar .workspace-add {
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+#kova-sidebar .workspace-add:hover:not(:disabled) {
+  background: var(--sp-recessed-bg, var(--hover));
+  border-color: var(--sp-control-border, var(--line-strong));
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+#kova-sidebar .workspace-add:hover:not(:disabled) svg {
+  transform: rotate(90deg);
+}
+
+#kova-sidebar .workspace-add svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 200ms var(--ease-spring);
+}
+
+#kova-sidebar .workspace-shortcut:focus-visible,
+#kova-sidebar .workspace-add:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+#kova-sidebar .workspace-create-panel {
+  left: calc(100% + 14px);
+  top: 0;
+}
+
+#kova-sidebar .workspace-create-panel button {
+  padding: 5px 10px;
+  border: 1px solid var(--sp-control-border, var(--line));
+  border-radius: 6px;
+  background: var(--sp-control-bg, var(--surface));
+  color: var(--sp-ink, var(--text));
+  font-family: var(--font-sans);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+#kova-sidebar .workspace-create-panel button:hover:not(:disabled) {
+  background: var(--sp-control-hover, var(--hover));
+}
+
+#kova-sidebar .workspace-create-panel button[type="submit"]:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Flat 1-layer sidebar nav (no nested folders, no tree lines) */
+#kova-sidebar .flat-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  animation: kova-screen-enter 180ms var(--ease-enter) both;
+}
+
+#kova-sidebar .flat-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 450;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-standard),
+    border-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard),
+    box-shadow 180ms var(--ease-enter),
+    transform 150ms var(--ease-enter);
+}
+
+#kova-sidebar .flat-nav-item svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  transition: color 140ms var(--ease-standard);
+}
+
+#kova-sidebar .flat-nav-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#kova-sidebar .flat-nav-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.06);
+  color: var(--sp-ink, var(--shell-ink));
+  transform: translateX(2px);
+}
+
+[data-theme="light"] #kova-sidebar .flat-nav-item:hover {
+  background: rgba(15, 23, 42, 0.045);
+  border-color: rgba(15, 23, 42, 0.07);
+}
+
+#kova-sidebar .flat-nav-item:hover svg {
+  color: var(--sp-ink-secondary, var(--shell-ink));
+}
+
+#kova-sidebar .flat-nav-item:active {
+  transform: scale(0.98);
+}
+
+#kova-sidebar .flat-nav-item[aria-current="page"] {
+  background: linear-gradient(180deg, rgba(91, 140, 255, 0.16) 0%, rgba(91, 140, 255, 0.08) 100%);
+  border-color: rgba(91, 140, 255, 0.28);
+  color: #dbe6ff;
+  font-weight: 500;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 3px 8px -2px rgba(0, 0, 0, 0.42);
+}
+
+[data-theme="light"] #kova-sidebar .flat-nav-item[aria-current="page"] {
+  background: linear-gradient(180deg, #ffffff 0%, #f4f7ff 100%);
+  border-color: rgba(47, 91, 211, 0.24);
+  color: var(--sp-accent-fill, var(--shell-mark));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 2px 6px -2px rgba(15, 23, 42, 0.12);
+}
+
+#kova-sidebar .flat-nav-item[aria-current="page"] svg {
+  color: var(--sp-accent-fill, var(--shell-mark));
+}
+
+#kova-sidebar .flat-nav-item[aria-current="page"]::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--sp-accent-fill, var(--shell-mark)), transparent);
+  transform-origin: center;
+  animation: kova-nav-underline-in 200ms var(--ease-spring) both;
+}
+
+@keyframes kova-nav-underline-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.3);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+#kova-sidebar .flat-nav-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* Premium tapered horizontal divider below Groups separating nav from chat sessions */
+#kova-sidebar .sidebar-premium-divider {
+  position: relative;
+  height: 1px;
+  margin: 12px 6px 10px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.14) 22%,
+    rgba(120, 160, 255, 0.34) 50%,
+    rgba(255, 255, 255, 0.14) 78%,
+    transparent 100%
+  );
+}
+
+#kova-sidebar .sidebar-premium-divider::after {
+  content: '';
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  top: 1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.55), transparent);
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-premium-divider {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(15, 23, 42, 0.12) 22%,
+    rgba(47, 91, 211, 0.28) 50%,
+    rgba(15, 23, 42, 0.12) 78%,
+    transparent 100%
+  );
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-premium-divider::after {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+}
+
+/* Chat sessions list below the divider */
+#kova-sidebar .sidebar-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  animation: kova-screen-enter 180ms var(--ease-enter) both;
+}
+
+#kova-sidebar .sidebar-sessions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 3px;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+#kova-sidebar .sidebar-sessions-head small {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+
+#kova-sidebar .sidebar-sessions-empty {
+  margin: 0;
+  padding: 3px 8px;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  opacity: 0.65;
+}
+
+#kova-sidebar .sidebar-sessions-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+#kova-sidebar .sidebar-session-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+}
+
+#kova-sidebar .sidebar-session-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 22px 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 130ms var(--ease-standard),
+    color 130ms var(--ease-standard);
+}
+
+#kova-sidebar .sidebar-session-item svg {
+  flex: none;
+  opacity: 0.65;
+}
+
+#kova-sidebar .sidebar-session-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#kova-sidebar .sidebar-session-row:hover .sidebar-session-item {
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-session-row:hover .sidebar-session-item {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+#kova-sidebar .sidebar-session-item[aria-current="true"] {
+  background: rgba(91, 140, 255, 0.12);
+  color: var(--sp-ink, var(--shell-ink));
+  font-weight: 500;
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-session-item[aria-current="true"] {
+  background: rgba(47, 91, 211, 0.09);
+  color: var(--sp-accent-fill, var(--shell-mark));
+}
+
+#kova-sidebar .sidebar-session-remove {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+#kova-sidebar .sidebar-session-row:hover .sidebar-session-remove,
+#kova-sidebar .sidebar-session-row:focus-within .sidebar-session-remove {
+  opacity: 0.85;
+}
+
+#kova-sidebar .sidebar-session-remove:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-session-remove:hover {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+#kova-sidebar .sidebar-session-item:focus-visible,
+#kova-sidebar .sidebar-session-remove:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+@media (max-width: 720px) {
+  .ops-hub-bar {
+    padding: 10px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ops-hub-body,
+  #kova-sidebar .sidebar-workspaces,
+  #kova-sidebar .sidebar-sessions,
+  #kova-sidebar .flat-nav,
+  #kova-sidebar .flat-nav-item[aria-current="page"]::before {
+    animation: none !important;
+  }
+
+  .ops-hub-tab,
+  #kova-sidebar .sidebar-mode-thumb,
+  #kova-sidebar .sidebar-mode-btn,
+  #kova-sidebar .workspace-shortcut,
+  #kova-sidebar .workspace-add,
+  #kova-sidebar .workspace-add svg,
+  #kova-sidebar .sidebar-session-item,
+  #kova-sidebar .sidebar-session-remove,
+  #kova-sidebar .flat-nav-item {
+    transition: none !important;
+  }
+
+  #kova-sidebar .flat-nav-item:hover {
+    transform: none !important;
+  }
+}
+
+[data-reduced-motion="true"] .ops-hub-body,
+[data-reduced-motion="true"] #kova-sidebar .sidebar-workspaces,
+[data-reduced-motion="true"] #kova-sidebar .sidebar-sessions,
+[data-reduced-motion="true"] #kova-sidebar .flat-nav,
+[data-reduced-motion="true"] #kova-sidebar .flat-nav-item[aria-current="page"]::before {
+  animation: none !important;
+}
+
+[data-reduced-motion="true"] #kova-sidebar .sidebar-mode-thumb,
+[data-reduced-motion="true"] #kova-sidebar .sidebar-mode-btn {
+  transition: none !important;
+}

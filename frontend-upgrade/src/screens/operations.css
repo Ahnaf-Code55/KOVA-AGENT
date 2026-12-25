@@ -1,3 +1,18 @@
-.operations-art { position: relative; display: grid; place-items: center; height: 48px; max-width: 200px; width: 100%; align-self: center; color: var(--accent); }
-.operations-art > svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .46; }
-.operations-art > span { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid var(--line); border-radius: 12px; background: var(--blue-100); }
+.operations-art { position: relative; display: grid; place-items: center; height: 48px; max-width: 200px; width: 100%; align-self: center; color: var(--sp-accent-fill, var(--accent)); }
+.operations-art > svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .34; }
+.operations-art > span {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid color-mix(in srgb, var(--sp-accent-fill, var(--accent)) 28%, var(--sp-hairline, var(--line)));
+  border-radius: 11px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%), var(--sp-active-pill, var(--soft));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+[data-theme="light"] .operations-art > span {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5ff 100%);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 3px 10px rgba(15, 23, 42, 0.08);
+}

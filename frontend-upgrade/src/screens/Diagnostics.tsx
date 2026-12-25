@@ -9,6 +9,10 @@ import {
   detailPreview,
 } from '../stressLimits';
 import './diagnostics.css';
+import './ops.css';
+import './ops-v1.css';
+import { Icon } from './work-icons';
+import OpsPreviewGrid from './OpsPreviewGrid';
 
 type UsageBucket = { key: string; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number };
 type UsageSummary = {
@@ -196,11 +200,28 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
     return () => { current = false; };
   }, [available, tab, workspaceId, revision, filter]);
 
-  return <main className="kova-diagnostics kova-settings">
-    <header className="settings-heading"><div><h1>Diagnostics</h1><p>Inspect usage, audit records, and harness activity</p></div>
-      <button type="button" disabled={!available} onClick={() => setRevision(value => value + 1)}>Refresh</button></header>
-    {!available ? <p role="status">Backend unavailable. Open the Tauri desktop app to view diagnostics.</p> : <>
-      <nav aria-label="Diagnostics views">{tabs.map(item => <button type="button" key={item}
+  return <main className="kova-diagnostics kova-ops ops-v1">
+    <header>
+      <div>
+        <span className="ops-eyebrow">Operations · Diagnostics</span>
+        <h1>Diagnostics</h1>
+        <p>Inspect usage totals, audit records, and harness activity across the active workspace.</p>
+      </div>
+      <button type="button" className="ops-btn" disabled={!available} onClick={() => setRevision(value => value + 1)}>
+        <Icon name="activity" size={15} />
+        Refresh
+      </button>
+    </header>
+    {!available ? <OpsPreviewGrid
+      message="Open the Tauri desktop app to inspect usage totals, audit records, and harness activity."
+      capabilities={[
+        { icon: 'activity', title: 'Usage & token summary', description: 'Track turns, input/output tokens, cache hit rate, estimated savings, and spend.', command: 'usage_summary' },
+        { icon: 'layers', title: 'Agent & model breakdown', description: 'Compare relative token consumption and cost grouped by agent and model.', command: 'usage_list' },
+        { icon: 'list', title: 'Audit trail view', description: 'Filter recorded audit entries by category and export global JSONL logs.', command: 'audit_list' },
+        { icon: 'shield', title: 'Harness diagnostics', description: 'Inspect active file leases, agent handoffs, and circuit breaker states.', command: 'harness_lease_list' },
+      ]}
+    /> : <>
+      <nav className="ops-tabs" aria-label="Diagnostics views">{tabs.map(item => <button type="button" key={item}
         aria-pressed={tab === item} onClick={() => { setTab(item); setActionStatus(''); }}>{item}</button>)}</nav>
       {error ? <div role="alert">Could not load diagnostics. {error}{' '}
         <button type="button" onClick={() => setRevision(value => value + 1)}>Retry diagnostics</button>

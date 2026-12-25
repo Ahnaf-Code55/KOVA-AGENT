@@ -17,8 +17,8 @@
   width: min(var(--pb-w), 100%);
   color: var(--pb-ink);
   font-family: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 11.5px;
+  line-height: 17px;
   transition: transform 280ms var(--pb-ease-out);
 }
 
@@ -234,7 +234,7 @@
 
 .prompt-bar__row-name {
   flex: none;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 500;
 }
 
@@ -243,7 +243,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--pb-muted);
-  font-size: 12px;
+  font-size: 10px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -252,7 +252,7 @@
   flex: none;
   margin-left: auto;
   color: var(--pb-muted);
-  font-size: 11px;
+  font-size: 9.5px;
 }
 
 .prompt-bar__row-check {
@@ -270,10 +270,10 @@
 .prompt-bar__empty {
   display: flex;
   align-items: center;
-  height: 38px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 10px;
   color: var(--pb-muted);
-  font-size: 12px;
+  font-size: 10px;
 }
 
 .prompt-bar__field {
@@ -282,15 +282,15 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 16px 10px 10px;
+  gap: 11px;
+  padding: 11px 9px 8px;
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--pb-ink) 12%, transparent),
-    inset 0 1px 0 color-mix(in srgb, white 7%, transparent),
-    0 1px 2px rgb(0 0 0 / 10%),
-    0 10px 28px -12px rgb(0 0 0 / 28%);
+    inset 0 1px 0 color-mix(in srgb, white 11%, transparent),
+    0 1px 2px rgb(0 0 0 / 16%),
+    0 6px 16px -6px rgb(0 0 0 / 34%);
   border-radius: var(--pb-radius);
-  background: var(--pb-bg);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--pb-ink) 4.5%, var(--pb-bg)) 0%, var(--pb-bg) 100%);
   cursor: text;
   transition:
     box-shadow 260ms var(--pb-ease-out),
@@ -299,10 +299,10 @@
 
 .prompt-bar[data-focused] .prompt-bar__field {
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--pb-ink) 22%, transparent),
-    inset 0 1px 0 color-mix(in srgb, white 9%, transparent),
-    0 14px 34px -16px rgb(0 0 0 / 34%),
-    0 2px 6px rgb(0 0 0 / 16%);
+    inset 0 0 0 1px color-mix(in srgb, var(--pb-ink) 20%, transparent),
+    inset 0 1px 0 color-mix(in srgb, white 14%, transparent),
+    0 8px 22px -8px rgb(0 0 0 / 42%),
+    0 2px 5px rgb(0 0 0 / 20%);
 }
 
 .prompt-bar__chips {
@@ -314,12 +314,12 @@
 .prompt-bar__chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 4px 0 8px;
-  border-radius: 8px;
+  gap: 5px;
+  height: 22px;
+  padding: 0 4px 0 7px;
+  border-radius: 7px;
   background: var(--pb-hover);
-  font-size: 12px;
+  font-size: 10px;
   animation: prompt-bar-pop 240ms var(--pb-spring) both;
 }
 
@@ -365,14 +365,14 @@
   display: block;
   width: 100%;
   box-sizing: border-box;
-  padding: 0 8px;
+  padding: 0 6px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 15px;
-  letter-spacing: -0.015em;
-  line-height: 22px;
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  line-height: 18px;
   resize: none;
   outline: none;
   overflow-wrap: anywhere;
@@ -392,6 +392,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--pb-ink) 7%, transparent);
 }
 
 .prompt-bar__spacer {
@@ -415,8 +417,8 @@
 .prompt-bar__tool {
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border-radius: var(--pb-inner);
   background: transparent;
@@ -444,14 +446,14 @@
   flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 9px;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px;
   border-radius: var(--pb-inner);
   background: transparent;
   color: color-mix(in srgb, var(--pb-ink) 84%, transparent);
-  font-size: 13px;
-  letter-spacing: -0.015em;
+  font-size: 10.5px;
+  letter-spacing: -0.01em;
   font-weight: 500;
   transition:
     background-color 150ms ease,
@@ -502,9 +504,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 12px;
   font-weight: 550;
-  line-height: 21px;
+  line-height: 17px;
   letter-spacing: -0.02em;
   transition: color var(--pb-fade);
 }
@@ -692,8 +694,8 @@
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border-radius: var(--pb-inner);
   background: color-mix(in srgb, var(--pb-ink) 10%, var(--pb-bg));
@@ -729,8 +731,8 @@
 
 .prompt-bar__glyph {
   display: block;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   transform-origin: 50% 50%;
 }
 
@@ -773,14 +775,14 @@
 
   .prompt-bar__tool,
   .prompt-bar__send {
-    width: 34px;
-    height: 34px;
+    width: 26px;
+    height: 26px;
   }
 
   .prompt-bar__pick {
     gap: 4px;
     padding: 0 6px;
-    height: 34px;
+    height: 26px;
   }
 }
 

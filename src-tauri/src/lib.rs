@@ -1,3 +1,4 @@
+pub mod agent_exec;
 mod audit;
 mod bundle;
 mod checkpoint;
@@ -8,6 +9,7 @@ mod db;
 mod desktop;
 mod evals;
 mod events;
+pub mod extensions;
 mod features;
 mod fs_ops;
 pub mod governor;
@@ -17,6 +19,7 @@ pub mod job_queue;
 pub mod lsp_diag;
 mod pty;
 pub mod pipeline;
+pub mod providers;
 mod relay;
 pub mod router;
 mod runner;
@@ -70,6 +73,9 @@ pub fn run() {
         .manage(harness::HarnessLock::default())
         .manage(governor::GovernorLock::default())
         .manage(router::RouterLock::default())
+        .manage(providers::ProvidersLock::default())
+        .manage(agent_exec::AgentExecState::default())
+        .manage(extensions::ExtensionsLock::default())
         .manage(scheduler::SchedulerLock::default())
         .manage(evals::EvalsLock::default())
         .manage(events::EventStreamState::default())
@@ -191,6 +197,25 @@ pub fn run() {
             router::router_estimate_cost,
             router::router_record_outcome,
             router::router_health_stats,
+            providers::providers_list,
+            providers::providers_set_api_key,
+            providers::providers_toggle,
+            providers::providers_upsert_custom,
+            providers::providers_remove_custom,
+            providers::providers_test,
+            agent_exec::agent_run_start,
+            agent_exec::agent_run_poll,
+            agent_exec::agent_run_cancel,
+            extensions::mcp_server_list,
+            extensions::mcp_server_add,
+            extensions::mcp_server_set_enabled,
+            extensions::mcp_server_remove,
+            extensions::mcp_server_tools,
+            extensions::plugin_bundle_list,
+            extensions::plugin_bundle_inspect,
+            extensions::plugin_bundle_add,
+            extensions::plugin_bundle_set_enabled,
+            extensions::plugin_bundle_remove,
             bundle::workspace_bundle_export,
             bundle::workspace_bundle_import,
             lsp_diag::harness_lsp_diagnostics,
@@ -253,6 +278,9 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(pty_mgr) = app_handle.try_state::<pty::PtyManager>() {
                     pty_mgr.kill_all();
+                }
+                if let Some(exec_mgr) = app_handle.try_state::<agent_exec::AgentExecState>() {
+                    exec_mgr.kill_all();
                 }
                 if let Some(wh) = app_handle.try_state::<webhooks::WebhookServerState>() {
                     wh.stop();

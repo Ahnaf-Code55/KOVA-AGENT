@@ -140,7 +140,7 @@
 .rail-profile .menu button:hover, .rail-profile .menu button:focus-visible { background: var(--hover); color: var(--text); }
 .app-rail { z-index: 6; }
 @media (min-width: 681px) {
-  .app:not([data-sidebar-hidden=true]) { grid-template-columns: var(--rail-width) var(--sidebar-width) minmax(0,1fr); }
+  .app:not([data-sidebar-hidden=true]) { grid-template-columns: var(--sidebar-width) minmax(0,1fr); }
   .sidebar-brand { padding: 18px 10px 14px; }
   .sidebar-brand span { font-size: 11px; }
   .sidebar-scroll { padding: 12px 7px; }
@@ -194,7 +194,7 @@
 .composer-commands { position: absolute; bottom: 46px; left: 12px; display: grid; min-width: 150px; padding: 5px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 6px 20px #0002; }
 .composer-commands button { text-align: left; padding: 8px; border-radius: 5px; }
 .composer-commands button:hover { background: var(--hover); }
-.composer-notice { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+.composer-notice { font-size: 10.5px; color: var(--muted); margin: 6px 0 0; }
 .home-composer-actions { justify-content: space-between; }
 .composer-right { margin-left: auto; gap: 8px; }
 .composer-commands .command-active { background: var(--hover); color: var(--accent); }
@@ -337,21 +337,21 @@
 }
 .shell-content .chat-home-brand {
   margin: auto 0;
-  gap: 14px;
+  gap: 9px;
 }
 .shell-content .chat-home-brand h1 {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: clamp(24px, 2.4vw, 30px);
+  font-size: clamp(17px, 1.5vw, 19px);
   font-weight: 500;
-  line-height: 1.1;
-  letter-spacing: -0.025em;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   color: var(--text);
 }
 .shell-content .chat-home-brand .agent-home-mark {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
 }
 .shell-content .chat-home-inner > .kova-prompt {
   width: 100%;

@@ -16,6 +16,7 @@ import type { ContextBenchmark, ContrastiveDecision, EvalComparison, EvalRun } f
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { EVAL_HISTORY_LIMIT, capList } from '../stressLimits';
 import { Icon } from './work-icons';
+import OpsPreviewGrid from './OpsPreviewGrid';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -221,7 +222,15 @@ export default function Evals() {
       </button>
     </header>
 
-    {!available ? <p role="status" className="ops-notice">Open the Tauri desktop app to run evals and context benchmarks.</p> : <>
+    {!available ? <OpsPreviewGrid
+      message="Open the Tauri desktop app to run regression evals, context benchmarks, and run comparisons."
+      capabilities={[
+        { icon: 'flask', title: 'Regression evals', description: 'Execute read-only eval suites against a local repository and save labeled runs.', command: 'evals_run' },
+        { icon: 'activity', title: 'Context benchmark', description: 'Measure cold vs cached repo-map latency, outline bytes, and token trim savings.', command: 'evals_benchmark_context' },
+        { icon: 'board', title: 'Side-by-side comparison', description: 'Compare pass rates, latency deltas, and regressions across saved history.', command: 'evals_compare' },
+        { icon: 'shield', title: 'Contrastive routing', description: 'Record cost-aware routing decisions between candidate run configurations.', command: 'evals_select' },
+      ]}
+    /> : <>
       <section className="kova-ops-panel" aria-labelledby="evals-run-heading">
         <div className="kova-ops-head">
           <h2 id="evals-run-heading">Run eval or context benchmark</h2>

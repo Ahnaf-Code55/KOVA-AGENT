@@ -42,8 +42,10 @@ const sources = [
   { key: 'web', name: 'Web search', description: 'Mention a web search request', icon: Globe02Icon },
 ];
 const models = [
-  { key: 'nova-3', name: 'Nova 3', tag: 'Preview' },
-  { key: 'nova-mini', name: 'Nova Mini', tag: 'Preview' },
+  { key: 'claude-sub', name: 'Claude CLI', tag: 'Subscription' },
+  { key: 'codex-sub', name: 'Codex CLI', tag: 'Subscription' },
+  { key: 'gemini-sub', name: 'Gemini CLI', tag: 'OAuth' },
+  { key: 'opencode-sub', name: 'OpenCode CLI', tag: 'Subscription' },
 ];
 const promptCommands = commands.map(page => ({ key: commandName(page).slice(1), name: commandName(page), description: page }));
 
@@ -53,14 +55,17 @@ function errorMessage(reason: unknown): string {
   return text || 'Direct API run failed';
 }
 
-export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, onModelChange, onEffortChange, workspaceId = null }: {
+export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, onModelChange, onProviderChange, onEffortChange, onStartSession, workspaceId = null }: {
+
   draft: string;
   setDraft: (value: string) => void;
   onNavigate: (page: string) => void;
   onHideBot?: () => void;
   onModelChange?: (name: string) => void;
+  onProviderChange?: (id: string) => void;
   onEffortChange?: (effort: string) => void;
   workspaceId?: string | null;
+  onStartSession?: (message: string) => void;
 }) {
   const available = isTauri();
   const file = useRef<HTMLInputElement>(null);
@@ -87,8 +92,7 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
     name: route.model,
     tag: `${route.provider} · ${route.tier}`,
   }));
-  const promptModels = directModels.length > 0 ? directModels : models;
-  const firstRouteModel = enabledRoutes[0]?.model ?? '';
+  const promptModels = [...models, ...directModels];
   const activeRunId = run && !run.done ? run.runId : null;
   const running = Boolean(run && !run.done);
 
@@ -128,10 +132,6 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
       });
     return () => { active = false; };
   }, [available]);
-
-  useEffect(() => {
-    if (firstRouteModel) onModelChange?.(firstRouteModel);
-  }, [firstRouteModel, onModelChange]);
 
   useEffect(() => {
     if (!activeRunId || !available) return;
@@ -284,6 +284,11 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
       return true;
     }
     setNotice('');
+    if (onStartSession) {
+      onStartSession(message);
+      setDraft('');
+      return true;
+    }
     setDraft(message);
     onNavigate('Recent');
     return true;
@@ -299,10 +304,10 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
       onStop={() => void cancelRun()}
       onAttach={attach}
       onDictate={dictate} onStopDictate={() => speech.current?.stop()}
-      onModelChange={model => onModelChange?.(model.name)}
+      onModelChange={model => { onModelChange?.(model.name); if (models.some(item => item.key === model.key)) onProviderChange?.(model.key); }}
       onEffortChange={effort => onEffortChange?.(effort)}
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
-      sparkColor="var(--accent)" sparkBoost={1.35} width={560} radius={22} maxRows={5}
+      sparkColor="var(--accent)" sparkBoost={1.35} width={540} radius={18} maxRows={5}
       morphDuration={280} squash={0.18} tilt={10} pressScale={0.93} />
     {notice && <p className="composer-notice" role="status">{notice}</p>}
     {starting && <p className="composer-notice" role="status">Starting direct API run…</p>}
