@@ -101,12 +101,76 @@ Searchable by exact error message. Format per entry: **Symptom / Error** → **C
   ```
   Restart your MCP host so it respawns the updated binary.
 
-## @TRahman2414 — pending owner entries
+## @TRahman2414 — CSP/Origin, relay authentication, and `npm audit` checks
 
-Topics assigned in Issue #119: CSP / `Origin` 403 rejections, non-loopback `relay_token` errors, `npm audit` workspace checks.
-_Index only — please replace with your top 2 real gotchas in the Symptom/Cause/Fix format above._
+### 1. SSE stream blocked by CSP or `HTTP/1.1 403 Forbidden` on `127.0.0.1:48125`
 
-## @rahat010122 — pending owner entries
+- **Symptom / Error:** `LiveDashboard.tsx` stays `Disconnected` / `Reconnecting` (or the WebView logs a Content Security Policy `connect-src` violation), or direct requests to `http://127.0.0.1:48125/events` return `HTTP/1.1 403 Forbidden` with an empty body.
+- **Cause:** `src-tauri/tauri.conf.json` restricts `connect-src` to `'self' http://127.0.0.1:48125 http://localhost:48125`, and `src-tauri/src/events.rs` enforces exact `Host` (`127.0.0.1:48125`, `localhost:48125`, `127.0.0.1`, `localhost`) and `Origin` (`http://127.0.0.1:5173`, `http://localhost:5173`, `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`) allowlists.
+- **Fix:** Serve the Vite dev frontend on port `5173` (default from `frontend-upgrade/package.json`) and connect only to `http://127.0.0.1:48125/events` (or `localhost:48125`). When probing with `curl`, omit or supply an allowlisted `Origin` and exact `Host`:
+  ```bash
+  curl -i -H "Host: 127.0.0.1:48125" -H "Origin: http://127.0.0.1:5173" http://127.0.0.1:48125/health
+  cargo test --manifest-path src-tauri/Cargo.toml events
+  node --test frontend-upgrade/test/security.test.mjs
+  ```
+  Do not widen `connect-src` to `*` or `https://` — `frontend-upgrade/test/security.test.mjs` intentionally fails if CSP relaxes.
 
-Topics assigned in Issue #119: Vite dev preview vs real Tauri (`isTauri()`), mocked bridge debugging, favicon/localStorage gotchas.
-_Index only — please replace with your top 2 real gotchas in the Symptom/Cause/Fix format above._
+### 2. Relay bind refused or `401 Unauthorized` (`{"ok":false,"error":"unauthorized"}`) on port `48120`
+
+- **Symptom / Error:** `relay_start` fails with `non-loopback relay bind requires secret 'relay_token' in vault (fail-closed)`, or HTTP requests to `/rooms/<room>/messages` return `401 Unauthorized` (`{"ok":false,"error":"unauthorized"}`) or `400 Bad Request` when sending multiple `Authorization` headers.
+- **Cause:** `src-tauri/src/relay.rs` allows unauthenticated binds only on exact loopback hosts (`127.0.0.1`, `localhost`, `::1`); non-loopback hosts require vault secret `relay_token`, and once set, every route except `GET /health` requires a single exact `Authorization: Bearer <token>` (or `bearer <token>`) header verified with `constant_time_eq`.
+- **Fix:** Bind to `127.0.0.1` for local development, or store `relay_token` in the OS keychain/vault (via the Vault screen / `secrets_set`) before starting the relay and pass a single `Authorization: Bearer <token>` header (uppercase `BEARER`, tabs, bare tokens, and duplicate `Authorization` headers are rejected):
+  ```bash
+  # Check unauthenticated health vs authenticated room read (never log the token value)
+  curl -i http://127.0.0.1:48120/health
+  curl -i -H "Authorization: Bearer $KOVA_RELAY_TOKEN" \
+    "http://127.0.0.1:48120/rooms/general/messages?workspace=default"
+  cargo test --manifest-path src-tauri/Cargo.toml relay
+  ```
+  Regression fuzz harness (runs against a live debug app with CDP on `9222`): `node automations/relay-auth-fuzz-test.mjs automations/evidence/issue145-relay-auth-fuzz.json` (see `automations/RELAY-AUTH-FUZZ.md`).
+
+### 3. `npm audit` misses advisories because root, `frontend-upgrade/`, and `relay/` are separate lockfiles
+
+- **Symptom / Error:** Running `npm audit` only at the repository root finishes almost instantly with `0` findings even after changing UI or relay packages, leaving uninspected dependencies in `frontend-upgrade/` or `relay/`.
+- **Cause:** After retiring legacy Electron, the repository has three independent `package-lock.json` files (root, `frontend-upgrade/`, and `relay/`) rather than a single npm workspace — the root lockfile does not cover `frontend-upgrade/` or `relay/` (for example, `relay/package-lock.json` pins `ws` `8.23.4` for `GHSA-37g9-w4hg-h9qr`).
+- **Fix:** Run both `npm audit` and `npm audit --omit=dev` in all three directories after any dependency edit, then re-run the frontend security guard:
+  ```bash
+  npm audit && npm audit --omit=dev
+  npm --prefix frontend-upgrade audit && npm --prefix frontend-upgrade audit --omit=dev
+  npm --prefix relay audit && npm --prefix relay audit --omit=dev
+  node --test frontend-upgrade/test/security.test.mjs
+  ```
+  See `docs/DEPENDENCY-ADVISORIES.md` for the retirement history and baseline snapshot.
+
+## @rahat010122 — Frontend TypeScript casing, IPC keys, and Vite/storage gotchas
+
+### 1. TypeScript build fails on Windows/macOS with `TS1149` / `TS1192` casing collision
+
+- **Symptom / Error:** `npm --prefix frontend-upgrade run build` (`tsc --noEmit && vite build`) fails with `TS1149` (file name differs only in casing) or `TS1192` between `activityCenter.ts` and `ActivityCenter.tsx` (passes on case-sensitive Linux CI, breaks on Windows/macOS).
+- **Cause:** TypeScript treats a lowercase helper module (`activityCenter.ts`) and a PascalCase React component (`ActivityCenter.tsx`) with the same basename as colliding paths on case-insensitive filesystems.
+- **Fix:** The helper module was renamed to `frontend-upgrade/src/activityCenterLogic.ts`, with imports updated in `frontend-upgrade/src/ActivityCenter.tsx` and `frontend-upgrade/test/activityCenter.test.mjs`. Give companion pure-logic modules a distinct stem (for example `*Logic.ts`) whenever a component shares the name, and verify before pushing:
+  ```bash
+  npm --prefix frontend-upgrade run build && npm --prefix frontend-upgrade test
+  ```
+
+### 2. Tauri v2 IPC rejects `snake_case` payload keys (`missing required key workspaceId`)
+
+- **Symptom / Error:** Calls such as `invoke('job_list', { workspace_id: id })` fail with `invalid args ... missing required key workspaceId`, or optional `snake_case` fields (such as `max_retries` or `dry_run`) silently deserialize to their default values instead of taking effect.
+- **Cause:** Tauri v2 maps Rust `#[tauri::command]` parameter names written in `snake_case` (for example `workspace_id`, `max_retries`, `bundle_json`, `dry_run` in `src-tauri/src/job_queue.rs` and `src-tauri/src/bundle.rs`) to `camelCase` JSON keys at the IPC boundary.
+- **Fix:** Always pass `camelCase` keys from TypeScript — for example `{ workspaceId, status }` for `job_list`, `{ workspaceId, title, prompt, priority, maxRetries }` for `job_enqueue`, and `bundleImportPayload(importText, dryRun)` from `frontend-upgrade/src/desktopIpc.ts` for `workspace_bundle_import`:
+  ```ts
+  await invoke('job_list', { workspaceId, status: null });
+  await invoke('workspace_bundle_import', bundleImportPayload(importText, true));
+  ```
+  Run `npm --prefix frontend-upgrade test` to verify payload builder contracts and compare new calls against `docs/BACKEND-API.md`.
+
+### 3. Vite dev preview shows `Open the Tauri desktop app…` (`isTauri()` is `false`) and `localStorage` throws
+
+- **Symptom / Error:** Opening `http://127.0.0.1:5173` directly in a browser renders notice banners such as `Open the Tauri desktop app to connect to the harness.` with no live data, or direct `localStorage.getItem`/`setItem` calls crash the UI with `SecurityError` / quota exceptions in restricted WebViews.
+- **Cause:** `@tauri-apps/api/core`'s `isTauri()` returns `false` outside the Tauri desktop WebView (there is no Rust IPC bridge in a plain browser tab), and accessing or writing `globalThis.localStorage` can throw or return non-string values in restricted or privacy-mode WebViews.
+- **Fix:** Use the browser preview only for layout/demo checks; launch the real Tauri desktop app alongside Vite for IPC, SSE, relay, and vault testing:
+  ```bash
+  npm --prefix frontend-upgrade run dev   # keep running on http://127.0.0.1:5173
+  # In a second terminal, launch src-tauri/target/debug/kova-agent (or .exe)
+  ```
+  For non-secret UI preferences (`kova-bot-enabled`, `kova-sidebar-hidden`, `kova-relay-sender`), always go through `safeGetItem` and `safeSetItem` in `frontend-upgrade/src/storage.ts` — never store tokens or secrets in browser storage. Verify fallback behavior with `node --test frontend-upgrade/test/storage.test.mjs`.
