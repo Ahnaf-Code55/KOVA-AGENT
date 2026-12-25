@@ -859,3 +859,110 @@
   animation: none !important;
   transition: none !important;
 }
+
+.prompt-bar__menu[data-kind='model'] {
+  width: min(336px, calc(100vw - 32px));
+  padding: 6px;
+}
+
+.prompt-bar__model-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prompt-bar__search-wrap {
+  padding: 2px 2px 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--pb-ink) 8%, transparent);
+}
+
+.prompt-bar__search {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--pb-ink) 12%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pb-ink) 6%, transparent);
+  color: var(--pb-ink);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.prompt-bar__search:focus {
+  border-color: color-mix(in srgb, var(--pb-spark, #60a5fa) 55%, transparent);
+  background: color-mix(in srgb, var(--pb-ink) 8%, transparent);
+}
+
+.prompt-bar__search::placeholder {
+  color: color-mix(in srgb, var(--pb-ink) 45%, transparent);
+}
+
+.prompt-bar__model-scroll {
+  max-height: 296px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.prompt-bar__group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.prompt-bar__group-label {
+  padding: 4px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  color: color-mix(in srgb, var(--pb-ink) 50%, transparent);
+}
+
+.prompt-bar__model-row {
+  height: 33px;
+  padding: 0 10px;
+  gap: 8px;
+  border-radius: 8px;
+  animation: none;
+}
+
+.prompt-bar__model-row:hover,
+.prompt-bar__model-row[data-current] {
+  background: color-mix(in srgb, var(--pb-ink) 9%, transparent);
+}
+
+.prompt-bar__model-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--pb-ink) 78%, transparent);
+  background: color-mix(in srgb, var(--pb-ink) 8%, transparent);
+}
+
+.prompt-bar__row-tier {
+  font-size: 11px;
+  font-weight: 450;
+  color: color-mix(in srgb, var(--pb-ink) 48%, transparent);
+  white-space: nowrap;
+}
+
+.prompt-bar__row-free {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #60a5fa;
+  white-space: nowrap;
+}
+
+.prompt-bar__model-row .prompt-bar__row-check {
+  margin-left: auto;
+}

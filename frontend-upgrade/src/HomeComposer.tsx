@@ -16,7 +16,8 @@ import {
   Task01Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons';
-import PromptBar, { type PromptBarCommand, type PromptBarSource } from './components/PromptBar';
+import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
+import { PREVIEW_PROVIDERS } from './providersCatalog';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
 import { RELAY_MAX_BODY } from './relayChat';
@@ -113,12 +114,26 @@ const BASE_SOURCES: PromptBarSource[] = [
   { key: 'metrics', name: 'metrics', description: 'Reference usage & eval metrics', icon: ChartLineData01Icon },
 ];
 
-const models = [
-  { key: 'engine-auto', name: 'KOVA Engine', tag: 'Rust · Default' },
-  { key: 'claude-sub', name: 'Claude CLI', tag: 'Subscription' },
-  { key: 'codex-sub', name: 'Codex CLI', tag: 'Subscription' },
-  { key: 'gemini-sub', name: 'Gemini CLI', tag: 'OAuth' },
-  { key: 'opencode-sub', name: 'OpenCode CLI', tag: 'Subscription' },
+const ENGINE_CATALOG_MODELS: PromptBarModel[] = [
+  { key: 'opencode-zen::x-preview-f-free', name: 'Auto Free', group: 'OpenCode Zen', free: true },
+  { key: 'opencode-zen::nemotron-3-ultra-free', name: 'Nemotron 3 Ultra', group: 'OpenCode Zen', tier: 'Low', free: true },
+  { key: 'openrouter-api::anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', group: 'OpenRouter', tier: 'Medium' },
+  { key: 'openrouter-api::openai/gpt-4.1', name: 'GPT-4.1', group: 'OpenRouter', tier: 'Medium' },
+  { key: 'openrouter-api::deepseek/deepseek-chat', name: 'DeepSeek V3', group: 'OpenRouter', tier: 'Low' },
+  { key: 'openrouter-api::google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', group: 'OpenRouter', tier: 'High' },
+  { key: 'anthropic-api::claude-sonnet-4', name: 'Claude Sonnet 4', group: 'Anthropic', tier: 'Medium' },
+  { key: 'openai-api::gpt-4.1', name: 'GPT-4.1', group: 'OpenAI', tier: 'Medium' },
+  { key: 'gemini-api::gemini-2.5-flash', name: 'Gemini 2.5 Flash', group: 'Google Gemini', tier: 'Low' },
+  { key: 'gemini-api::gemini-2.5-pro', name: 'Gemini 2.5 Pro', group: 'Google Gemini', tier: 'High' },
+  ...PREVIEW_PROVIDERS
+    .filter(p => (p.authMethod === 'api_key' || p.authMethod === 'local')
+      && !['opencode-zen', 'openrouter-api', 'anthropic-api', 'openai-api', 'gemini-api'].includes(p.id))
+    .map(p => ({
+      key: `${p.id}::${p.modelHint ?? ''}`,
+      name: p.modelHint ?? p.label,
+      group: p.label,
+      tier: p.authMethod === 'local' ? 'Local' : undefined,
+    })),
 ];
 
 function errorMessage(reason: unknown): string {
@@ -140,6 +155,7 @@ export default function HomeComposer({
   onHideBot,
   onModelChange,
   onProviderChange,
+  onEngineSelect,
   onEffortChange,
   workspaceId = null,
   onStartSession,
@@ -155,6 +171,7 @@ export default function HomeComposer({
   onHideBot?: () => void;
   onModelChange?: (name: string) => void;
   onProviderChange?: (id: string) => void;
+  onEngineSelect?: (providerId: string, model: string, label: string) => void;
   onEffortChange?: (effort: string) => void;
   workspaceId?: string | null;
   onStartSession?: (message: string) => void;
@@ -185,12 +202,14 @@ export default function HomeComposer({
   const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
 
   const enabledRoutes = routes.filter(route => route.enabled);
-  const directModels = enabledRoutes.map(route => ({
+  const directModels: PromptBarModel[] = enabledRoutes.map(route => ({
     key: route.id,
     name: route.model,
+    group: 'Configured routes',
+    tier: route.tier,
     tag: `${route.provider} · ${route.tier}`,
   }));
-  const promptModels = [...models, ...directModels];
+  const promptModels = [...directModels, ...ENGINE_CATALOG_MODELS];
   const activeRunId = run && !run.done ? run.runId : null;
   const running = Boolean(run && !run.done);
 
@@ -446,15 +465,25 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     <PromptBar value={draft} onChange={setDraft} placeholder="Ask anything · @ for context · / for commands"
-      sources={sources} commands={promptCommands} models={promptModels} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+      sources={sources} commands={promptCommands} models={promptModels} defaultModel="opencode-zen::x-preview-f-free" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling}
       onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
       onStop={() => void cancelRun()}
       onAttach={attach}
       onDictate={dictate} onStopDictate={() => speech.current?.stop()}
       onModelChange={model => {
+        const sep = model.key.indexOf('::');
+        if (sep > 0) {
+          const provId = model.key.slice(0, sep);
+          const modelId = model.key.slice(sep + 2);
+          const prov = PREVIEW_PROVIDERS.find(p => p.id === provId);
+          const label = prov ? `${prov.label} · ${model.name}` : model.name;
+          onEngineSelect?.(provId, modelId, label);
+          onModelChange?.(label);
+          return;
+        }
         onModelChange?.(model.name);
-        if (model.key !== 'engine-auto' && models.some(item => item.key === model.key)) {
+        if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(model.key)) {
           onProviderChange?.(model.key);
         }
       }}

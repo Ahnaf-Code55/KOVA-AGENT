@@ -5,6 +5,7 @@ import { Icon } from './work-icons';
 import WorkspaceBundle from './WorkspaceBundle';
 import { ModelRouterPanel, BudgetsPanel } from './settings/SettingsModelsPanels';
 import { TrustedReposPanel, CliRuntimePanel, SchedulesPanel } from './settings/SettingsHarnessPanels';
+import { EngineSessionsMemoryPanel } from './settings/SettingsEnginePanel';
 import { LocalServersPanel, IntegrationsPanel, ExtensionsSettingsPanel } from './settings/SettingsServicesPanels';
 import { SecretVaultPanel, ContextCachePanel } from './settings/SettingsStoragePanels';
 import { previewWorkspaceInvoke } from '../previewWorkspaces';
@@ -942,6 +943,7 @@ export default function Settings({
               {activeSection === 'budgets' && <BudgetsPanel onNavigate={onNavigate} />}
 
               {activeSection === 'harness' && (
+                <>
                 <section className="sp-sheet" aria-label="Safety limits">
                   <ul className="sp-rows">
                     <li className="sp-row">
@@ -1097,6 +1099,8 @@ export default function Settings({
                   </ul>
                   {renderConfirmStrip('harness', 'Safety limits')}
                 </section>
+                <EngineSessionsMemoryPanel activeWorkspaceId={activeWorkspaceId} />
+              </>
               )}
 
               {activeSection === 'repos' && <TrustedReposPanel onNavigate={onNavigate} />}

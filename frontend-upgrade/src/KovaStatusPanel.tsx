@@ -76,6 +76,10 @@ export default function KovaStatusPanel({
   workspace,
   draft,
   modelName,
+  runMode = 'engine',
+  cliProviderId = 'claude-sub',
+  onRunModeChange,
+  onCliProviderChange,
   tasks,
   workbenchOpen,
   workbenchWidth,
@@ -85,6 +89,10 @@ export default function KovaStatusPanel({
   workspace: 'company' | 'personal';
   draft: string;
   modelName: string;
+  runMode?: 'engine' | 'cli';
+  cliProviderId?: string;
+  onRunModeChange?: (mode: 'engine' | 'cli') => void;
+  onCliProviderChange?: (providerId: string) => void;
   tasks: ReportTask[] | null;
   workbenchOpen: boolean;
   workbenchWidth: WorkbenchWidthMode;
@@ -299,6 +307,49 @@ export default function KovaStatusPanel({
                   </span>
                   <span className="ksp-row-val">{modelName}</span>
                 </div>
+                <div className="ksp-row">
+                  <span className="ksp-row-key">
+                    <Icon name="code" size={11} strokeWidth={1.65} />
+                    <span>Runtime</span>
+                  </span>
+                  <span className="ksp-runtime-seg" role="group" aria-label="Execution runtime">
+                    <button
+                      type="button"
+                      className="ksp-runtime-btn"
+                      aria-pressed={runMode === 'engine'}
+                      onClick={() => onRunModeChange?.('engine')}
+                    >
+                      Engine
+                    </button>
+                    <button
+                      type="button"
+                      className="ksp-runtime-btn"
+                      aria-pressed={runMode === 'cli'}
+                      onClick={() => onRunModeChange?.('cli')}
+                    >
+                      CLI
+                    </button>
+                  </span>
+                </div>
+                {runMode === 'cli' && (
+                  <div className="ksp-row">
+                    <span className="ksp-row-key">
+                      <Icon name="code" size={11} strokeWidth={1.65} />
+                      <span>CLI tool</span>
+                    </span>
+                    <select
+                      className="ksp-runtime-select"
+                      aria-label="Signed-in CLI tool"
+                      value={cliProviderId}
+                      onChange={e => onCliProviderChange?.(e.target.value)}
+                    >
+                      <option value="claude-sub">Claude CLI</option>
+                      <option value="codex-sub">Codex CLI</option>
+                      <option value="gemini-sub">Gemini CLI</option>
+                      <option value="opencode-sub">OpenCode CLI</option>
+                    </select>
+                  </div>
+                )}
                 <div className="ksp-row">
                   <span className="ksp-row-key">
                     <Icon name="database" size={11} strokeWidth={1.65} />

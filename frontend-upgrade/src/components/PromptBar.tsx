@@ -50,6 +50,10 @@ export interface PromptBarModel {
   key: string;
   name: string;
   tag?: string;
+  group?: string;
+  tier?: string;
+  free?: boolean;
+  icon?: ReactNode | IconSvgElement;
 }
 
 export interface PromptBarSendDetail {
@@ -96,6 +100,9 @@ type Row = {
   name: string;
   description?: string;
   tag?: string;
+  group?: string;
+  tier?: string;
+  free?: boolean;
   icon?: ReactNode | IconSvgElement;
   attach?: boolean;
 };
@@ -303,6 +310,16 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const [modelKey, setModelKey] = useState(defaultModel);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
+  const [recentModelKeys, setRecentModelKeys] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('kova-recent-models');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 4) : [];
+    } catch {
+      return [];
+    }
+  });
   const [effortOpen, setEffortOpen] = useState(false);
   const [selection, setEffortIndex] = useState(() => {
     const i = efforts.indexOf(defaultEffort);
@@ -346,9 +363,51 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const list = useMemo<Row[]>(() => {
     if (open === 'at') return sources.filter(s => s.name.toLowerCase().includes(query));
     if (open === 'slash') return commands.filter(c => c.name.replace(/^\//, '').toLowerCase().startsWith(query));
-    if (open === 'model') return models;
+    if (open === 'model') {
+      const q = modelSearch.trim().toLowerCase();
+      if (!q) return models;
+      return models.filter(m =>
+        m.name.toLowerCase().includes(q)
+        || (m.group ?? '').toLowerCase().includes(q)
+        || (m.tag ?? '').toLowerCase().includes(q)
+        || (m.tier ?? '').toLowerCase().includes(q)
+        || m.key.toLowerCase().includes(q)
+      );
+    }
     return [];
-  }, [open, query, sources, commands, models]);
+  }, [open, query, modelSearch, sources, commands, models]);
+
+  const modelGroups = useMemo(() => {
+    if (open !== 'model') return [];
+    const groups: Array<{ label: string; rows: Array<{ row: Row; flatIndex: number }> }> = [];
+    const q = modelSearch.trim();
+    if (!q && recentModelKeys.length > 0) {
+      const recentRows = recentModelKeys
+        .map(k => models.find(m => m.key === k))
+        .filter((m): m is PromptBarModel => Boolean(m));
+      if (recentRows.length > 0) {
+        groups.push({
+          label: 'Recent',
+          rows: recentRows.map((row, idx) => ({ row, flatIndex: idx })),
+        });
+      }
+    }
+    const byGroup = new Map<string, Row[]>();
+    for (const m of list) {
+      const label = m.group?.trim() || 'Models';
+      const bucket = byGroup.get(label);
+      if (bucket) bucket.push(m);
+      else byGroup.set(label, [m]);
+    }
+    let idx = 0;
+    for (const [label, rows] of byGroup) {
+      groups.push({
+        label,
+        rows: rows.map(row => ({ row, flatIndex: idx++ })),
+      });
+    }
+    return groups;
+  }, [open, modelSearch, recentModelKeys, models, list]);
   const cursor = Math.min(active, Math.max(0, list.length - 1));
   const canSend = draft.trim().length > 0 || attachments.length > 0;
   const armed = busy || canSend;
@@ -557,6 +616,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
     if (open === 'model') {
       setModelKey(row.key);
       setModelOpen(false);
+      setModelSearch('');
+      setRecentModelKeys(prev => {
+        const next = [row.key, ...prev.filter(k => k !== row.key)].slice(0, 4);
+        try { window.localStorage.setItem('kova-recent-models', JSON.stringify(next)); } catch { /* ignore */ }
+        return next;
+      });
       triggerPulse();
       const chosen = models.find(m => m.key === row.key);
       if (chosen) latest.current.onModelChange?.(chosen);
@@ -746,6 +811,70 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 </span>
               </div>
             </>
+          ) : open === 'model' ? (
+            <div className="prompt-bar__model-panel">
+              <div className="prompt-bar__search-wrap">
+                <input
+                  type="text"
+                  className="prompt-bar__search"
+                  placeholder="Search models"
+                  aria-label="Search models"
+                  autoFocus
+                  value={modelSearch}
+                  onChange={e => { setModelSearch(e.target.value); setActive(0); }}
+                  onKeyDown={e => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setModelOpen(false);
+                      setModelSearch('');
+                      focusInput();
+                    } else if (e.key === 'Enter' && list.length > 0) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      pick(list[0]);
+                    } else {
+                      e.stopPropagation();
+                    }
+                  }}
+                />
+              </div>
+              <div className="prompt-bar__model-scroll">
+                {modelGroups.map(group => (
+                  <div key={group.label} className="prompt-bar__group">
+                    <div className="prompt-bar__group-label">{group.label}</div>
+                    {group.rows.map(({ row }) => {
+                      const activeRow = row.key === model?.key;
+                      const glyph = (row.group ?? row.name).trim().charAt(0).toUpperCase() || 'K';
+                      return (
+                        <button
+                          key={`${group.label}-${row.key}`}
+                          type="button"
+                          role="option"
+                          tabIndex={-1}
+                          aria-selected={activeRow}
+                          className="prompt-bar__row prompt-bar__model-row"
+                          data-current={activeRow ? '' : undefined}
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => pick(row)}
+                        >
+                          <span className="prompt-bar__model-glyph" aria-hidden="true">
+                            {row.icon ? renderIcon(row.icon, 13) : glyph}
+                          </span>
+                          <span className="prompt-bar__row-name">{row.name}</span>
+                          {row.tier ? <span className="prompt-bar__row-tier">{row.tier}</span> : null}
+                          {row.free ? <span className="prompt-bar__row-free">Free</span> : null}
+                          {!row.tier && !row.free && row.tag ? <span className="prompt-bar__row-tier">{row.tag}</span> : null}
+                          <span className="prompt-bar__row-check" data-on={activeRow ? '' : undefined}>
+                            <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.5} />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+                {list.length === 0 ? <div className="prompt-bar__empty">No models match “{modelSearch}”</div> : null}
+              </div>
+            </div>
           ) : (
             <>
               <span ref={glowRef} className="prompt-bar__glow" aria-hidden="true" />
@@ -771,14 +900,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   {open === 'at' ? <span className="prompt-bar__row-icon">{renderIcon(row.icon, 15)}</span> : null}
                   <span className="prompt-bar__row-name">{row.name}</span>
                   {row.description ? <span className="prompt-bar__row-desc">{row.description}</span> : null}
-                  {open === 'model' ? (
-                    <>
-                      <span className="prompt-bar__row-tag">{row.tag}</span>
-                      <span className="prompt-bar__row-check" data-on={row.key === model?.key ? '' : undefined}>
-                        <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.5} />
-                      </span>
-                    </>
-                  ) : null}
                 </button>
               ))}
               {list.length === 0 ? <div className="prompt-bar__empty">No matches for “{query}”</div> : null}
@@ -884,9 +1005,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setDismissed(true);
                 setPlusOpen(false);
                 setEffortOpen(false);
+                setModelSearch('');
                 setActive(Math.max(0, models.indexOf(model)));
                 setModelOpen(v => !v);
-                focusInput();
               }}
             >
               <span key={model.key} className="prompt-bar__swap" data-dir="up">{model.name}</span>

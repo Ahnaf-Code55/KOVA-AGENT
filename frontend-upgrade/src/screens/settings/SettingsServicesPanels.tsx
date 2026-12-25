@@ -32,6 +32,16 @@ type WebhookServerStatus = {
   eventCount: number;
 };
 
+type DaemonStatus = {
+  running: boolean;
+  port: number;
+  url: string;
+};
+
+type DaemonStartResult = DaemonStatus & {
+  token: string;
+};
+
 type SmtpStatus = {
   configured: boolean;
   hostPresent: boolean;
@@ -51,7 +61,7 @@ type DesktopToolStatus = {
   installHint: string;
 };
 
-type ServiceKey = 'relay' | 'events' | 'webhook';
+type ServiceKey = 'relay' | 'events' | 'webhook' | 'daemon';
 
 type PortParseResult =
   | { ok: true; value: number | undefined }
@@ -60,6 +70,7 @@ type PortParseResult =
 const DEFAULT_RELAY_PORT = 48120;
 const DEFAULT_EVENT_PORT = 48125;
 const DEFAULT_WEBHOOK_PORT = 47821;
+const DEFAULT_DAEMON_PORT = 48129;
 const CONTROL_OR_SPACE_RE = /[\s\u0000-\u001F\u007F-\u009F]/;
 
 function errorMessage(reason: unknown): string {
@@ -113,20 +124,26 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
   const [relay, setRelay] = useState<RelayStatus | null>(null);
   const [events, setEvents] = useState<EventStreamStatus | null>(null);
   const [webhook, setWebhook] = useState<WebhookServerStatus | null>(null);
+  const [daemon, setDaemon] = useState<DaemonStatus | null>(null);
+  const [daemonToken, setDaemonToken] = useState('');
+  const [daemonCopied, setDaemonCopied] = useState(false);
 
   const [relayError, setRelayError] = useState('');
   const [eventsError, setEventsError] = useState('');
   const [webhookError, setWebhookError] = useState('');
+  const [daemonError, setDaemonError] = useState('');
 
   const [relayPort, setRelayPort] = useState('');
   const [relayHost, setRelayHost] = useState('127.0.0.1');
   const [eventsPort, setEventsPort] = useState('');
   const [webhookPort, setWebhookPort] = useState('');
+  const [daemonPort, setDaemonPort] = useState('');
 
   const [relayPortError, setRelayPortError] = useState('');
   const [relayHostError, setRelayHostError] = useState('');
   const [eventsPortError, setEventsPortError] = useState('');
   const [webhookPortError, setWebhookPortError] = useState('');
+  const [daemonPortError, setDaemonPortError] = useState('');
 
   const loadStatuses = useCallback(async (isInitial: boolean) => {
     if (!available) return;
@@ -134,10 +151,11 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
     if (isInitial) setLoading(true);
     else setRefreshing(true);
 
-    const [relayResult, eventsResult, webhookResult] = await Promise.allSettled([
+    const [relayResult, eventsResult, webhookResult, daemonResult] = await Promise.allSettled([
       invoke<RelayStatus>('relay_status'),
       invoke<EventStreamStatus>('event_stream_status'),
       invoke<WebhookServerStatus>('webhook_server_status'),
+      invoke<DaemonStatus>('daemon_status'),
     ]);
 
     if (!mountedRef.current || reqId !== requestIdRef.current) return;
@@ -161,6 +179,13 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
       setWebhookError('');
     } else {
       setWebhookError(errorMessage(webhookResult.reason));
+    }
+
+    if (daemonResult.status === 'fulfilled') {
+      setDaemon(daemonResult.value);
+      setDaemonError('');
+    } else {
+      setDaemonError(errorMessage(daemonResult.reason));
     }
 
     setLoading(false);
@@ -316,6 +341,62 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
     }
   }
 
+  async function handleDaemonToggle() {
+    if (!available || busyService) return;
+    setNotice('');
+    setDaemonError('');
+    setDaemonCopied(false);
+
+    if (daemon?.running) {
+      setBusyService('daemon');
+      requestIdRef.current += 1;
+      try {
+        const next = await invoke<DaemonStatus>('daemon_stop');
+        if (!mountedRef.current) return;
+        setDaemon(next);
+        setDaemonToken('');
+        setNotice('Agent daemon stopped and bearer token cleared');
+      } catch (reason) {
+        if (!mountedRef.current) return;
+        setDaemonError(errorMessage(reason));
+      } finally {
+        if (mountedRef.current) setBusyService(null);
+      }
+      return;
+    }
+
+    const parsedPort = parseOptionalPort(daemonPort);
+    setDaemonPortError(parsedPort.ok ? '' : parsedPort.error);
+    if (!parsedPort.ok) return;
+
+    const payload: { port?: number } = {};
+    if (parsedPort.value !== undefined) payload.port = parsedPort.value;
+
+    setBusyService('daemon');
+    requestIdRef.current += 1;
+    try {
+      const started = await invoke<DaemonStartResult>('daemon_start', payload);
+      if (!mountedRef.current) return;
+      setDaemon({ running: started.running, port: started.port, url: started.url });
+      setDaemonToken(started.token);
+      setNotice('Agent daemon started on loopback');
+    } catch (reason) {
+      if (!mountedRef.current) return;
+      setDaemonError(errorMessage(reason));
+    } finally {
+      if (mountedRef.current) setBusyService(null);
+    }
+  }
+
+  function copyDaemonToken() {
+    if (!daemonToken) return;
+    void navigator.clipboard?.writeText(daemonToken);
+    setDaemonCopied(true);
+    window.setTimeout(() => {
+      if (mountedRef.current) setDaemonCopied(false);
+    }, 1500);
+  }
+
   if (!available) {
     return (
       <section className="sp-sheet" aria-labelledby="sp-heading-services">
@@ -337,6 +418,7 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
   const relayBusy = busyService === 'relay';
   const eventsBusy = busyService === 'events';
   const webhookBusy = busyService === 'webhook';
+  const daemonBusy = busyService === 'daemon';
   const controlsDisabled = refreshing || busyService !== null;
 
   return (
@@ -671,6 +753,103 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
                 />
                 {webhookPortError && (
                   <p id="sp-webhook-port-err" className="sp-field-error" role="alert">{webhookPortError}</p>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="sp-sheet" aria-labelledby="sp-heading-daemon">
+        <div className="sp-sheet-head">
+          <div>
+            <h2 id="sp-heading-daemon">Agent daemon (HTTP)</h2>
+            <p>Authenticated loopback API for sessions, FTS5 memory, and Rust engine runs</p>
+          </div>
+          <div className="sp-control-inline">
+            <span className={serviceTagClass(daemon?.running, Boolean(daemonError))}>
+              {serviceTagLabel(daemon?.running, Boolean(daemonError))}
+            </span>
+            <button
+              type="button"
+              className={daemon?.running ? 'sp-btn sp-btn--danger' : 'sp-btn sp-btn--primary'}
+              disabled={controlsDisabled || loading}
+              onClick={() => void handleDaemonToggle()}
+            >
+              {daemonBusy ? (daemon?.running ? 'Stopping' : 'Starting') : (daemon?.running ? 'Stop' : 'Start')}
+            </button>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="sp-inline-pad">
+            <LoadingSkeleton label="Loading agent daemon status" count={2} variant="row" />
+          </div>
+        ) : (
+          <>
+            {daemonError && (
+              <div className="sp-inline-pad">
+                <div className="sp-banner sp-banner--error" role="alert" style={{ marginTop: 0 }}>
+                  <span>{daemonError}</span>
+                </div>
+              </div>
+            )}
+
+            {daemon && (
+              <div className="sp-table-wrap">
+                <table className="sp-kv-table">
+                  <tbody>
+                    <tr>
+                      <th scope="row">URL</th>
+                      <td><span className="sp-mono">{daemon.url}</span></td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Routes</th>
+                      <td><span className="sp-mono">/health · /v1/sessions · /v1/memory · /v1/runs</span></td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Bearer token</th>
+                      <td>
+                        {daemonToken ? (
+                          <div className="sp-control-inline">
+                            <span className="sp-mono">{daemonToken.slice(0, 10)}…{daemonToken.slice(-6)}</span>
+                            <button type="button" className="sp-btn" onClick={copyDaemonToken}>
+                              {daemonCopied ? 'Copied' : 'Copy token'}
+                            </button>
+                            <span className="sp-row-desc">In memory only — cleared on Stop</span>
+                          </div>
+                        ) : (
+                          <span className="sp-row-desc">
+                            {daemon.running ? 'Issued on start (hidden after refresh)' : 'Generated on start (256-bit CSPRNG)'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="sp-form-grid">
+              <div className="sp-field">
+                <label htmlFor="sp-daemon-port">Port (optional)</label>
+                <input
+                  id="sp-daemon-port"
+                  className="sp-input sp-input--num"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder={String(DEFAULT_DAEMON_PORT)}
+                  value={daemonPort}
+                  disabled={controlsDisabled || Boolean(daemon?.running)}
+                  aria-invalid={Boolean(daemonPortError)}
+                  aria-describedby={daemonPortError ? 'sp-daemon-port-err' : undefined}
+                  onChange={(event) => {
+                    setDaemonPort(event.target.value);
+                    if (daemonPortError) setDaemonPortError('');
+                  }}
+                />
+                {daemonPortError && (
+                  <p id="sp-daemon-port-err" className="sp-field-error" role="alert">{daemonPortError}</p>
                 )}
               </div>
             </div>

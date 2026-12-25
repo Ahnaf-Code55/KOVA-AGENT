@@ -117,6 +117,10 @@ function MessageActions({
 export default function KovaWorkRun({
   workspaceId,
   providerId,
+  runMode = 'engine',
+  engineProviderId: controlledProviderId,
+  engineModel: controlledModel,
+  onEngineModelChange,
   pendingPrompt,
   resetKey,
   onClearPending,
@@ -126,6 +130,10 @@ export default function KovaWorkRun({
 }: {
   workspaceId?: string;
   providerId: string;
+  runMode?: 'engine' | 'cli';
+  engineProviderId?: string;
+  engineModel?: string;
+  onEngineModelChange?: (model: string) => void;
   pendingPrompt: string;
   resetKey?: string | number;
   onClearPending: () => void;
@@ -136,8 +144,11 @@ export default function KovaWorkRun({
   const available = isTauri();
   const [repos, setRepos] = useState<string[]>([]);
   const [repoCwd, setRepoCwd] = useState('');
-  const [engineProviderId, setEngineProviderId] = useState('openrouter-api');
-  const [engineModel, setEngineModel] = useState('anthropic/claude-sonnet-4');
+  const [internalProviderId] = useState('openrouter-api');
+  const [internalModel, setInternalModel] = useState('anthropic/claude-sonnet-4');
+  const engineProviderId = controlledProviderId ?? internalProviderId;
+  const engineModel = controlledModel ?? internalModel;
+  const setEngineModel = onEngineModelChange ?? setInternalModel;
   const [activeRun, setActiveRun] = useState<{ runId: string; mode: 'cli' | 'engine' } | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [turns, setTurns] = useState<MessageTurn[]>([]);
@@ -168,7 +179,7 @@ export default function KovaWorkRun({
     const prompt = pendingPrompt.trim();
     onClearPending();
     const target = detectRunTarget(prompt);
-    const mode = target.mode;
+    const mode: 'cli' | 'engine' = runMode === 'cli' ? 'cli' : target.mode;
     const resolvedCliProvider = target.mode === 'cli' && target.providerId ? target.providerId : providerId;
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     if (!available) {
@@ -242,7 +253,7 @@ export default function KovaWorkRun({
         setTurns(prev => prev.map(t => (t.id === id ? { ...t, status: 'error', error: String(reason) } : t)));
       },
     );
-  }, [pendingPrompt, onClearPending, available, providerId, repoCwd, engineProviderId, engineModel, selectedEngineProvider, workspaceId]);
+  }, [pendingPrompt, onClearPending, available, providerId, runMode, repoCwd, engineProviderId, engineModel, selectedEngineProvider, workspaceId]);
 
   useEffect(() => {
     if (!available || !activeRun || !activeTurnId) return;
@@ -369,19 +380,6 @@ export default function KovaWorkRun({
           ))}
           {available && (
             <>
-              <select
-                aria-label="Engine API provider"
-                value={engineProviderId}
-                disabled={running}
-                onChange={e => {
-                  const nextId = e.target.value;
-                  setEngineProviderId(nextId);
-                  const found = ENGINE_PROVIDERS.find(p => p.id === nextId);
-                  if (found?.modelHint) setEngineModel(found.modelHint);
-                }}
-              >
-                {ENGINE_PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-              </select>
               <input
                 type="text"
                 className="kova-run-model"

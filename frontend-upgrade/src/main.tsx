@@ -140,8 +140,11 @@ function App() {
   const [menu,setMenu] = useState(false);
   const [homeDraft,setHomeDraft] = useState('');
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
-  const [homeModel,setHomeModel] = useState('KOVA Engine');
+  const [homeModel,setHomeModel] = useState('OpenCode Zen · Auto Free');
   const [homeProviderId,setHomeProviderId] = useState('claude-sub');
+  const [homeEngineProviderId,setHomeEngineProviderId] = useState('opencode-zen');
+  const [homeEngineModel,setHomeEngineModel] = useState('x-preview-f-free');
+  const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>('engine');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
@@ -458,6 +461,10 @@ function App() {
         workspace={workspace}
         draft={homeDraft}
         modelName={homeModel}
+        runMode={homeRunMode}
+        cliProviderId={homeProviderId}
+        onRunModeChange={setHomeRunMode}
+        onCliProviderChange={setHomeProviderId}
         tasks={previewTasks}
         workbenchOpen={workbenchOpen}
         workbenchWidth={workbenchWidth}
@@ -478,6 +485,10 @@ function App() {
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
           providerId={homeProviderId}
+          runMode={homeRunMode}
+          engineProviderId={homeEngineProviderId}
+          engineModel={homeEngineModel}
+          onEngineModelChange={setHomeEngineModel}
           pendingPrompt={homeRunPrompt}
           resetKey={sessionResetTick}
           onClearPending={() => setHomeRunPrompt('')}
@@ -500,6 +511,11 @@ function App() {
           onHideBot={()=>changeBot(false)}
           onModelChange={setHomeModel}
           onProviderChange={setHomeProviderId}
+          onEngineSelect={(id, model, label) => {
+            setHomeEngineProviderId(id);
+            if (model) setHomeEngineModel(model);
+            setHomeModel(label);
+          }}
           onStartSession={startChatSession}
           workspaceId={workspaceId}
           onOpenWorkbench={tab => { setWorkbenchOpen(true); setWorkbenchView(tab); }}

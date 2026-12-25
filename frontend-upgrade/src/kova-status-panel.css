@@ -532,3 +532,47 @@
   animation: none !important;
   transition: none !important;
 }
+
+.ksp-runtime-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ksp-runtime-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 1.25;
+  color: rgba(226, 232, 240, 0.62);
+  background: transparent;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.ksp-runtime-btn[aria-pressed='true'] {
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.ksp-runtime-btn:hover {
+  color: #f1f5f9;
+}
+
+.ksp-runtime-select {
+  max-width: 122px;
+  padding: 2px 6px;
+  font-size: 10px;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  outline: none;
+}
