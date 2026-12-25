@@ -1,0 +1,142 @@
+{
+  "issue": 205,
+  "startedAt": "2026-12-25T11:18:48.517Z",
+  "checks": [
+    {
+      "area": "jobs/camelCase",
+      "check": "job_enqueue {workspaceId,maxRetries} accepted",
+      "pass": true,
+      "detail": "id=17 status=queued maxRetries=2"
+    },
+    {
+      "area": "jobs/camelCase",
+      "check": "job_list {workspaceId} returns the enqueued job",
+      "pass": true,
+      "detail": "count=17"
+    },
+    {
+      "area": "jobs/camelCase",
+      "check": "job_claim_next {workspaceId,agentId} claims it",
+      "pass": true,
+      "detail": "id=17 status=running"
+    },
+    {
+      "area": "jobs/lifecycle",
+      "check": "job_complete completes in owning workspace",
+      "pass": true,
+      "detail": "status=completed"
+    },
+    {
+      "area": "jobs/scope",
+      "check": "job_cancel from foreign workspace rejected (no cross-ws write)",
+      "pass": true,
+      "detail": "job 18 not found: Query returned no rows"
+    },
+    {
+      "area": "jobs/scope",
+      "check": "foreign cancel left the job queued in its own workspace",
+      "pass": true,
+      "detail": "id=18"
+    },
+    {
+      "area": "jobs/contract",
+      "check": "snake_case {workspace_id} rejected (deserialization requires workspaceId)",
+      "pass": true,
+      "detail": "invalid args `workspaceId` for command `job_list`: command job_list missing required key workspaceId"
+    },
+    {
+      "area": "bundle/ipc",
+      "check": "workspace_bundle_export returns allowlisted JSON without relay_token",
+      "pass": true,
+      "detail": "bytes=13416"
+    },
+    {
+      "area": "bundle/ipc",
+      "check": "workspace_bundle_import {bundleJson,dryRun:true} previews without writing",
+      "pass": true,
+      "detail": "{\"dryRun\":true,\"schemaVersion\":1,\"budgetsUpdated\":true,\"reflectionsImported\":42,\"routesCount\":5}"
+    },
+    {
+      "area": "scheduler/ipc",
+      "check": "scheduler_parse returns summary",
+      "pass": true,
+      "detail": "Weekdays at 08:30 UTC"
+    },
+    {
+      "area": "scheduler/ipc",
+      "check": "scheduler_upsert creates mission",
+      "pass": true,
+      "detail": "nextRunMs=1798198428880"
+    },
+    {
+      "area": "scheduler/ipc",
+      "check": "scheduler_due_missions {nowMs,advance} lists it as due",
+      "pass": true,
+      "detail": "due=qa205-smoke"
+    },
+    {
+      "area": "scheduler/ipc",
+      "check": "scheduler_toggle pauses it",
+      "pass": true,
+      "detail": "paused=true"
+    },
+    {
+      "area": "scheduler/delete",
+      "check": "scheduler_delete removes mission and returns remaining list",
+      "pass": true,
+      "detail": "remaining=qa199-weekdays,qa199-weekly,qa199-daily,qa199-sat,qa199-sun,qa199-paused,qa199-wd"
+    },
+    {
+      "area": "scheduler/delete",
+      "check": "deleting a missing id errors with the toggle not-found shape",
+      "pass": true,
+      "detail": "schedule 'qa205-smoke' not found"
+    },
+    {
+      "area": "scheduler/delete",
+      "check": "invalid id rejected before lookup",
+      "pass": true,
+      "detail": "invalid schedule id"
+    },
+    {
+      "area": "router/ipc",
+      "check": "router_health_stats returns a valid array",
+      "pass": true,
+      "detail": "routes=0"
+    },
+    {
+      "area": "ui/jobs",
+      "check": "Jobs screen renders with backend up",
+      "pass": true,
+      "detail": "jobs screen visible"
+    },
+    {
+      "area": "ui/governor",
+      "check": "Governor shows Router health stats panel",
+      "pass": true,
+      "detail": "heading found"
+    },
+    {
+      "area": "ui/governor",
+      "check": "Governor shows Routine scheduler panel with live preview",
+      "pass": true,
+      "detail": "preview rendered"
+    },
+    {
+      "area": "ui/settings",
+      "check": "Workspace settings shows bundle export/import panel",
+      "pass": true,
+      "detail": "bundle panel visible"
+    },
+    {
+      "area": "ui/evals",
+      "check": "Evals benchmark shows outline cold/warm cache metrics (#197)",
+      "pass": true,
+      "detail": "Skip to content C P KOVA Agent workspace KOVA Agent Report Relay chat People Agents Groups Meetings Tasks AI Team Context explorer Live dashboard Swarm graph Governor Evals Jobs Audit log Diagnostics Webhook server Works"
+    }
+  ],
+  "result": "PASS",
+  "passed": 22,
+  "total": 22,
+  "finishedAt": "2026-12-25T11:19:00.935Z"
+}

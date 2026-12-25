@@ -173,6 +173,7 @@ pub fn run() {
             scheduler::scheduler_list,
             scheduler::scheduler_upsert,
             scheduler::scheduler_toggle,
+            scheduler::scheduler_delete,
             scheduler::scheduler_due_missions,
             router::router_config_read,
             router::router_config_write,
