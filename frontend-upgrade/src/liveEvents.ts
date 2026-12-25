@@ -34,7 +34,8 @@ export function parseEventStreamStatus(value: unknown): EventStreamStatus {
 
 export const LIVE_EVENT_KINDS = [
   'task_started', 'task_finished', 'lease_claimed', 'lease_released', 'verify_finished',
-  'handoff_write', 'usage_ingested', 'breaker_tripped', 'breaker_recovered',
+  'handoff_write', 'usage_ingested', 'usage_alert', 'breaker_tripped', 'breaker_recovered',
+  'retry_checkpoint', 'retry_verify', 'retry_reflect', 'retry_complete', 'retry_stopped',
 ] as const;
 
 export const LIVE_EVENT_LIMIT = 64;

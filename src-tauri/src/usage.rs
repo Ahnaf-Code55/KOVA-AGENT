@@ -417,6 +417,8 @@ pub struct IngestReport {
     pub inserted: usize,
     pub skipped_duplicates: usize,
     pub total_tokens_added: u64,
+    /// Per-model token and cost rollup using redacted model labels only (#101).
+    pub by_model: Vec<UsageBucket>,
     /// Runaway-loop / rate alerts raised while ingesting this batch.
     pub alerts: Vec<UsageAlert>,
 }
@@ -627,6 +629,7 @@ fn ingest_jsonl_into(
     let mut tokens_added = 0u64;
     let mut detector = RunawayDetector::default();
     let mut alerts: Vec<UsageAlert> = Vec::new();
+    let mut by_model: BTreeMap<String, UsageBucket> = BTreeMap::new();
 
     loop {
         line_buf.clear();
@@ -719,6 +722,15 @@ fn ingest_jsonl_into(
         if changed > 0 {
             inserted += 1;
             tokens_added = tokens_added.saturating_add(input + output + cache_read);
+            let bucket = by_model.entry(model.clone()).or_insert_with(|| UsageBucket {
+                key: model,
+                ..UsageBucket::default()
+            });
+            bucket.turns = bucket.turns.saturating_add(1);
+            bucket.input_tokens = bucket.input_tokens.saturating_add(input);
+            bucket.output_tokens = bucket.output_tokens.saturating_add(output);
+            bucket.cache_read_tokens = bucket.cache_read_tokens.saturating_add(cache_read);
+            bucket.cost_usd += cost;
         } else {
             skipped += 1;
         }
@@ -732,12 +744,21 @@ fn ingest_jsonl_into(
         alerts.push(alert);
     }
 
+    let mut model_buckets: Vec<UsageBucket> = by_model.into_values().collect();
+    model_buckets.sort_by(|a, b| {
+        b.cost_usd
+            .partial_cmp(&a.cost_usd)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
     Ok(IngestReport {
         path: path.to_string(),
         scanned_lines: scanned,
         inserted,
         skipped_duplicates: skipped,
         total_tokens_added: tokens_added,
+        by_model: model_buckets,
         alerts,
     })
 }

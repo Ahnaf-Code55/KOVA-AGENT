@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
+import FirstRunWizard, { hasCompletedWizard, resetWizardCompletion } from './FirstRunWizard';
 import Diagnostics from './screens/Diagnostics';
 import LiveDashboard from './screens/LiveDashboard';
+import SwarmGraph from './screens/SwarmGraph';
+import ActivityCenter from './ActivityCenter';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
 import Checkpoints from './screens/Checkpoints';
@@ -12,9 +15,10 @@ import { Icon as PageIcon, type WorkIconName } from './screens/work-icons';
 import Governor from './screens/Governor';
 import Evals from './screens/Evals';
 import Jobs from './screens/Jobs';
+import WorkspaceBundle from './screens/WorkspaceBundle';
 import AuditLog from './screens/AuditLog';
 import ContextExplorer from './screens/ContextExplorer';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import './tokens.css';
 import './style.css';
@@ -37,7 +41,7 @@ type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
   'KOVA Agent': 'home', 'Report': 'file-text', 'Relay chat': 'message',
   'People': 'user', 'Agents': 'sparkle', 'Groups': 'users', 'Meetings': 'calendar',
-  'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity',
+  'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
   'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
 };
@@ -67,7 +71,52 @@ function App() {
   }
   const [sidebarHidden,setSidebarHidden] = useState(() => safeGetItem('kova-sidebar-hidden') === 'true');
   const [paletteOpen,setPaletteOpen] = useState(false);
+  const [paletteStatus,setPaletteStatus] = useState('');
   const [shortcutsOpen,setShortcutsOpen] = useState(false);
+  const [wizardOpen,setWizardOpen] = useState(() => !hasCompletedWizard());
+  const [refreshTick,setRefreshTick] = useState(0);
+
+  async function handlePaletteAction(actionId: string) {
+    setPaletteStatus('');
+    if (actionId === 'shortcuts-open') {
+      setShortcutsOpen(true);
+      return;
+    }
+    if (actionId === 'theme-toggle') {
+      const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      const next = current === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      safeSetItem('kova-theme', next);
+      setPaletteStatus(`Switched theme to ${next}.`);
+      return;
+    }
+    if (actionId === 'view-refresh') {
+      setRefreshTick(t => t + 1);
+      setPaletteStatus('View refreshed.');
+      return;
+    }
+    if (!available) {
+      setPaletteStatus('Open the Tauri desktop app to run backend actions.');
+      return;
+    }
+    try {
+      if (actionId === 'relay-start') {
+        await invoke('relay_start');
+        setPaletteStatus('Relay started.');
+      } else if (actionId === 'relay-stop') {
+        await invoke('relay_stop');
+        setPaletteStatus('Relay stopped.');
+      } else if (actionId === 'eval-run-context') {
+        await invoke('evals_benchmark_context');
+        setPaletteStatus('Context benchmark complete. Open Evals for details.');
+      } else if (actionId === 'checkpoint-save') {
+        await invoke('checkpoint_save', { label: 'palette-snapshot' });
+        setPaletteStatus('Saved rollback checkpoint.');
+      }
+    } catch (reason) {
+      setPaletteStatus(String(reason));
+    }
+  }
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isShortcutsHelpTrigger(e)) { e.preventDefault(); if (!e.repeat) setShortcutsOpen(true); return; }
@@ -110,6 +159,7 @@ function App() {
     <header className="shell-top">
       <div className="shell-breadcrumb"><strong>{section}</strong></div>
       <div className="shell-top-actions">
+        <ActivityCenter onNavigate={setSection} />
         <button type="button" className="shell-search-trigger" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}>
           <Icon name="search"/><span>Search pages</span><kbd>Ctrl K</kbd>
         </button>
@@ -119,9 +169,16 @@ function App() {
       <div hidden={section !== 'Workspace settings'} className="kova-diagnostics kova-settings">
         <header className="settings-heading"><div><h1>Workspace settings</h1><p>Choose the workspace used by KOVA’s connected screens</p></div></header>
         <p>Use the workspace shortcuts on the left to switch or create a workspace.</p>
+        <div className="kova-ops-row">
+          <button type="button" className="ops-btn" onClick={() => { resetWizardCompletion(); setWizardOpen(true); }}>
+            Run setup wizard
+          </button>
+        </div>
+        <WorkspaceBundle />
       </div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
-      {section === 'Live dashboard' && <LiveDashboard />}
+      {section === 'Live dashboard' && <LiveDashboard key={`live-${refreshTick}`} />}
+      {section === 'Swarm graph' && <SwarmGraph key={`swarm-${refreshTick}`} />}
       {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}
       {section === 'Groups' && <Groups key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
@@ -151,7 +208,15 @@ function App() {
 
     </div>
     <ShortcutsHelp open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)} />
-    <CommandPalette sections={sections} onNavigate={setSection} open={paletteOpen} onClose={()=>setPaletteOpen(false)} />
+    <FirstRunWizard open={wizardOpen} onClose={()=>setWizardOpen(false)} onComplete={()=>setWizardOpen(false)} />
+    <CommandPalette
+      sections={sections}
+      onNavigate={setSection}
+      open={paletteOpen}
+      onClose={()=>{ setPaletteOpen(false); setPaletteStatus(''); }}
+      onAction={id => void handlePaletteAction(id)}
+      statusMessage={paletteStatus}
+    />
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

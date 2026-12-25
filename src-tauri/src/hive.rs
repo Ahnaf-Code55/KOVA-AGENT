@@ -109,8 +109,13 @@ pub fn hive_write_tasks(payload: Value) -> Result<Value, String> {
 pub fn ensure_harness_home() -> Result<Value, String> {
     let root = hive_root()?;
     let created = !root.exists();
-    std::fs::create_dir_all(root.join("agents"))
-        .map_err(|e| format!("failed creating harness home: {e}"))?;
+    let agents_dir = root.join("agents");
+    std::fs::create_dir_all(&agents_dir).map_err(|e| {
+        format!(
+            "failed creating harness home at '{}' ({e}) — check directory permissions or update harnessHome in config.json",
+            agents_dir.display()
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -322,6 +322,8 @@ fn status_counts(conn: &Connection) -> Result<(usize, usize), rusqlite::Error> {
 }
 
 fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
+    // Bound response writes so a stalled peer cannot block the relay loop (#112).
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let resp = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()

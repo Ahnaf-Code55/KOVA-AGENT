@@ -441,6 +441,34 @@ mod tests {
     }
 
     #[test]
+    fn weekdays_from_saturday_and_sunday_land_on_monday() {
+        // Issue #199 completion: the live matrix could only fabricate `now`
+        // for due-advance, so weekend starts are pinned here directly.
+        let day_ms = 86_400_000u64;
+        let at_0830 = (8 * 3600 + 30 * 60) * 1000;
+        let wd = parse_natural_schedule("weekdays at 08:30").expect("weekdays");
+
+        // Saturday 10:00 and Sunday 01:00 / 10:00 all land Monday (day 4) 08:30.
+        for now_ms in [
+            2 * day_ms + 10 * 3_600_000, // Sat 10:00
+            3 * day_ms + 3_600_000,      // Sun 01:00
+            3 * day_ms + 10 * 3_600_000, // Sun 10:00
+        ] {
+            let next = next_run_epoch_ms(&wd, now_ms);
+            assert_eq!(next / day_ms, 4, "weekend start must land on Monday");
+            assert_eq!(next % day_ms, at_0830);
+        }
+
+        // Friday before 08:30 stays same-day; Monday exact boundary advances to Tuesday.
+        let fri_early = day_ms + 7 * 3_600_000; // Friday 07:00
+        assert_eq!(next_run_epoch_ms(&wd, fri_early), day_ms + at_0830);
+        let mon_exact = 4 * day_ms + at_0830; // Monday 08:30 exactly
+        assert_eq!(next_run_epoch_ms(&wd, mon_exact), 5 * day_ms + at_0830);
+        let mon_after = 4 * day_ms + 9 * 3_600_000; // Monday 09:00
+        assert_eq!(next_run_epoch_ms(&wd, mon_after), 5 * day_ms + at_0830);
+    }
+
+    #[test]
     fn collect_due_missions_skips_paused_and_advances() {
         let sched = parse_natural_schedule("every 15m").expect("15m");
         let mut items = vec![

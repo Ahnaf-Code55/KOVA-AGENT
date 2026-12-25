@@ -22,10 +22,14 @@ import {
   mergeLiveEvents,
 } from '../liveEvents';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { formatUsdCost } from '../formatUsdCost';
+import { buildFlamegraphSegments } from '../costFlamegraph';
+import type { FlameSegment } from '../costFlamegraph';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
+import './page2.css';
 
 type StreamStatus = EventStreamStatus;
 const kinds = LIVE_EVENT_KINDS;
@@ -54,6 +58,9 @@ export default function LiveDashboard() {
   const dataGate = useRef(createRequestGate());
   const [revision, setRevision] = useState(0);
   const [streamRevision, setStreamRevision] = useState(0);
+  const [flameSegments, setFlameSegments] = useState<FlameSegment[]>([]);
+  const [alertsMuted, setAlertsMuted] = useState(false);
+  const [streamStoppedAlert, setStreamStoppedAlert] = useState(false);
 
   useEffect(() => {
     if (!available) return;
@@ -135,6 +142,48 @@ export default function LiveDashboard() {
         if (gate.isCurrent(token)) setDataLoading(false);
       });
     return () => { gate.invalidate(); };
+  }, [available, revision]);
+
+  // Poll event_stream_status so an external event_stream_stop immediately surfaces role="alert" (#112).
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    const checkStatus = () => {
+      invoke<{ running?: boolean }>('event_stream_status')
+        .then(status => {
+          if (!alive) return;
+          const stopped = status?.running === false;
+          setStreamStoppedAlert(stopped);
+          if (stopped) {
+            setConnection('Disconnected');
+            setStreamError('The event stream is stopped. Click Retry connection to restart.');
+          }
+        })
+        .catch(() => {
+          if (!alive) return;
+          setStreamStoppedAlert(true);
+          setConnection('Disconnected');
+          setStreamError('Could not reach the local event stream service.');
+        });
+    };
+    const id = window.setInterval(checkStatus, 1000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [available, streamRevision]);
+
+  // Load usage breakdown for the Token & Cost Flamegraph (#101).
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    invoke<{ byAgent?: Array<{ key: string; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens?: number; costUsd: number }> }>(
+      'usage_summary',
+      { workspaceId: 'company' },
+    ).then(summary => {
+      if (!alive || !Array.isArray(summary?.byAgent)) return;
+      setFlameSegments(buildFlamegraphSegments(summary.byAgent));
+    }).catch(() => {
+      if (alive) setFlameSegments([]);
+    });
+    return () => { alive = false; };
   }, [available, revision]);
 
   useEffect(() => () => {
@@ -257,10 +306,16 @@ export default function LiveDashboard() {
         </div>
       </div>
 
-      {streamError && <div className="ops-alert" role="alert">
-        <span>{streamError} {connection === 'Disconnected' ? '' : `(${connection})`}</span>
-        {connection === 'Disconnected' && <button type="button" className="ops-btn ops-btn--sm" onClick={() => setStreamRevision(value => value + 1)}>Retry connection</button>}
+      {(streamError || streamStoppedAlert) && <div className="ops-alert" role="alert">
+        <span>{streamError || 'The event stream is offline.'} {connection === 'Disconnected' ? '' : `(${connection})`}</span>
+        <button type="button" className="ops-btn ops-btn--sm" onClick={() => { setStreamStoppedAlert(false); setStreamRevision(value => value + 1); }}>Retry connection</button>
       </div>}
+      {!alertsMuted && events.some(e => e.kind === 'usage_alert') && (
+        <div className="ops-alert" role="alert">
+          <span>Runaway usage alert detected — inspect Governor budgets or mute for this session.</span>
+          <button type="button" className="ops-btn ops-btn--sm" onClick={() => setAlertsMuted(true)}>Mute alerts</button>
+        </div>
+      )}
       {dataError && <div className="ops-alert" role="alert">
         <span>Could not load harness data. {dataError}</span>
         <button type="button" className="ops-btn ops-btn--sm" onClick={refreshData} disabled={dataLoading}>Retry data</button>
@@ -343,6 +398,30 @@ export default function LiveDashboard() {
             <p className="kova-ops-meta">{handoff.fromAgent} → {handoff.toAgent}</p>
           </article>)}</div>
             : <EmptyState title="No handoffs" description="Completed agent handoffs will show up here." />}
+      </section>
+
+      <section className="kova-ops-panel" aria-labelledby="live-flamegraph-heading">
+        <div className="kova-ops-head">
+          <h2 id="live-flamegraph-heading">Token &amp; cost flamegraph</h2>
+          <span className="kova-ops-meta">{flameSegments.length} agent{flameSegments.length === 1 ? '' : 's'}</span>
+        </div>
+        {!flameSegments.length ? (
+          <EmptyState title="No usage spend recorded yet" description="Ingest session logs or run agents to populate the per-agent cost breakdown." />
+        ) : (
+          <div className="p2-flame-list">
+            {flameSegments.map(seg => (
+              <div key={seg.key} className="p2-flame-row">
+                <div className="p2-flame-meta">
+                  <strong>{seg.label}</strong>
+                  <span>{seg.tokens.toLocaleString()} tok · {formatUsdCost(seg.costUsd)} ({seg.sharePct.toFixed(1)}%)</span>
+                </div>
+                <div className="p2-flame-track" role="img" aria-label={`${seg.label} ${seg.sharePct.toFixed(1)}% of spend`}>
+                  <div className="p2-flame-bar" style={{ width: `${Math.max(2, seg.sharePct)}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="kova-ops-panel" aria-labelledby="live-events-heading">

@@ -256,6 +256,22 @@ export default function Evals() {
             <div><small>Cached call</small><strong>{bench.cachedCallMs} ms</strong></div>
             <div><small>Cache hit</small><strong>{bench.secondCallWasCached ? 'Yes' : 'No'}</strong></div>
             <div><small>Trim saved</small><strong>{bench.trimSavedPct.toFixed(1)}%</strong></div>
+            {bench.outlineFirstCallMs != null && <>
+              <div><small>Outline cold</small><strong>{bench.outlineFirstCallMs} ms</strong></div>
+              <div><small>Outline cached</small><strong>{bench.outlineCachedCallMs ?? '—'} ms</strong></div>
+              <div><small>Outline hit</small><strong>{bench.outlineSecondCallWasCached ? 'Yes' : 'No'}</strong></div>
+              <div><small>Outline bytes</small><strong>{formatBytes(bench.outlineBytes ?? 0)}</strong></div>
+              <div><small>Outline saved</small><strong>{bench.outlineSavedPct != null ? `${bench.outlineSavedPct.toFixed(1)}%` : '—'}</strong></div>
+            </>}
+          </div>
+        </div>}
+
+        {bench && (bench.outlineBytes !== undefined || bench.outlineSavedPct !== undefined || bench.discoveredContextFiles !== undefined) && <div className="ops-metrics-block">
+          <h3 className="ops-subheading">Outline cache benchmark</h3>
+          <div className="kova-metrics" aria-label="Outline cache benchmark">
+            {bench.outlineBytes !== undefined && <div><small>Outline size</small><strong>{formatBytes(bench.outlineBytes)}</strong></div>}
+            {bench.discoveredContextFiles !== undefined && <div><small>Discovered files</small><strong>{bench.discoveredContextFiles}</strong></div>}
+            {bench.outlineSavedPct !== undefined && <div><small>Outline saved</small><strong>{bench.outlineSavedPct.toFixed(1)}%</strong></div>}
           </div>
         </div>}
       </section>

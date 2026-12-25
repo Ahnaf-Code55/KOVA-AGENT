@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 pub const DEFAULT_EVENT_PORT: u16 = 48125;
-const MAX_BUFFERED_EVENTS: usize = 64;
+const MAX_BUFFERED_EVENTS: usize = 256;
 const SUBSCRIBER_QUEUE_CAP: usize = 64;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -23,10 +23,56 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 #[serde(rename_all = "camelCase")]
 pub struct HarnessEvent {
     pub id: u64,
+    pub seq: u64,
+    pub parent_id: Option<String>,
+    pub severity: String, // info | warn | critical
+    pub source: String,   // sse | relay | governor | budget | runner | harness
     pub kind: String,
     pub actor: String,
     pub ts: u64,
     pub payload: Value,
+}
+
+fn classify_severity(kind: &str, payload: &Value) -> String {
+    if let Some(raw) = payload.get("severity").and_then(|v| v.as_str()) {
+        return match raw.trim().to_ascii_lowercase().as_str() {
+            "critical" | "tripped" | "error" => "critical".to_string(),
+            "warn" | "warning" => "warn".to_string(),
+            _ => "info".to_string(),
+        };
+    }
+    let k = kind.to_ascii_lowercase();
+    if k.contains("tripped") || k.contains("exceeded") || k.contains("stopped") || k.contains("failed") {
+        "critical".to_string()
+    } else if k.contains("warn") || k.contains("alert") || k.contains("retry") {
+        "warn".to_string()
+    } else {
+        "info".to_string()
+    }
+}
+
+fn classify_source(kind: &str, actor: &str, payload: &Value) -> String {
+    if let Some(raw) = payload.get("source").and_then(|v| v.as_str()) {
+        let s = raw.trim().to_ascii_lowercase();
+        if matches!(s.as_str(), "sse" | "relay" | "governor" | "budget" | "runner" | "harness") {
+            return s;
+        }
+    }
+    let k = kind.to_ascii_lowercase();
+    let a = actor.to_ascii_lowercase();
+    if k.contains("relay") || a.contains("relay") {
+        "relay".to_string()
+    } else if k.contains("budget") || k.contains("usage") || a.contains("usage") {
+        "budget".to_string()
+    } else if k.contains("breaker") || k.contains("reflect") || a.contains("governor") {
+        "governor".to_string()
+    } else if k.contains("task_") || k.contains("retry_") || a.contains("runner") {
+        "runner".to_string()
+    } else if k.contains("lease") || k.contains("worktree") || k.contains("handoff") || a.contains("harness") {
+        "harness".to_string()
+    } else {
+        "sse".to_string()
+    }
 }
 
 #[derive(Default)]
@@ -53,10 +99,23 @@ fn format_sse_frame(event: &HarnessEvent) -> String {
 pub fn publish(kind: &str, actor: &str, payload: Value) {
     let Ok(mut b) = bus().lock() else { return };
     b.next_id = b.next_id.saturating_add(1);
+    let clean_kind: String = kind.trim().chars().take(64).collect();
+    let clean_actor: String = actor.trim().chars().take(64).collect();
+    let parent_id = payload
+        .get("parentId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().chars().take(64).collect::<String>())
+        .filter(|s| !s.is_empty());
+    let severity = classify_severity(&clean_kind, &payload);
+    let source = classify_source(&clean_kind, &clean_actor, &payload);
     let event = HarnessEvent {
         id: b.next_id,
-        kind: kind.trim().chars().take(64).collect(),
-        actor: actor.trim().chars().take(64).collect(),
+        seq: b.next_id,
+        parent_id,
+        severity,
+        source,
+        kind: clean_kind,
+        actor: clean_actor,
         ts: now_epoch_ms(),
         payload,
     };
@@ -94,6 +153,19 @@ fn snapshot_recent(limit: usize) -> Vec<HarnessEvent> {
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
+        .collect()
+}
+
+fn snapshot_replay(since_seq: u64, limit: usize) -> Vec<HarnessEvent> {
+    let Ok(b) = bus().lock() else {
+        return Vec::new();
+    };
+    let take = limit.clamp(1, MAX_BUFFERED_EVENTS);
+    b.buffer
+        .iter()
+        .filter(|e| e.seq > since_seq)
+        .take(take)
+        .cloned()
         .collect()
 }
 
@@ -236,6 +308,8 @@ fn parse_event_request(head: &[u8]) -> Result<EventRequest, &'static str> {
 }
 
 fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
+    // Bound all HTTP/SSE response writes so stalled clients never wedge the server (#112).
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let request = read_http_head(&mut stream).and_then(|head| parse_event_request(&head));
     let EventRequest {
         method,
@@ -464,6 +538,12 @@ pub fn event_stream_recent(limit: Option<usize>) -> Vec<HarnessEvent> {
     snapshot_recent(limit.unwrap_or(20))
 }
 
+/// Replays bounded swarm lifecycle events strictly newer than `since_seq` (#100).
+#[tauri::command]
+pub fn swarm_events_replay(since_seq: Option<u64>, limit: Option<usize>) -> Vec<HarnessEvent> {
+    snapshot_replay(since_seq.unwrap_or(0), limit.unwrap_or(MAX_BUFFERED_EVENTS))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,6 +580,10 @@ mod tests {
     fn sse_frame_format_and_publish_buffer() {
         let ev = HarnessEvent {
             id: 7,
+            seq: 7,
+            parent_id: None,
+            severity: "info".to_string(),
+            source: "harness".to_string(),
             kind: "lease_claimed".to_string(),
             actor: "agent-a".to_string(),
             ts: 1234,
@@ -650,5 +734,35 @@ mod origin_matrix_tests {
             resp.starts_with("HTTP/1.1 400") || resp.starts_with("HTTP/1.1 403"),
             "missing Host should be rejected: {resp}"
         );
+    }
+
+    #[test]
+    fn swarm_replay_and_activity_center_classification_work() {
+        publish(
+            "breaker_tripped",
+            "governor",
+            json!({ "agentId": "kova-1", "parentId": "lead-0" }),
+        );
+        let first = snapshot_recent(1).pop().expect("event published");
+        assert_eq!(first.id, first.seq);
+        assert_eq!(first.severity, "critical");
+        assert_eq!(first.source, "governor");
+        assert_eq!(first.parent_id.as_deref(), Some("lead-0"));
+
+        publish(
+            "usage_alert",
+            "agent-2",
+            json!({ "severity": "warn", "reason": "repeated_identical_calls" }),
+        );
+        let replayed = snapshot_replay(first.seq, 10);
+        assert!(!replayed.is_empty());
+        assert!(replayed.iter().all(|e| e.seq > first.seq));
+        let alert = replayed
+            .iter()
+            .find(|e| e.kind == "usage_alert")
+            .expect("usage_alert present");
+        assert_eq!(alert.severity, "warn");
+        assert_eq!(alert.source, "budget");
+        assert_eq!(classify_source("relay_message", "system", &json!({})), "relay");
     }
 }

@@ -36,10 +36,27 @@ import type {
   RunnerRetryPlanResult,
 } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { parseRouteHealthStats } from '../desktopIpc';
+import type { RouteHealthStats } from '../desktopIpc';
+import { parseRetryStepResult } from '../retryTimeline';
+import type { RetryStepResult } from '../retryTimeline';
+import {
+  isSchedulerMissionId,
+  isSchedulerTarget,
+  parseParsedSchedule,
+  parseScheduledMission,
+  parseScheduledMissionList,
+  SCHEDULER_MISSION_CAP,
+  SCHEDULER_NAME_MAX,
+  SCHEDULER_PROMPT_MAX,
+  SCHEDULER_TARGET_MAX,
+} from '../schedulerUi';
+import type { ParsedSchedule, ScheduledMission } from '../schedulerUi';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
+import './page2.css';
 
 export default function Governor() {
   const available = isTauri();
@@ -51,6 +68,28 @@ export default function Governor() {
   const [clis, setClis] = useState<CliStatus[]>([]);
   const [cliLoading, setCliLoading] = useState(false);
   const [cliError, setCliError] = useState('');
+
+  const [routeHealth, setRouteHealth] = useState<RouteHealthStats[]>([]);
+  const [routeHealthLoading, setRouteHealthLoading] = useState(false);
+  const [routeHealthError, setRouteHealthError] = useState('');
+
+  const loadRouteHealth = useCallback(async () => {
+    if (!available) return;
+    setRouteHealthLoading(true);
+    setRouteHealthError('');
+    try {
+      const res = await invoke<unknown>('router_health_stats');
+      setRouteHealth(parseRouteHealthStats(res));
+    } catch (reason) {
+      setRouteHealthError(String(reason));
+    } finally {
+      setRouteHealthLoading(false);
+    }
+  }, [available]);
+
+  useEffect(() => {
+    void loadRouteHealth();
+  }, [loadRouteHealth]);
 
   const [budget, setBudget] = useState<BudgetConfig>({ maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 });
   const [budgetMessage, setBudgetMessage] = useState('');
@@ -77,6 +116,26 @@ export default function Governor() {
   const [addingReflection, setAddingReflection] = useState(false);
   const [reflectionNotice, setReflectionNotice] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [loopHistory, setLoopHistory] = useState<RetryStepResult[]>([]);
+  const [loopRunning, setLoopRunning] = useState(false);
+  const [loopPaused, setLoopPaused] = useState(false);
+  const [loopError, setLoopError] = useState('');
+  const [loopPrompt, setLoopPrompt] = useState('');
+  const [loopRepoCwd, setLoopRepoCwd] = useState('');
+  const [loopMessage, setLoopMessage] = useState('');
+
+  const [routines, setRoutines] = useState<ScheduledMission[]>([]);
+  const [routineError, setRoutineError] = useState('');
+  const [routineNotice, setRoutineNotice] = useState('');
+  const [routineLoading, setRoutineLoading] = useState(false);
+  const [routineId, setRoutineId] = useState('');
+  const [routineName, setRoutineName] = useState('');
+  const [routinePrompt, setRoutinePrompt] = useState('');
+  const [routineExpr, setRoutineExpr] = useState('');
+  const [routineTarget, setRoutineTarget] = useState('notification');
+  const [routinePreview, setRoutinePreview] = useState<ParsedSchedule | null>(null);
+  const [routinePreviewErr, setRoutinePreviewErr] = useState('');
+  const [dueCount, setDueCount] = useState<number | null>(null);
 
   /* ---------- Smart Model Router state ---------- */
   const [routerConfig, setRouterConfig] = useState<RouterConfig | null>(null);
@@ -484,6 +543,137 @@ export default function Governor() {
     { id: 'frontier', label: 'Frontier' },
   ];
 
+  async function runSelfHealingStep() {
+    if (!available || loopRunning || loopPaused || !loopPrompt.trim()) return;
+    setLoopRunning(true);
+    setLoopError('');
+    setLoopMessage('');
+    const prev = loopHistory[loopHistory.length - 1];
+    try {
+      const raw = await invoke<unknown>('runner_retry_step', {
+        taskId: (taskId.trim() || 'self-heal-task'),
+        agentId: (agentId.trim() || 'kova-lead'),
+        prompt: loopPrompt.trim(),
+        domain: domain.trim() || null,
+        repoCwd: loopRepoCwd.trim() || null,
+        attempt: prev ? prev.attempt : 0,
+        maxAttempts: 3,
+        usedTurns: Math.max(0, Math.trunc(Number(usedTurns) || 0)),
+        usedMinutes: Math.max(0, Number(usedMinutes) || 0),
+        usedCostUsd: Math.max(0, Number(usedCost) || 0),
+        lastError: prev?.handoffPacket.summary ?? null,
+      });
+      const step = parseRetryStepResult(raw);
+      setLoopHistory(cur => [...cur, step]);
+      setLoopMessage(`Attempt ${step.attempt}/${step.maxAttempts}: ${step.status} — ${step.reason}`);
+    } catch (reason) {
+      setLoopError(String(reason));
+    } finally {
+      setLoopRunning(false);
+    }
+  }
+
+  async function rollbackCheckpoint(cpId: string) {
+    if (!available || !cpId) return;
+    setLoopError('');
+    try {
+      await invoke('checkpoint_restore', { id: cpId, repoCwd: loopRepoCwd.trim() || null });
+      setLoopMessage(`Rolled back to checkpoint ${cpId}.`);
+    } catch (reason) {
+      setLoopError(String(reason));
+    }
+  }
+
+  async function loadRoutines() {
+    if (!available) return;
+    setRoutineLoading(true);
+    setRoutineError('');
+    try {
+      const [listRaw, dueRaw] = await Promise.all([
+        invoke<unknown>('scheduler_list'),
+        invoke<unknown>('scheduler_due_missions', { nowMs: Date.now(), advance: false }),
+      ]);
+      setRoutines(parseScheduledMissionList(listRaw));
+      setDueCount(parseScheduledMissionList(dueRaw).length);
+    } catch (reason) {
+      setRoutineError(String(reason));
+    } finally {
+      setRoutineLoading(false);
+    }
+  }
+
+  async function previewSchedule(expr: string) {
+    setRoutineExpr(expr);
+    if (!available || !expr.trim()) {
+      setRoutinePreview(null);
+      setRoutinePreviewErr('');
+      return;
+    }
+    try {
+      const parsed = parseParsedSchedule(await invoke<unknown>('scheduler_parse', { expression: expr.trim() }));
+      setRoutinePreview(parsed);
+      setRoutinePreviewErr('');
+    } catch (reason) {
+      setRoutinePreview(null);
+      setRoutinePreviewErr(String(reason));
+    }
+  }
+
+  async function saveRoutine(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || routineLoading) return;
+    setRoutineError('');
+    setRoutineNotice('');
+    if (!isSchedulerMissionId(routineId.trim())) {
+      setRoutineError('ID must be 1–64 chars using letters, numbers, hyphens, or underscores.');
+      return;
+    }
+    if (!routineName.trim() || routineName.trim().length > SCHEDULER_NAME_MAX) {
+      setRoutineError(`Name must be 1–${SCHEDULER_NAME_MAX} chars.`);
+      return;
+    }
+    if (!routinePrompt.trim() || routinePrompt.trim().length > SCHEDULER_PROMPT_MAX) {
+      setRoutineError(`Prompt must be 1–${SCHEDULER_PROMPT_MAX} chars.`);
+      return;
+    }
+    if (!isSchedulerTarget(routineTarget.trim())) {
+      setRoutineError(`Target must be notification, relay:<room>, or job_queue (max ${SCHEDULER_TARGET_MAX} chars).`);
+      return;
+    }
+    setRoutineLoading(true);
+    try {
+      parseScheduledMission(await invoke<unknown>('scheduler_upsert', {
+        id: routineId.trim(),
+        name: routineName.trim(),
+        prompt: routinePrompt.trim(),
+        expression: routineExpr.trim(),
+        target: routineTarget.trim(),
+      }));
+      setRoutineNotice(`Saved routine '${routineId.trim()}'.`);
+      setRoutineId('');
+      setRoutineName('');
+      setRoutinePrompt('');
+      setRoutineExpr('');
+      setRoutinePreview(null);
+      await loadRoutines();
+    } catch (reason) {
+      setRoutineError(String(reason));
+    } finally {
+      setRoutineLoading(false);
+    }
+  }
+
+  async function toggleRoutine(id: string, paused: boolean) {
+    if (!available || routineLoading) return;
+    setRoutineError('');
+    try {
+      parseScheduledMission(await invoke<unknown>('scheduler_toggle', { id, paused }));
+      await loadRoutines();
+    } catch (reason) {
+      setRoutineError(String(reason));
+    }
+  }
+
   return <main className="kova-diagnostics kova-ops ops-v1">
     <header>
       <div>
@@ -785,6 +975,39 @@ export default function Governor() {
       </section>
 
       {/* ---------- Harness² Agent Cards ---------- */}
+      {/* ---------- Router health stats (#184/#205) ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-router-health-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-router-health-heading">Router health stats</h2>
+          <span className="kova-ops-meta">
+            <button type="button" className="ops-btn ops-btn--sm" disabled={!available || routeHealthLoading} onClick={() => void loadRouteHealth()}>
+              {routeHealthLoading ? 'Refreshing.' : 'Refresh'}
+            </button>
+          </span>
+        </div>
+        {routeHealthError && <div className="ops-alert" role="alert"><span>{routeHealthError}</span></div>}
+        {routeHealth.length === 0 ? (
+          <p className="kova-ops-meta" role="status">No route outcomes recorded yet this session — stats appear after routed calls.</p>
+        ) : (
+          <div className="kova-ops-table-wrap">
+            <table>
+              <thead><tr><th>Route</th><th>Calls</th><th>Errors</th><th>Error rate</th><th>EMA latency</th></tr></thead>
+              <tbody>
+                {routeHealth.map(stats => (
+                  <tr key={stats.routeId}>
+                    <td>{stats.routeId}</td>
+                    <td>{stats.calls}</td>
+                    <td>{stats.errors}</td>
+                    <td>{stats.errorRatePct.toFixed(1)}%</td>
+                    <td>{stats.emaLatencyMs.toFixed(1)} ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <section className="kova-ops-panel" aria-labelledby="gov-cards-heading">
         <div className="kova-ops-head">
           <h2 id="gov-cards-heading">Harness² agent cards</h2>
@@ -884,6 +1107,158 @@ export default function Governor() {
               </div>
             </div>
           </div>
+        )}
+      </section>
+
+      {/* ---------- Autonomous Self-Healing Retry Loop (#104) ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-loop-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-loop-heading">Autonomous self-healing loop (Harness²)</h2>
+          <span className="kova-ops-meta">{loopHistory.length} attempt{loopHistory.length === 1 ? '' : 's'}</span>
+        </div>
+        {loopError && <div className="ops-alert" role="alert">{loopError}</div>}
+        {loopMessage && <p className="ops-success" role="status">{loopMessage}</p>}
+        <div className="kova-ops-fields">
+          <div className="kova-ops-field">
+            <label htmlFor="loop-prompt">Task prompt</label>
+            <input id="loop-prompt" value={loopPrompt} placeholder="Fix failing check using BM25 reflections…" onChange={e => setLoopPrompt(e.target.value)} />
+          </div>
+          <div className="kova-ops-field">
+            <label htmlFor="loop-cwd">Repo CWD (optional for checkpoint/verify)</label>
+            <input id="loop-cwd" value={loopRepoCwd} placeholder="/path/to/repo" onChange={e => setLoopRepoCwd(e.target.value)} />
+          </div>
+        </div>
+        <div className="kova-ops-row">
+          <button type="button" className="kova-ops-primary" disabled={!available || loopRunning || loopPaused || !loopPrompt.trim()} onClick={() => void runSelfHealingStep()}>
+            <Icon name="play" size={14} />
+            {loopRunning ? 'Running step…' : 'Run retry step'}
+          </button>
+          <button type="button" className="ops-btn" aria-pressed={loopPaused} onClick={() => setLoopPaused(p => !p)}>
+            {loopPaused ? 'Resume loop' : 'Pause'}
+          </button>
+          <button type="button" className="ops-btn" disabled={!loopHistory.length} onClick={() => { setLoopHistory([]); setLoopMessage('Retry timeline cleared (aborted).'); }}>
+            Abort &amp; clear
+          </button>
+        </div>
+        {loopHistory.length > 0 && (
+          <ul className="p2-timeline">
+            {loopHistory.map((step, idx) => (
+              <li key={`${step.taskId}-${step.attempt}-${idx}`}>
+                <div className="kova-ops-card-head">
+                  <strong>Attempt {step.attempt}/{step.maxAttempts} · {step.status}</strong>
+                  <span className="kova-ops-meta">{step.reflectionsUsed} reflection{step.reflectionsUsed === 1 ? '' : 's'} · {step.handoffPacket.diagnostics.length} diagnostic{step.handoffPacket.diagnostics.length === 1 ? '' : 's'}</span>
+                </div>
+                <p>{step.reason}</p>
+                <details>
+                  <summary>Retry handoff packet</summary>
+                  <p className="kova-ops-meta">Attempt {step.handoffPacket.attempt}/{step.handoffPacket.maxAttempts}
+                    {step.handoffPacket.recommendedModel ? ` · recommended model ${step.handoffPacket.recommendedModel}` : ''}</p>
+                  <p>{step.handoffPacket.summary}</p>
+                  {step.handoffPacket.reflectionLessons.length > 0 && (
+                    <>
+                      <p className="kova-ops-meta">Reflection lessons</p>
+                      <ul>
+                        {step.handoffPacket.reflectionLessons.map((lesson, lessonIdx) => (
+                          <li key={lessonIdx}>{lesson}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {step.handoffPacket.diagnostics.length > 0 && (
+                    <>
+                      <p className="kova-ops-meta">Diagnostics</p>
+                      <ul>
+                        {step.handoffPacket.diagnostics.map((diag, diagIdx) => (
+                          <li key={diagIdx}>{diag.file}:{diag.line}:{diag.column} [{diag.severity}] {diag.message} ({diag.source})</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </details>
+                <div className="kova-ops-row">
+                  {step.checkpoint && (
+                    <button type="button" className="ops-btn ops-btn--sm" onClick={() => void rollbackCheckpoint(step.checkpoint!.id)}>
+                      Rollback to {step.checkpoint.id}
+                    </button>
+                  )}
+                  <button type="button" className="ops-btn ops-btn--sm" onClick={() => {
+                    void navigator.clipboard?.writeText(step.handoffPacket.summary);
+                    setLoopMessage('Copied retry handoff summary.');
+                  }}>
+                    Copy handoff summary
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* ---------- Natural-Language Routine Scheduler (#192) ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-scheduler-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-scheduler-heading">Routine scheduler</h2>
+          <span className="kova-ops-meta">{routines.length}/{SCHEDULER_MISSION_CAP}{dueCount !== null ? ` · ${dueCount} due` : ''}</span>
+        </div>
+        {routineError && <div className="ops-alert" role="alert">{routineError}</div>}
+        {routineNotice && <p className="ops-success" role="status">{routineNotice}</p>}
+        <form className="kova-ops-form" onSubmit={e => void saveRoutine(e)}>
+          <div className="kova-ops-fields">
+            <div className="kova-ops-field">
+              <label htmlFor="sched-id">Routine ID</label>
+              <input id="sched-id" value={routineId} maxLength={64} placeholder="daily-eval" onChange={e => setRoutineId(e.target.value)} required />
+            </div>
+            <div className="kova-ops-field">
+              <label htmlFor="sched-name">Name</label>
+              <input id="sched-name" value={routineName} maxLength={SCHEDULER_NAME_MAX} placeholder="Daily eval sweep" onChange={e => setRoutineName(e.target.value)} required />
+            </div>
+            <div className="kova-ops-field">
+              <label htmlFor="sched-expr">Schedule</label>
+              <input id="sched-expr" value={routineExpr} maxLength={80} placeholder="weekdays at 08:30" onChange={e => void previewSchedule(e.target.value)} required />
+            </div>
+            <div className="kova-ops-field">
+              <label htmlFor="sched-target">Target</label>
+              <input id="sched-target" value={routineTarget} maxLength={SCHEDULER_TARGET_MAX} placeholder="notification" onChange={e => setRoutineTarget(e.target.value)} required />
+            </div>
+          </div>
+          {routinePreview && <p className="ops-hint" role="status">Parsed: {routinePreview.summary}</p>}
+          {routinePreviewErr && <p className="ops-alert" role="alert">{routinePreviewErr}</p>}
+          <div className="kova-ops-field">
+            <label htmlFor="sched-prompt">Mission prompt</label>
+            <textarea id="sched-prompt" rows={2} maxLength={SCHEDULER_PROMPT_MAX} value={routinePrompt} onChange={e => setRoutinePrompt(e.target.value)} placeholder="Run self-check and report results" required />
+          </div>
+          <div className="kova-ops-row">
+            <button type="submit" className="kova-ops-primary" disabled={!available || routineLoading || routines.length >= SCHEDULER_MISSION_CAP}>
+              Save routine
+            </button>
+            <button type="button" className="ops-btn" disabled={!available || routineLoading} onClick={() => void loadRoutines()}>
+              Refresh routines
+            </button>
+          </div>
+        </form>
+        {routines.length > 0 && (
+          <ul className="kova-ops-list">
+            {routines.map(m => (
+              <li key={m.id}>
+                <div className="kova-ops-card-head">
+                  <strong>{m.name} ({m.id})</strong>
+                  <span className="kova-ops-meta">{m.schedule.summary} · {m.target} · next {formatEpochMs(m.nextRunMs)}</span>
+                </div>
+                <div className="kova-ops-row">
+                  <button type="button" className="ops-btn ops-btn--sm" onClick={() => {
+                    setRoutineId(m.id);
+                    setRoutineName(m.name);
+                    setRoutinePrompt(m.prompt);
+                    setRoutineExpr(m.schedule.raw);
+                    setRoutineTarget(m.target);
+                  }}>Edit</button>
+                  <button type="button" className="ops-btn ops-btn--sm" onClick={() => void toggleRoutine(m.id, !m.paused)}>
+                    {m.paused ? 'Resume' : 'Pause'}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 

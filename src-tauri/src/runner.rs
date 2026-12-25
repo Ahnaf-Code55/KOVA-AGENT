@@ -212,6 +212,174 @@ pub fn runner_retry_plan(
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerRetryStepResult {
+    pub task_id: String,
+    pub status: String, // passed | retry | stopped
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub checkpoint: Option<CheckpointInfo>,
+    pub verify_report: Option<VerifyReport>,
+    pub reflections_used: usize,
+    pub reason: String,
+    pub handoff_packet: RetryHandoffPacket,
+}
+
+/// Bounded self-healing attempt step (#104):
+/// 1) Check breaker/budget/attempt cap  2) Save fail-closed checkpoint
+/// 3) Verify trusted repo  4) Query BM25 reflections on failure
+/// 5) Record breaker outcome and emit SSE progress events.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn runner_retry_step(
+    lock: State<'_, HarnessLock>,
+    task_id: String,
+    agent_id: String,
+    prompt: String,
+    domain: Option<String>,
+    repo_cwd: Option<String>,
+    attempt: u32,
+    max_attempts: Option<u32>,
+    used_turns: i64,
+    used_minutes: f64,
+    used_cost_usd: f64,
+    last_error: Option<String>,
+) -> Result<RunnerRetryStepResult, String> {
+    let plan = runner_retry_plan(
+        prompt.clone(),
+        domain.clone(),
+        agent_id.clone(),
+        attempt,
+        max_attempts,
+        used_turns,
+        used_minutes,
+        used_cost_usd,
+        last_error.clone(),
+        repo_cwd.clone(),
+        Some(false),
+    )?;
+    if !plan.should_retry {
+        crate::events::publish(
+            "retry_stopped",
+            &agent_id,
+            json!({
+                "source": "runner",
+                "severity": "critical",
+                "taskId": task_id,
+                "attempt": plan.attempt,
+                "reason": plan.reason,
+            }),
+        );
+        return Ok(RunnerRetryStepResult {
+            task_id,
+            status: "stopped".to_string(),
+            attempt: plan.attempt,
+            max_attempts: plan.max_attempts,
+            checkpoint: None,
+            verify_report: None,
+            reflections_used: plan.reflections.len(),
+            reason: plan.reason,
+            handoff_packet: plan.handoff_packet,
+        });
+    }
+
+    let checkpoint = if let Some(ref cwd) = repo_cwd {
+        let cp = checkpoint_save(
+            Some(format!("retry-{task_id}-a{}", plan.attempt)),
+            Some(cwd.clone()),
+        )?;
+        crate::events::publish(
+            "retry_checkpoint",
+            &agent_id,
+            json!({
+                "source": "runner",
+                "severity": "info",
+                "taskId": task_id,
+                "attempt": plan.attempt,
+                "checkpointId": cp.id,
+            }),
+        );
+        Some(cp)
+    } else {
+        None
+    };
+
+    let verify_report = if repo_cwd.is_some() {
+        let report = harness_verify(lock, repo_cwd)?;
+        crate::events::publish(
+            "retry_verify",
+            &agent_id,
+            json!({
+                "source": "runner",
+                "severity": if report.ok { "info" } else { "warn" },
+                "taskId": task_id,
+                "attempt": plan.attempt,
+                "ok": report.ok,
+            }),
+        );
+        Some(report)
+    } else {
+        None
+    };
+
+    let passed = verify_report.as_ref().is_some_and(|r| r.ok);
+    let _ = crate::governor::record_breaker_internal(&agent_id, passed, None, None);
+
+    let (status, severity, reason) = if passed {
+        ("passed".to_string(), "info", "verification passed on retry".to_string())
+    } else if plan.attempt >= plan.max_attempts {
+        (
+            "stopped".to_string(),
+            "critical",
+            format!("verification failed on final attempt ({}/{})", plan.attempt, plan.max_attempts),
+        )
+    } else {
+        (
+            "retry".to_string(),
+            "warn",
+            format!("verification failed; prepared retry packet with {} reflection(s)", plan.reflections.len()),
+        )
+    };
+
+    if !passed {
+        crate::events::publish(
+            "retry_reflect",
+            &agent_id,
+            json!({
+                "source": "governor",
+                "severity": "warn",
+                "taskId": task_id,
+                "attempt": plan.attempt,
+                "reflectionsUsed": plan.reflections.len(),
+            }),
+        );
+    }
+    crate::events::publish(
+        "retry_complete",
+        &agent_id,
+        json!({
+            "source": "runner",
+            "severity": severity,
+            "taskId": task_id,
+            "status": status,
+            "attempt": plan.attempt,
+        }),
+    );
+
+    Ok(RunnerRetryStepResult {
+        task_id,
+        status,
+        attempt: plan.attempt,
+        max_attempts: plan.max_attempts,
+        checkpoint,
+        verify_report,
+        reflections_used: plan.reflections.len(),
+        reason,
+        handoff_packet: plan.handoff_packet,
+    })
+}
+
 /// Closed-loop task start:
 /// 1) Save rollback checkpoint  2) Create isolated git worktree  3) Claim file lease  4) Audit log.
 #[tauri::command]
@@ -371,5 +539,25 @@ mod tests {
         assert!(pkt.summary.contains("error[E0425]"));
         assert!(pkt.summary.contains("[rust] Import symbol x"));
         assert!(pkt.summary.contains("claude-sonnet"));
+    }
+
+    #[test]
+    fn retry_step_result_serializes_camel_case() {
+        let pkt = build_retry_handoff_packet(1, 3, "retry", None, &[], Vec::new());
+        let step = RunnerRetryStepResult {
+            task_id: "t-9".to_string(),
+            status: "retry".to_string(),
+            attempt: 1,
+            max_attempts: 3,
+            checkpoint: None,
+            verify_report: None,
+            reflections_used: 2,
+            reason: "waiting for retry".to_string(),
+            handoff_packet: pkt,
+        };
+        let v = serde_json::to_value(&step).expect("serialize step");
+        assert_eq!(v["taskId"], "t-9");
+        assert_eq!(v["reflectionsUsed"], 2);
+        assert_eq!(v["maxAttempts"], 3);
     }
 }
