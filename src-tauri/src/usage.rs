@@ -198,6 +198,7 @@ pub struct UsageSummary {
     pub cache_read_tokens: u64,
     pub total_tokens: u64,
     pub cache_hit_pct: f32,
+    pub estimated_cache_savings_usd: f64,
     pub total_cost_usd: f64,
     pub by_agent: Vec<UsageBucket>,
     pub by_model: Vec<UsageBucket>,
@@ -247,6 +248,10 @@ fn aggregate(workspace_id: String, rows: &[UsageRecord]) -> UsageSummary {
     } else {
         (cache_read_tokens as f32 / total_input_all as f32) * 100.0
     };
+    // Conservative savings estimate: assumes cache reads cost ~20% of full input price
+    // (80% discount) at a reference $0.35 / 1M input tokens (flash-tier baseline).
+    let raw_savings = (cache_read_tokens as f64 / 1_000_000.0) * 0.35 * 0.80;
+    let estimated_cache_savings_usd = ((raw_savings * 1_000_000.0).round()) / 1_000_000.0;
 
     UsageSummary {
         workspace_id,
@@ -256,6 +261,7 @@ fn aggregate(workspace_id: String, rows: &[UsageRecord]) -> UsageSummary {
         cache_read_tokens,
         total_tokens: input_tokens + output_tokens + cache_read_tokens,
         cache_hit_pct,
+        estimated_cache_savings_usd,
         total_cost_usd,
         by_agent: agents.into_values().collect(),
         by_model: models.into_values().collect(),

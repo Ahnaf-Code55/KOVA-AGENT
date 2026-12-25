@@ -19,8 +19,9 @@ mod relay;
 pub mod router;
 mod runner;
 mod secrets;
+pub mod skills_auto;
 mod usage;
-mod util;
+pub mod util;
 mod webhooks;
 mod workspaces;
 
@@ -151,8 +152,12 @@ pub fn run() {
             context::ox_related_files,
             context::ox_outline,
             context::ox_syntax_check,
+            context::ox_discover_context,
+            context::ox_expand_refs,
             context::ox_cache_stats,
             context::ox_cache_clear,
+            skills_auto::skills_suggest_from_reflections,
+            skills_auto::skills_write_draft,
             job_queue::job_enqueue,
             job_queue::job_list,
             job_queue::job_claim_next,
@@ -163,8 +168,8 @@ pub fn run() {
             router::router_config_write,
             router::router_select_model,
             router::router_estimate_cost,
-            router::harness_agent_card_match,
-            router::runner_retry_plan,
+            harness::harness_agent_card_match,
+            runner::runner_retry_plan,
             workspaces::workspace_list,
             workspaces::workspace_switch,
             workspaces::workspace_create,
@@ -176,6 +181,9 @@ pub fn run() {
             comms::meetings_list,
             comms::meetings_create,
             comms::meetings_add_note,
+            comms::groups_list,
+            comms::groups_create,
+            comms::groups_update,
             evals::evals_run,
             evals::evals_history,
             evals::evals_compare,

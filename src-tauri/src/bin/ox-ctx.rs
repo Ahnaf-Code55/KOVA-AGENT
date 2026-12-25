@@ -6,12 +6,13 @@
 //! JSON-RPC 2.0 on stdin/stdout. Zero extra dependencies.
 
 use kova_agent_lib::context::{
-    ox_cache_clear, ox_outline, ox_read_slice, ox_related_files, ox_repo_map, ox_symbol_search,
-    ox_syntax_check, ox_trim_output,
+    ox_cache_clear, ox_discover_context, ox_expand_refs, ox_outline, ox_read_slice,
+    ox_related_files, ox_repo_map, ox_symbol_search, ox_syntax_check, ox_trim_output,
 };
 use kova_agent_lib::governor::{add_reflection_internal, search_reflections_internal};
 use kova_agent_lib::harness::check_lease_conflicts;
 use kova_agent_lib::router::{route_task_internal, RouteRequest};
+use kova_agent_lib::skills_auto::suggest_skills_internal;
 use kova_agent_lib::util::{hive_root, read_json_capped, require_json_object};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -163,6 +164,38 @@ fn tools_schema() -> Value {
             }
         },
         {
+            "name": "ox_discover_context",
+            "description": "Auto-discovers AGENTS.md, CLAUDE.md, GEMINI.md, .hermes.md, .cursorrules, SOUL.md, and OPENCODE_HANDOFF.md strictly inside repoCwd.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repoCwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "ox_expand_refs",
+            "description": "Safely expands inline @path/to/file and @diff references in a prompt (blocks traversal and symlink escapes).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": { "type": "string" },
+                    "repoCwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "ox_suggest_skills",
+            "description": "Scans winning Harness² reflections and drafts reusable agentskills.io-compatible SKILL.md playbooks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "minWins": { "type": "integer" }
+                }
+            }
+        },
+        {
             "name": "ox_tool_groups",
             "description": "Lists ox-ctx tool groups (context, harness, router, memory) and schema byte sizes so clients can load only relevant subsets via OX_CTX_GROUPS.",
             "inputSchema": {
@@ -178,10 +211,11 @@ fn tools_schema() -> Value {
 fn tool_group(name: &str) -> &'static str {
     match name {
         "ox_repo_map" | "ox_trim_output" | "ox_read_slice" | "ox_symbol_search"
-        | "ox_related_files" | "ox_outline" | "ox_syntax_check" => "context",
+        | "ox_related_files" | "ox_outline" | "ox_syntax_check" | "ox_discover_context"
+        | "ox_expand_refs" => "context",
         "ox_lease_check" | "ox_budget_status" => "harness",
         "ox_route_task" => "router",
-        "ox_reflect" | "ox_reflections" => "memory",
+        "ox_reflect" | "ox_reflections" | "ox_suggest_skills" => "memory",
         _ => "meta",
     }
 }
@@ -364,6 +398,25 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .ok_or_else(|| "missing required 'extension' string".to_string())?;
             let res = ox_syntax_check(content.to_string(), extension.to_string());
             serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_discover_context" => {
+            let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
+            let res = ox_discover_context(repo_cwd)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_expand_refs" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'text' string".to_string())?;
+            let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
+            let res = ox_expand_refs(text.to_string(), repo_cwd)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_suggest_skills" => {
+            let min_wins = args.get("minWins").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+            let drafts = suggest_skills_internal(min_wins)?;
+            serde_json::to_value(drafts).map_err(|e| e.to_string())
         }
         "ox_tool_groups" => {
             let filter = args.get("group").and_then(|v| v.as_str()).map(|s| s.trim().to_ascii_lowercase());

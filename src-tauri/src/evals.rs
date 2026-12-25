@@ -218,9 +218,13 @@ pub struct ContextBenchmark {
     pub cached_call_ms: u64,
     pub second_call_was_cached: bool,
     pub trim_saved_pct: f32,
+    pub outline_bytes: usize,
+    pub outline_saved_pct: f32,
+    pub discovered_context_files: usize,
 }
 
-/// Measures real `ox_repo_map` cold vs cached latency and `ox_trim_output` token savings.
+/// Measures real `ox_repo_map` cold vs cached latency, `ox_trim_output` token savings,
+/// `ox_outline` compression on a representative file, and auto-discovered instruction files.
 #[tauri::command]
 pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchmark, String> {
     let dir = if let Some(ref raw) = repo_cwd {
@@ -245,6 +249,19 @@ pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchm
     );
     let trim = ox_trim_output(noisy, Some(25));
 
+    // Measure outline savings on the first file shown in the PageRank repo map (if present).
+    let (outline_bytes, outline_saved_pct) = first
+        .map
+        .lines()
+        .find(|line| !line.starts_with(' ') && !line.trim().is_empty())
+        .and_then(|rel| crate::context::ox_outline(rel.trim().to_string(), Some(dir_str.clone())).ok())
+        .map(|o| (o.outline_bytes, o.saved_pct))
+        .unwrap_or((0, 0.0));
+
+    let discovered_context_files = crate::context::ox_discover_context(Some(dir_str.clone()))
+        .map(|d| d.files.len())
+        .unwrap_or(0);
+
     Ok(ContextBenchmark {
         repo_cwd: dir_str,
         files_scanned: first.files_scanned,
@@ -253,6 +270,9 @@ pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchm
         cached_call_ms,
         second_call_was_cached: second.cached,
         trim_saved_pct: trim.saved_pct,
+        outline_bytes,
+        outline_saved_pct,
+        discovered_context_files,
     })
 }
 
