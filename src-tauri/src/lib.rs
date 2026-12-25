@@ -7,6 +7,7 @@ mod checkpoint;
 mod comms;
 mod config;
 pub mod context;
+pub mod daemon;
 mod db;
 mod desktop;
 mod evals;
@@ -80,6 +81,7 @@ pub fn run() {
         .manage(providers::ProvidersLock::default())
         .manage(agent_exec::AgentExecState::default())
         .manage(agent_engine::AgentEngineState::default())
+        .manage(daemon::DaemonState::default())
         .manage(extensions::ExtensionsLock::default())
         .manage(scheduler::SchedulerLock::default())
         .manage(evals::EvalsLock::default())
@@ -215,6 +217,9 @@ pub fn run() {
             agent_engine::engine_run_start,
             agent_engine::engine_run_poll,
             agent_engine::engine_run_cancel,
+            daemon::daemon_status,
+            daemon::daemon_start,
+            daemon::daemon_stop,
             agent_store::engine_session_list,
             agent_store::engine_session_events,
             agent_store::engine_session_verify,
@@ -301,6 +306,9 @@ pub fn run() {
                 }
                 if let Some(eng_mgr) = app_handle.try_state::<agent_engine::AgentEngineState>() {
                     eng_mgr.cancel_all();
+                }
+                if let Some(dm) = app_handle.try_state::<daemon::DaemonState>() {
+                    dm.stop();
                 }
                 if let Some(wh) = app_handle.try_state::<webhooks::WebhookServerState>() {
                     wh.stop();

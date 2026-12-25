@@ -114,6 +114,7 @@ const BASE_SOURCES: PromptBarSource[] = [
 ];
 
 const models = [
+  { key: 'engine-auto', name: 'KOVA Engine', tag: 'Rust · Default' },
   { key: 'claude-sub', name: 'Claude CLI', tag: 'Subscription' },
   { key: 'codex-sub', name: 'Codex CLI', tag: 'Subscription' },
   { key: 'gemini-sub', name: 'Gemini CLI', tag: 'OAuth' },
@@ -451,7 +452,12 @@ export default function HomeComposer({
       onStop={() => void cancelRun()}
       onAttach={attach}
       onDictate={dictate} onStopDictate={() => speech.current?.stop()}
-      onModelChange={model => { onModelChange?.(model.name); if (models.some(item => item.key === model.key)) onProviderChange?.(model.key); }}
+      onModelChange={model => {
+        onModelChange?.(model.name);
+        if (model.key !== 'engine-auto' && models.some(item => item.key === model.key)) {
+          onProviderChange?.(model.key);
+        }
+      }}
       onEffortChange={effort => onEffortChange?.(effort)}
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
       sparkColor="var(--accent)" sparkBoost={1.35} width={540} radius={18} maxRows={5}

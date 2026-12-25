@@ -388,7 +388,7 @@ fn run_python_diag(root: &Path) -> Option<(String, bool, Vec<LspDiagnostic>)> {
     None
 }
 
-fn run_lsp_diagnostics_with_trusted(
+pub(crate) fn run_lsp_diagnostics_with_trusted(
     repo_cwd: Option<String>,
     lang: Option<String>,
     file_filter: Option<String>,

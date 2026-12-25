@@ -9,21 +9,28 @@
 //!   escape checks, allowlisted binaries, redacted outputs)
 //! - Governor circuit breakers, budget checks, and in-process Vault keys.
 
-use crate::agent_exec::{build_curl_config, ApiProtocol, HttpRequestPlan};
+use crate::agent_exec::{build_curl_config, parse_sse_data_line, ApiProtocol, HttpRequestPlan};
 use crate::agent_store::{
     append_event, create_session, recall_memories_context, save_memory, search_memories,
     AgentStoreState,
 };
-use crate::extensions::{build_session_extensions_context, call_enabled_mcp_tool};
-use crate::governor::{harness_budget_check, open_breaker_ids, record_breaker_internal};
+use crate::extensions::{
+    build_session_extensions_context, call_enabled_mcp_tool, discover_enabled_mcp_tools,
+    looks_like_raw_secret, MountedMcpTool,
+};
+use crate::governor::{
+    add_reflection_internal, harness_budget_check, open_breaker_ids, record_breaker_internal,
+};
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
+use crate::lsp_diag::run_lsp_diagnostics_with_trusted;
 use crate::providers::{default_providers, lookup_provider_base_url, validate_base_url};
 use crate::secrets::read_secret_internal;
+use crate::skills_auto::suggest_skills_internal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,6 +46,7 @@ const MAX_TOOL_OUTPUT_BYTES: usize = 24 * 1024;
 const MAX_WRITE_BYTES: usize = 256 * 1024;
 const MAX_SEARCH_MATCHES: usize = 50;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
+const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
 const HTTP_TURN_TIMEOUT_SECS: u64 = 90;
 
 const ALLOWED_EXEC_BINS: &[&str] = &[
@@ -112,8 +120,8 @@ struct EngineRunEntry {
     cancelled: Arc<AtomicBool>,
 }
 
-#[derive(Default)]
-pub struct AgentEngineState(Mutex<HashMap<String, EngineRunEntry>>);
+#[derive(Clone, Default)]
+pub struct AgentEngineState(Arc<Mutex<HashMap<String, EngineRunEntry>>>);
 
 impl AgentEngineState {
     pub fn cancel_all(&self) {
@@ -125,10 +133,11 @@ impl AgentEngineState {
     }
 }
 
-/// JSON Schema declarations exposed to both OpenAI-compatible and Anthropic APIs.
-pub fn tool_definitions_openai() -> Value {
-    json!([
-        { "type": "function", "function": {
+/// JSON Schema declarations exposed to OpenAI-compatible, Anthropic, and Gemini
+/// APIs, including optional per-run dynamically mounted MCP tools.
+pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -> Value {
+    let mut tools = vec![
+        json!({ "type": "function", "function": {
             "name": "read_file",
             "description": "Read a UTF-8 file inside the trusted repository (1-indexed line range optional).",
             "parameters": { "type": "object", "required": ["path"], "properties": {
@@ -136,21 +145,21 @@ pub fn tool_definitions_openai() -> Value {
                 "startLine": { "type": "integer" },
                 "endLine": { "type": "integer" }
             }}
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "write_file",
             "description": "Write or create a UTF-8 file strictly inside the trusted repository.",
             "parameters": { "type": "object", "required": ["path", "content"], "properties": {
                 "path": { "type": "string" },
                 "content": { "type": "string" }
             }}
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "list_dir",
             "description": "List files and directories inside a relative path in the trusted repository.",
             "parameters": { "type": "object", "properties": { "path": { "type": "string" } }}
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "search_text",
             "description": "Search UTF-8 source files for a literal text snippet inside the trusted repository.",
             "parameters": { "type": "object", "required": ["query"], "properties": {
@@ -158,28 +167,28 @@ pub fn tool_definitions_openai() -> Value {
                 "path": { "type": "string" },
                 "maxResults": { "type": "integer" }
             }}
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "git_status_diff",
             "description": "Return read-only git status --short and git diff for the trusted repository.",
             "parameters": { "type": "object", "properties": {} }
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "run_command",
             "description": "Run an allowlisted command directly (no shell) inside the trusted repository.",
             "parameters": { "type": "object", "required": ["bin"], "properties": {
                 "bin": { "type": "string" },
                 "args": { "type": "array", "items": { "type": "string" } }
             }}
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "memory_recall",
             "description": "Search workspace-scoped FTS5 memory for relevant past decisions or notes.",
             "parameters": { "type": "object", "required": ["query"], "properties": {
                 "query": { "type": "string" }
             }}
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "memory_save",
             "description": "Persist a reusable fact or learning into workspace-scoped FTS5 memory.",
             "parameters": { "type": "object", "required": ["title", "content"], "properties": {
@@ -188,8 +197,8 @@ pub fn tool_definitions_openai() -> Value {
                 "scopeTag": { "type": "string" },
                 "salience": { "type": "number" }
             }}
-        }},
-        { "type": "function", "function": {
+        }}),
+        json!({ "type": "function", "function": {
             "name": "mcp_call",
             "description": "Invoke a tool on an enabled MCP server registered in KOVA Extensions.",
             "parameters": { "type": "object", "required": ["serverId", "toolName"], "properties": {
@@ -197,12 +206,35 @@ pub fn tool_definitions_openai() -> Value {
                 "toolName": { "type": "string" },
                 "arguments": { "type": "object" }
             }}
-        }}
-    ])
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "lsp_diagnostics",
+            "description": "Run compiler/type diagnostics (rustc, tsc, ruff/pyright) inside the trusted repository.",
+            "parameters": { "type": "object", "properties": {
+                "lang": { "type": "string", "description": "all | rust | ts | python" },
+                "fileFilter": { "type": "string" },
+                "severityFilter": { "type": "string" }
+            }}
+        }}),
+    ];
+
+    for mcp in dynamic_mcp.iter().take(MAX_DYNAMIC_MCP_TOOLS) {
+        tools.push(json!({ "type": "function", "function": {
+            "name": mcp.fn_name,
+            "description": mcp.description,
+            "parameters": { "type": "object", "additionalProperties": true }
+        }}));
+    }
+
+    Value::Array(tools)
 }
 
-pub fn tool_definitions_gemini() -> Value {
-    let list = tool_definitions_openai();
+pub fn tool_definitions_openai() -> Value {
+    tool_definitions_openai_with_mcp(&[])
+}
+
+pub(crate) fn tool_definitions_gemini_with_mcp(dynamic_mcp: &[MountedMcpTool]) -> Value {
+    let list = tool_definitions_openai_with_mcp(dynamic_mcp);
     let arr = list.as_array().cloned().unwrap_or_default();
     let decls: Vec<Value> = arr
         .into_iter()
@@ -218,8 +250,12 @@ pub fn tool_definitions_gemini() -> Value {
     json!([{ "functionDeclarations": decls }])
 }
 
-pub fn tool_definitions_anthropic() -> Value {
-    let list = tool_definitions_openai();
+pub fn tool_definitions_gemini() -> Value {
+    tool_definitions_gemini_with_mcp(&[])
+}
+
+pub(crate) fn tool_definitions_anthropic_with_mcp(dynamic_mcp: &[MountedMcpTool]) -> Value {
+    let list = tool_definitions_openai_with_mcp(dynamic_mcp);
     let arr = list.as_array().cloned().unwrap_or_default();
     Value::Array(
         arr.into_iter()
@@ -233,6 +269,10 @@ pub fn tool_definitions_anthropic() -> Value {
             })
             .collect(),
     )
+}
+
+pub fn tool_definitions_anthropic() -> Value {
+    tool_definitions_anthropic_with_mcp(&[])
 }
 
 fn cap_utf8(text: &str, max_bytes: usize) -> String {
@@ -371,6 +411,16 @@ pub fn execute_tool(
     repo_root: &Path,
     workspace_id: &str,
     store: Option<&AgentStoreState>,
+    call: &ToolCall,
+) -> ToolOutcome {
+    execute_tool_with_mcp(repo_root, workspace_id, store, &[], call)
+}
+
+pub(crate) fn execute_tool_with_mcp(
+    repo_root: &Path,
+    workspace_id: &str,
+    store: Option<&AgentStoreState>,
+    dynamic_mcp: &[MountedMcpTool],
     call: &ToolCall,
 ) -> ToolOutcome {
     let result = match call.name.as_str() {
@@ -534,7 +584,56 @@ pub fn execute_tool(
             let out = call_enabled_mcp_tool(sid, tname, args)?;
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
-        other => Err(format!("Unknown tool: {other}")),
+        "lsp_diagnostics" => (|| -> Result<String, String> {
+            let canonical = fs::canonicalize(repo_root)
+                .map_err(|e| format!("Trusted repo root inaccessible: {e}"))?;
+            let repo_str = canonical.to_string_lossy().to_string();
+            let lang = call.args.get("lang").and_then(Value::as_str).map(str::to_string);
+            let file_filter = call
+                .args
+                .get("fileFilter")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let severity_filter = call
+                .args
+                .get("severityFilter")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let report = run_lsp_diagnostics_with_trusted(
+                Some(repo_str.clone()),
+                lang,
+                file_filter,
+                severity_filter,
+                &[repo_str],
+            )?;
+            let mut lines = vec![format!(
+                "ok={} tools_run=[{}] tools_skipped=[{}] count={}",
+                report.ok,
+                report.tools_run.join(", "),
+                report.tools_skipped.join(", "),
+                report.diagnostics.len()
+            )];
+            for d in report.diagnostics.iter().take(50) {
+                lines.push(format!(
+                    "{} {}:{}:{} {}",
+                    d.severity, d.file, d.line, d.column, d.message
+                ));
+            }
+            Ok(cap_utf8(&lines.join("\n"), MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        other => {
+            if let Some(mounted) = dynamic_mcp.iter().find(|m| m.fn_name == other) {
+                let args = if call.args.is_object() {
+                    call.args.clone()
+                } else {
+                    json!({})
+                };
+                call_enabled_mcp_tool(&mounted.server_id, &mounted.tool_name, args)
+                    .map(|out| cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
+            } else {
+                Err(format!("Unknown tool: {other}"))
+            }
+        }
     };
 
     match result {
@@ -712,19 +811,217 @@ fn resolve_engine_provider(provider: &str) -> Result<(ApiProtocol, String), Stri
     Ok((ApiProtocol::OpenAiCompat, base))
 }
 
+#[derive(Default)]
+struct PendingToolDelta {
+    id: String,
+    name: String,
+    args_buf: String,
+}
+
+#[derive(Default)]
+struct SseTurnAccumulator {
+    text: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    openai_calls: BTreeMap<usize, PendingToolDelta>,
+    anth_calls: BTreeMap<usize, PendingToolDelta>,
+    gemini_calls: Vec<ToolCall>,
+    error: Option<String>,
+}
+
+impl SseTurnAccumulator {
+    fn feed_line(&mut self, protocol: ApiProtocol, line: &str) -> bool {
+        let trimmed = line.trim();
+        let Some(data) = trimmed.strip_prefix("data:") else {
+            return false;
+        };
+        let payload = data.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return true;
+        }
+        let parsed = parse_sse_data_line(protocol, trimmed);
+        if !parsed.delta.is_empty() {
+            self.text.push_str(&parsed.delta);
+        }
+        if let Some(i) = parsed.input_tokens {
+            self.input_tokens = i;
+        }
+        if let Some(o) = parsed.output_tokens {
+            self.output_tokens = o;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(payload) else {
+            return true;
+        };
+        if let Some(err_msg) = val
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+        {
+            self.error = Some(err_msg.to_string());
+            return true;
+        }
+        match protocol {
+            ApiProtocol::Anthropic => {
+                let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+                let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if kind == "content_block_start" {
+                    if let Some(cb) = val.get("content_block") {
+                        if cb.get("type").and_then(Value::as_str) == Some("tool_use") {
+                            let entry = self.anth_calls.entry(idx).or_default();
+                            if let Some(id) = cb.get("id").and_then(Value::as_str) {
+                                entry.id = id.to_string();
+                            }
+                            if let Some(name) = cb.get("name").and_then(Value::as_str) {
+                                entry.name = name.to_string();
+                            }
+                        }
+                    }
+                } else if kind == "content_block_delta" {
+                    if let Some(delta) = val.get("delta") {
+                        if delta.get("type").and_then(Value::as_str) == Some("input_json_delta") {
+                            if let Some(frag) = delta.get("partial_json").and_then(Value::as_str) {
+                                self.anth_calls.entry(idx).or_default().args_buf.push_str(frag);
+                            }
+                        }
+                    }
+                }
+            }
+            ApiProtocol::Gemini => {
+                if let Some(parts) = val
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(|c| c.get("content"))
+                    .and_then(|c| c.get("parts"))
+                    .and_then(Value::as_array)
+                {
+                    for part in parts {
+                        if let Some(fc) = part.get("functionCall") {
+                            let name = fc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                            if !name.is_empty() {
+                                let id = format!("gem_{}", self.gemini_calls.len() + 1);
+                                self.gemini_calls.push(ToolCall { id, name, args });
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(arr) = val
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(|c| c.get("delta"))
+                    .and_then(|d| d.get("tool_calls"))
+                    .and_then(Value::as_array)
+                {
+                    for tc in arr {
+                        let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let entry = self.openai_calls.entry(idx).or_default();
+                        if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                            if !id.is_empty() {
+                                entry.id = id.to_string();
+                            }
+                        }
+                        if let Some(func) = tc.get("function") {
+                            if let Some(name) = func.get("name").and_then(Value::as_str) {
+                                if !name.is_empty() {
+                                    entry.name.push_str(name);
+                                }
+                            }
+                            if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                                entry.args_buf.push_str(args);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn finish(self, protocol: ApiProtocol) -> Result<TurnResponse, String> {
+        if let Some(err) = self.error {
+            return Err(err);
+        }
+        let tool_calls = match protocol {
+            ApiProtocol::Gemini => self.gemini_calls,
+            ApiProtocol::Anthropic => self
+                .anth_calls
+                .into_values()
+                .enumerate()
+                .filter(|(_, c)| !c.name.is_empty())
+                .map(|(i, c)| ToolCall {
+                    id: if c.id.is_empty() { format!("anth_{}", i + 1) } else { c.id },
+                    name: c.name,
+                    args: if c.args_buf.trim().is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_str::<Value>(&c.args_buf).unwrap_or_else(|_| json!({}))
+                    },
+                })
+                .collect(),
+            _ => self
+                .openai_calls
+                .into_values()
+                .enumerate()
+                .filter(|(_, c)| !c.name.is_empty())
+                .map(|(i, c)| ToolCall {
+                    id: if c.id.is_empty() { format!("call_{}", i + 1) } else { c.id },
+                    name: c.name,
+                    args: if c.args_buf.trim().is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_str::<Value>(&c.args_buf).unwrap_or_else(|_| json!({}))
+                    },
+                })
+                .collect(),
+        };
+        Ok(TurnResponse {
+            text: self.text,
+            tool_calls,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+        })
+    }
+}
+
+#[cfg(test)]
+fn parse_sse_turn_response(
+    protocol: ApiProtocol,
+    raw: &str,
+    mut on_delta: impl FnMut(&str),
+) -> Result<TurnResponse, String> {
+    let mut acc = SseTurnAccumulator::default();
+    let mut last_len = 0usize;
+    for line in raw.lines() {
+        acc.feed_line(protocol, line);
+        if acc.text.len() > last_len {
+            last_len = acc.text.len();
+            on_delta(&acc.text);
+        }
+    }
+    acc.finish(protocol)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn dispatch_turn_http(
     protocol: ApiProtocol,
     base_url: &str,
     model: &str,
     system_prompt: &str,
     messages: &[Value],
+    dynamic_mcp: &[MountedMcpTool],
     secret: Option<&str>,
+    cancelled: &AtomicBool,
+    mut on_delta: impl FnMut(&str),
 ) -> Result<TurnResponse, String> {
     let base = validate_base_url(base_url)?;
     let is_loopback_http = base.starts_with("http://");
     let mut headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
-        ("Accept".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "text/event-stream, application/json".to_string()),
     ];
     let (url, body) = match protocol {
         ApiProtocol::Gemini => {
@@ -755,10 +1052,10 @@ fn dispatch_turn_http(
                 })
                 .collect();
             (
-                format!("{base}/models/{model}:generateContent"),
+                format!("{base}/models/{model}:streamGenerateContent?alt=sse"),
                 json!({
                     "systemInstruction": { "parts": [{ "text": system_prompt }] },
-                    "tools": tool_definitions_gemini(),
+                    "tools": tool_definitions_gemini_with_mcp(dynamic_mcp),
                     "contents": gem_contents
                 })
                 .to_string(),
@@ -773,8 +1070,9 @@ fn dispatch_turn_http(
                 json!({
                     "model": model,
                     "max_tokens": 4096,
+                    "stream": true,
                     "system": system_prompt,
-                    "tools": tool_definitions_anthropic(),
+                    "tools": tool_definitions_anthropic_with_mcp(dynamic_mcp),
                     "messages": messages
                 })
                 .to_string(),
@@ -789,16 +1087,17 @@ fn dispatch_turn_http(
             }
             let mut full_msgs = vec![json!({ "role": "system", "content": system_prompt })];
             full_msgs.extend_from_slice(messages);
-            (
-                format!("{base}/chat/completions"),
-                json!({
-                    "model": model,
-                    "max_tokens": 4096,
-                    "tools": tool_definitions_openai(),
-                    "messages": full_msgs
-                })
-                .to_string(),
-            )
+            let mut payload = json!({
+                "model": model,
+                "max_tokens": 4096,
+                "stream": true,
+                "tools": tool_definitions_openai_with_mcp(dynamic_mcp),
+                "messages": full_msgs
+            });
+            if !is_loopback_http {
+                payload["stream_options"] = json!({ "include_usage": true });
+            }
+            (format!("{base}/chat/completions"), payload.to_string())
         }
     };
 
@@ -822,15 +1121,59 @@ fn dispatch_turn_http(
             .write_all(cfg.as_bytes())
             .map_err(|e| format!("Failed writing curl config: {e}"))?;
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("HTTP turn failed: {e}"))?;
-    if !out.status.success() {
-        let code = out.status.code().unwrap_or(-1);
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed capturing curl stdout".to_string())?;
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let mut raw_fallback = String::new();
+    let mut acc = SseTurnAccumulator::default();
+    let mut saw_sse = false;
+    let mut last_len = 0usize;
+
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Run cancelled".into());
+        }
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if acc.feed_line(protocol, &line) {
+                    saw_sse = true;
+                    if acc.text.len() > last_len {
+                        last_len = acc.text.len();
+                        on_delta(&acc.text);
+                    }
+                } else if !saw_sse {
+                    raw_fallback.push_str(&line);
+                }
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("HTTP stream read failed: {e}"));
+            }
+        }
+    }
+
+    let mut stderr_text = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut stderr_text);
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("HTTP turn wait failed: {e}"))?;
+    if !status.success() {
+        let code = status.code().unwrap_or(-1);
         let msg = if code == 28 {
             format!("Model turn timed out after {HTTP_TURN_TIMEOUT_SECS}s")
         } else {
-            String::from_utf8_lossy(&out.stderr).trim().to_string()
+            stderr_text.trim().to_string()
         };
         let scrubbed = secret.map(|s| msg.replace(s, "[REDACTED]")).unwrap_or(msg);
         return Err(if scrubbed.is_empty() {
@@ -839,8 +1182,122 @@ fn dispatch_turn_http(
             scrubbed
         });
     }
-    let raw = String::from_utf8_lossy(&out.stdout);
-    parse_turn_response(protocol, &raw)
+    if saw_sse {
+        acc.finish(protocol)
+    } else {
+        let resp = parse_turn_response(protocol, &raw_fallback)?;
+        if !resp.text.is_empty() {
+            on_delta(&resp.text);
+        }
+        Ok(resp)
+    }
+}
+
+fn sanitize_reflection_id(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "kova-run".to_string()
+    } else {
+        clean
+    }
+}
+
+fn derive_learning_domain(outcomes: &[ToolOutcome]) -> String {
+    let has = |needle: &str| outcomes.iter().any(|o| o.ok && o.name == needle);
+    if has("lsp_diagnostics") {
+        "lsp-verified".to_string()
+    } else if outcomes.iter().any(|o| o.ok && (o.name == "mcp_call" || o.name.starts_with("mcp__"))) {
+        "mcp-workflow".to_string()
+    } else if has("write_file") {
+        "code-edit".to_string()
+    } else if has("run_command") {
+        "cmd-verified".to_string()
+    } else {
+        "repo-analysis".to_string()
+    }
+}
+
+/// Hermes-class automatic closed-loop learning: saves a redacted summary of
+/// successful tool-calling runs to SQLite FTS5 memory, records a winning
+/// reflection so `suggest_skills_internal(2)` can auto-promote repeated wins
+/// into `SKILL.md` drafts, and appends a hash-chained `auto_learning_recorded`
+/// event to the session log.
+fn record_post_run_learning(
+    store: &AgentStoreState,
+    workspace_id: &str,
+    session_id: &str,
+    prompt: &str,
+    outcomes: &[ToolOutcome],
+    final_text: &str,
+    write_global_reflection: bool,
+) {
+    let ok_tools: Vec<&str> = outcomes
+        .iter()
+        .filter(|o| o.ok)
+        .map(|o| o.name.as_str())
+        .collect();
+    if ok_tools.is_empty() {
+        return;
+    }
+    let domain = derive_learning_domain(outcomes);
+    let safe_prompt: String = if looks_like_raw_secret(prompt) {
+        "[redacted prompt]".to_string()
+    } else {
+        prompt.trim().chars().take(110).collect()
+    };
+    let safe_reply: String = if looks_like_raw_secret(final_text) {
+        "[redacted output]".to_string()
+    } else {
+        final_text.trim().chars().take(180).collect()
+    };
+    let mut uniq_tools: Vec<&str> = Vec::new();
+    for t in ok_tools.iter().copied() {
+        if !uniq_tools.contains(&t) {
+            uniq_tools.push(t);
+        }
+    }
+    let lesson = format!(
+        "Task: {safe_prompt} | Tools: {} | Outcome: {safe_reply}",
+        uniq_tools.join(", ")
+    );
+    let title: String = format!("Run win ({domain}): {safe_prompt}")
+        .chars()
+        .take(110)
+        .collect();
+
+    let memory_id = store.0.lock().ok().and_then(|conn| {
+        save_memory(&conn, workspace_id, &title, &lesson, Some("auto-run"), Some(1.5))
+            .ok()
+            .map(|m| m.id)
+    });
+
+    let (reflection_id, skill_draft_count) = if write_global_reflection {
+        let task_id = sanitize_reflection_id(session_id);
+        let rid = add_reflection_internal(&task_id, "kova-engine", &domain, "win", &lesson)
+            .ok()
+            .map(|r| r.id);
+        let count = suggest_skills_internal(2, Some(&domain)).map(|d| d.len()).unwrap_or(0);
+        (rid, count)
+    } else {
+        (None, 0)
+    };
+
+    if let Ok(conn) = store.0.lock() {
+        let payload = json!({
+            "memoryId": memory_id,
+            "reflectionId": reflection_id,
+            "domain": domain,
+            "okToolCount": ok_tools.len(),
+            "tools": uniq_tools,
+            "skillDraftCount": skill_draft_count
+        })
+        .to_string();
+        let _ = append_event(&conn, session_id, "auto_learning_recorded", &payload);
+    }
 }
 
 /// Core multi-turn tool-calling loop with injectable model caller (for deterministic unit tests).
@@ -854,6 +1311,40 @@ pub fn run_agent_loop<F>(
     prompt: &str,
     max_turns: usize,
     cancelled: &AtomicBool,
+    call_model: F,
+    on_progress: impl FnMut(usize, &str, &[ToolOutcome], u64, u64),
+) -> Result<EngineRunSnapshot, String>
+where
+    F: FnMut(&[Value]) -> Result<TurnResponse, String>,
+{
+    run_agent_loop_with_mcp(
+        protocol,
+        repo_root,
+        workspace_id,
+        session_id,
+        store,
+        &[],
+        prompt,
+        max_turns,
+        cancelled,
+        false,
+        call_model,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_agent_loop_with_mcp<F>(
+    protocol: ApiProtocol,
+    repo_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+    store: Option<&AgentStoreState>,
+    dynamic_mcp: &[MountedMcpTool],
+    prompt: &str,
+    max_turns: usize,
+    cancelled: &AtomicBool,
+    write_global_reflection: bool,
     mut call_model: F,
     mut on_progress: impl FnMut(usize, &str, &[ToolOutcome], u64, u64),
 ) -> Result<EngineRunSnapshot, String>
@@ -930,6 +1421,17 @@ where
                         &json!({ "turns": turn, "inputTokens": total_in, "outputTokens": total_out }).to_string(),
                     );
                 }
+                if outcomes.iter().any(|o| o.ok) {
+                    record_post_run_learning(
+                        st,
+                        workspace_id,
+                        session_id,
+                        prompt,
+                        &outcomes,
+                        &final_text,
+                        write_global_reflection,
+                    );
+                }
             }
             return Ok(EngineRunSnapshot {
                 run_id: String::new(),
@@ -966,7 +1468,7 @@ where
                             let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
                         }
                     }
-                    let outcome = execute_tool(repo_root, workspace_id, store, tc);
+                    let outcome = execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc);
                     if let Some(st) = store {
                         if let Ok(conn) = st.0.lock() {
                             let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
@@ -998,7 +1500,7 @@ where
                             let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
                         }
                     }
-                    let outcome = execute_tool(repo_root, workspace_id, store, tc);
+                    let outcome = execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc);
                     if let Some(st) = store {
                         if let Ok(conn) = st.0.lock() {
                             let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
@@ -1035,7 +1537,7 @@ where
                             let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
                         }
                     }
-                    let outcome = execute_tool(repo_root, workspace_id, store, tc);
+                    let outcome = execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc);
                     if let Some(st) = store {
                         if let Ok(conn) = st.0.lock() {
                             let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
@@ -1057,15 +1559,13 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Tauri IPC commands
+// Shared engine helpers (used by both Tauri IPC and the loopback HTTP daemon)
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn engine_run_start(
-    engine_state: State<'_, AgentEngineState>,
-    store_state: State<'_, AgentStoreState>,
-    harness_lock: State<'_, HarnessLock>,
+pub(crate) fn start_engine_run_inner(
+    engine_state: &AgentEngineState,
+    store_state: &AgentStoreState,
     workspace_id: String,
     provider: String,
     model: String,
@@ -1078,11 +1578,8 @@ pub fn engine_run_start(
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
     }
-    let trusted_repo = {
-        let _g = harness_lock.0.lock().map_err(|_| "harness lock poisoned")?;
-        let trusted = read_trusted_repos()?;
-        resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?
-    };
+    let trusted = read_trusted_repos()?;
+    let trusted_repo = resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?;
     let (protocol, base_url) = resolve_engine_provider(&provider)?;
     if open_breaker_ids().iter().any(|id| id == &provider) {
         return Err(format!("Circuit breaker is open for '{provider}'"));
@@ -1169,18 +1666,52 @@ pub fn engine_run_start(
     let run_id_t = run_id.clone();
     let sid_t = sid.clone();
     let turns = max_turns.unwrap_or(DEFAULT_MAX_TURNS);
-    let store_worker = store_state.inner().clone();
+    let store_worker = store_state.clone();
     thread::spawn(move || {
-        let res = run_agent_loop(
+        // DSH-class reversible per-run dynamic MCP tool mount: discovered at
+        // run start and dropped automatically when this worker thread exits.
+        let dynamic_mcp = discover_enabled_mcp_tools(MAX_DYNAMIC_MCP_TOOLS);
+        if !dynamic_mcp.is_empty() {
+            if let Ok(conn) = store_worker.0.lock() {
+                let names: Vec<&str> = dynamic_mcp.iter().map(|m| m.fn_name.as_str()).collect();
+                let _ = append_event(
+                    &conn,
+                    &sid_t,
+                    "mcp_tools_mounted",
+                    &json!({ "count": dynamic_mcp.len(), "tools": names }).to_string(),
+                );
+            }
+        }
+
+        let res = run_agent_loop_with_mcp(
             protocol,
             &trusted_repo,
             &workspace_id,
             &sid_t,
             Some(&store_worker),
+            &dynamic_mcp,
             &prompt,
             turns,
             &cancel_t,
-            |msgs| dispatch_turn_http(protocol, &base_url, &model, &system_prompt, msgs, secret.as_deref()),
+            true,
+            |msgs| {
+                let snap_delta = Arc::clone(&snap_t);
+                dispatch_turn_http(
+                    protocol,
+                    &base_url,
+                    &model,
+                    &system_prompt,
+                    msgs,
+                    &dynamic_mcp,
+                    secret.as_deref(),
+                    &cancel_t,
+                    move |live_text| {
+                        if let Ok(mut g) = snap_delta.lock() {
+                            g.text = live_text.to_string();
+                        }
+                    },
+                )
+            },
             |turn, text, outcomes, in_tok, out_tok| {
                 if let Ok(mut g) = snap_t.lock() {
                     g.turns = turn;
@@ -1194,6 +1725,8 @@ pub fn engine_run_start(
                 }
             },
         );
+
+        drop(dynamic_mcp);
 
         let ok = matches!(res, Ok(ref s) if s.status == EngineRunStatus::Completed);
         if !cancel_t.load(Ordering::Relaxed) {
@@ -1221,17 +1754,70 @@ pub fn engine_run_start(
     })
 }
 
+pub(crate) fn poll_engine_run_inner(
+    engine_state: &AgentEngineState,
+    run_id: &str,
+) -> Result<EngineRunSnapshot, String> {
+    let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
+    let entry = runs
+        .get(run_id)
+        .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
+    let snap = entry.snap.lock().map_err(|_| "snapshot lock poisoned")?;
+    Ok(snap.clone())
+}
+
+pub(crate) fn cancel_engine_run_inner(
+    engine_state: &AgentEngineState,
+    run_id: &str,
+) -> Result<Value, String> {
+    let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
+    let entry = runs
+        .get(run_id)
+        .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
+    entry.cancelled.store(true, Ordering::Relaxed);
+    Ok(json!({ "cancelled": true, "runId": run_id }))
+}
+
+// ---------------------------------------------------------------------------
+// Tauri IPC commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn engine_run_start(
+    engine_state: State<'_, AgentEngineState>,
+    store_state: State<'_, AgentStoreState>,
+    harness_lock: State<'_, HarnessLock>,
+    workspace_id: String,
+    provider: String,
+    model: String,
+    repo_cwd: String,
+    prompt: String,
+    session_id: Option<String>,
+    secret_name: Option<String>,
+    max_turns: Option<usize>,
+) -> Result<EngineRunHandle, String> {
+    let _g = harness_lock.0.lock().map_err(|_| "harness lock poisoned")?;
+    start_engine_run_inner(
+        engine_state.inner(),
+        store_state.inner(),
+        workspace_id,
+        provider,
+        model,
+        repo_cwd,
+        prompt,
+        session_id,
+        secret_name,
+        max_turns,
+    )
+}
+
 #[tauri::command]
 pub fn engine_run_poll(
     engine_state: State<'_, AgentEngineState>,
     run_id: String,
 ) -> Result<EngineRunSnapshot, String> {
-    let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
-    let entry = runs
-        .get(&run_id)
-        .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
-    let snap = entry.snap.lock().map_err(|_| "snapshot lock poisoned")?;
-    Ok(snap.clone())
+    poll_engine_run_inner(engine_state.inner(), &run_id)
 }
 
 #[tauri::command]
@@ -1239,12 +1825,7 @@ pub fn engine_run_cancel(
     engine_state: State<'_, AgentEngineState>,
     run_id: String,
 ) -> Result<Value, String> {
-    let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
-    let entry = runs
-        .get(&run_id)
-        .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
-    entry.cancelled.store(true, Ordering::Relaxed);
-    Ok(json!({ "cancelled": true, "runId": run_id }))
+    cancel_engine_run_inner(engine_state.inner(), &run_id)
 }
 
 #[cfg(test)]
@@ -1402,6 +1983,147 @@ mod tests {
             },
         );
         assert!(!out.ok);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn dynamic_mcp_mounting_and_lsp_tool_are_registered_and_reversible() {
+        use crate::extensions::{dynamic_mcp_tool_name, parse_dynamic_mcp_tool_name};
+
+        let fname = dynamic_mcp_tool_name("github-mcp", "list_issues");
+        assert_eq!(fname, "mcp__github-mcp__list_issues");
+        assert_eq!(
+            parse_dynamic_mcp_tool_name(&fname),
+            Some(("github-mcp".into(), "list_issues".into()))
+        );
+        assert!(parse_dynamic_mcp_tool_name("mcp__../bad__ping").is_none());
+
+        let mounted = vec![MountedMcpTool {
+            fn_name: fname.clone(),
+            server_id: "github-mcp".into(),
+            tool_name: "list_issues".into(),
+            description: "List GitHub issues".into(),
+        }];
+        let base_tools = tool_definitions_openai();
+        let with_mcp = tool_definitions_openai_with_mcp(&mounted);
+        assert_eq!(base_tools.as_array().unwrap().len(), 10);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 11);
+        assert!(base_tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "lsp_diagnostics"));
+
+        // After teardown (empty slice), dynamic MCP tool is no longer callable.
+        let repo = temp_repo("mcp-teardown");
+        let after_drop = execute_tool_with_mcp(
+            &repo,
+            "company",
+            None,
+            &[],
+            &ToolCall { id: "d1".into(), name: fname, args: json!({}) },
+        );
+        assert!(!after_drop.ok);
+        assert!(after_drop.output.contains("Unknown tool"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sse_streaming_assembles_openai_and_anthropic_tool_deltas_live() {
+        let oai_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc_1\",\"function\":{\"name\":\"read_\",\"arguments\":\"{\\\"path\\\":\\\"a\"}}]}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"file\",\"arguments\":\".rs\\\"}\"}}]}}]}\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":18,\"completion_tokens\":9}}\n",
+            "data: [DONE]\n",
+        );
+        let mut live_chunks = Vec::new();
+        let oai = parse_sse_turn_response(ApiProtocol::OpenAiCompat, oai_sse, |s| {
+            live_chunks.push(s.to_string());
+        })
+        .unwrap();
+        assert_eq!(live_chunks, vec!["Hel", "Hello"]);
+        assert_eq!(oai.text, "Hello");
+        assert_eq!(oai.tool_calls.len(), 1);
+        assert_eq!(oai.tool_calls[0].name, "read_file");
+        assert_eq!(oai.tool_calls[0].args["path"], "a.rs");
+        assert_eq!((oai.input_tokens, oai.output_tokens), (18, 9));
+
+        let anth_sse = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":0}}}\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Checking \"}}\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"lsp_diagnostics\"}}\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"lang\\\":\\\"rust\\\"}\"}}\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":6}}\n",
+            "data: {\"type\":\"message_stop\"}\n",
+        );
+        let anth = parse_sse_turn_response(ApiProtocol::Anthropic, anth_sse, |_| {}).unwrap();
+        assert_eq!(anth.text, "Checking ");
+        assert_eq!(anth.tool_calls.len(), 1);
+        assert_eq!(anth.tool_calls[0].name, "lsp_diagnostics");
+        assert_eq!(anth.tool_calls[0].args["lang"], "rust");
+        assert_eq!((anth.input_tokens, anth.output_tokens), (11, 6));
+    }
+
+    #[test]
+    fn completed_tool_run_records_auto_learning_memory_and_chained_event() {
+        let repo = temp_repo("autolearn");
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sid = {
+            let conn = store.0.lock().unwrap();
+            create_session(&conn, "company", "Fix typo", &repo.to_string_lossy(), "openai", "gpt-4.1")
+                .unwrap()
+                .id
+        };
+        let cancelled = AtomicBool::new(false);
+        let mut step = 0usize;
+        let snap = run_agent_loop_with_mcp(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            &sid,
+            Some(&store),
+            &[],
+            "Write note.txt",
+            4,
+            &cancelled,
+            false,
+            |_| {
+                step += 1;
+                if step == 1 {
+                    Ok(TurnResponse {
+                        text: String::new(),
+                        tool_calls: vec![ToolCall {
+                            id: "w1".into(),
+                            name: "write_file".into(),
+                            args: json!({ "path": "note.txt", "content": "done" }),
+                        }],
+                        input_tokens: 5,
+                        output_tokens: 5,
+                    })
+                } else {
+                    Ok(TurnResponse {
+                        text: "Wrote note.txt cleanly.".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 6,
+                        output_tokens: 4,
+                    })
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(snap.status, EngineRunStatus::Completed);
+        let conn = store.0.lock().unwrap();
+        let mems = search_memories(&conn, "company", "note", 5).unwrap();
+        assert_eq!(mems.len(), 1);
+        assert_eq!(mems[0].scope_tag, "auto-run");
+        let events = crate::agent_store::list_events(&conn, &sid).unwrap();
+        assert!(events.iter().any(|e| e.event_type == "auto_learning_recorded"));
+        assert!(verify_session_chain(&conn, &sid).unwrap().ok);
+        drop(conn);
         let _ = fs::remove_dir_all(&repo);
     }
 }

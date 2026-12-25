@@ -1001,6 +1001,112 @@ pub(crate) fn call_enabled_mcp_tool(
         .unwrap_or(raw_out))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MountedMcpTool {
+    pub fn_name: String,
+    pub server_id: String,
+    pub tool_name: String,
+    pub description: String,
+}
+
+fn sanitize_fn_segment(raw: &str, max_len: usize) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+        if out.len() >= max_len {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "tool".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Formats a provider-safe function name (`^[a-zA-Z0-9_-]{1,64}$`) for a
+/// dynamically mounted MCP tool: `mcp__<serverId>__<toolName>`.
+pub(crate) fn dynamic_mcp_tool_name(server_id: &str, tool_name: &str) -> String {
+    let sid = sanitize_fn_segment(server_id, 24);
+    let max_tool = 64usize.saturating_sub(5 + sid.len() + 2).max(1);
+    let tname = sanitize_fn_segment(tool_name, max_tool);
+    format!("mcp__{sid}__{tname}")
+}
+
+/// Parses `mcp__<serverId>__<toolName>` strictly into validated segments.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_dynamic_mcp_tool_name(name: &str) -> Option<(String, String)> {
+    let rest = name.strip_prefix("mcp__")?;
+    let (sid, tname) = rest.split_once("__")?;
+    if sid.is_empty() || tname.is_empty() || sid.len() > 64 || tname.len() > 64 {
+        return None;
+    }
+    let valid_seg = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    if !valid_seg(sid) || !valid_seg(tname) {
+        return None;
+    }
+    Some((sid.to_string(), tname.to_string()))
+}
+
+/// Probes enabled MCP servers and returns up to `max_total` dynamically
+/// mountable tools for a single agent run. Unreachable servers are skipped
+/// gracefully so runs never stall when an optional server is offline.
+pub(crate) fn discover_enabled_mcp_tools(max_total: usize) -> Vec<MountedMcpTool> {
+    if max_total == 0 {
+        return Vec::new();
+    }
+    let Ok(path) = store_path() else {
+        return Vec::new();
+    };
+    let Ok(store) = read_store_at(&path) else {
+        return Vec::new();
+    };
+    let mut mounted = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+
+    for server in store.servers.into_iter().filter(|s| s.enabled) {
+        if mounted.len() >= max_total {
+            break;
+        }
+        let tools = match server.transport {
+            McpTransport::Stdio => probe_stdio_tools(&server),
+            McpTransport::Https => probe_https_tools(&server),
+        };
+        let Ok(discovered) = tools else {
+            continue;
+        };
+        for tool in discovered {
+            if mounted.len() >= max_total {
+                break;
+            }
+            let base_name = dynamic_mcp_tool_name(&server.id, &tool.name);
+            if !seen_names.insert(base_name.clone()) {
+                continue;
+            }
+            let desc = if tool.description.trim().is_empty() {
+                format!("MCP tool '{}/{}'.", server.id, tool.name)
+            } else {
+                format!("[MCP {}] {}", server.id, tool.description.trim())
+            };
+            mounted.push(MountedMcpTool {
+                fn_name: base_name,
+                server_id: server.id.clone(),
+                tool_name: tool.name,
+                description: desc.chars().take(MAX_TOOL_DESC_CHARS).collect(),
+            });
+        }
+    }
+    mounted
+}
+
 // ---------------------------------------------------------------------------
 // Tauri IPC commands (exact camelCase payloads matching PR #266)
 // ---------------------------------------------------------------------------

@@ -140,7 +140,7 @@ function App() {
   const [menu,setMenu] = useState(false);
   const [homeDraft,setHomeDraft] = useState('');
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
-  const [homeModel,setHomeModel] = useState('Claude CLI');
+  const [homeModel,setHomeModel] = useState('KOVA Engine');
   const [homeProviderId,setHomeProviderId] = useState('claude-sub');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');

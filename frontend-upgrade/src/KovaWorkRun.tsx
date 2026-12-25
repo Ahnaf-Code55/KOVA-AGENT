@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { detectRunTarget } from './engineRouting';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 
 type RunHandle = { runId: string; providerId: string; bin: string; repoCwd: string };
@@ -133,10 +134,8 @@ export default function KovaWorkRun({
   onRevertPrompt: (prompt: string) => void;
 }) {
   const available = isTauri();
-  const [mode, setMode] = useState<'cli' | 'engine'>('cli');
   const [repos, setRepos] = useState<string[]>([]);
   const [repoCwd, setRepoCwd] = useState('');
-  const [cliModel, setCliModel] = useState('');
   const [engineProviderId, setEngineProviderId] = useState('openrouter-api');
   const [engineModel, setEngineModel] = useState('anthropic/claude-sonnet-4');
   const [activeRun, setActiveRun] = useState<{ runId: string; mode: 'cli' | 'engine' } | null>(null);
@@ -168,6 +167,9 @@ export default function KovaWorkRun({
     if (!pendingPrompt.trim()) return;
     const prompt = pendingPrompt.trim();
     onClearPending();
+    const target = detectRunTarget(prompt);
+    const mode = target.mode;
+    const resolvedCliProvider = target.mode === 'cli' && target.providerId ? target.providerId : providerId;
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     if (!available) {
       setTurns(prev => [...prev, {
@@ -175,7 +177,7 @@ export default function KovaWorkRun({
         mode,
         prompt,
         output: '',
-        error: 'Open the Tauri desktop app to run your signed-in coding CLI or Rust tool-calling engine.',
+        error: 'Open the Tauri desktop app to run the Rust engine or a signed-in coding CLI.',
         bin: '',
         status: 'error',
       }]);
@@ -226,10 +228,10 @@ export default function KovaWorkRun({
     setActiveTurnId(id);
     offsetRef.current = 0;
     invoke<RunHandle>('agent_run_start', {
-      providerId,
+      providerId: resolvedCliProvider,
       repoCwd,
       prompt,
-      model: cliModel.trim() || null,
+      model: null,
     }).then(
       handle => {
         setActiveRun({ runId: handle.runId, mode: 'cli' });
@@ -240,7 +242,7 @@ export default function KovaWorkRun({
         setTurns(prev => prev.map(t => (t.id === id ? { ...t, status: 'error', error: String(reason) } : t)));
       },
     );
-  }, [pendingPrompt, onClearPending, available, mode, providerId, repoCwd, cliModel, engineProviderId, engineModel, selectedEngineProvider, workspaceId]);
+  }, [pendingPrompt, onClearPending, available, providerId, repoCwd, engineProviderId, engineModel, selectedEngineProvider, workspaceId]);
 
   useEffect(() => {
     if (!available || !activeRun || !activeTurnId) return;
@@ -358,12 +360,6 @@ export default function KovaWorkRun({
     <section className="kova-run" aria-label="Live agent output">
       {showControls && (
         <div className="kova-run-controls">
-          {available && (
-            <div className="kova-mode-seg" role="group" aria-label="Execution mode">
-              <button type="button" aria-pressed={mode === 'cli'} disabled={running} onClick={() => setMode('cli')}>CLI</button>
-              <button type="button" aria-pressed={mode === 'engine'} disabled={running} onClick={() => setMode('engine')}>Engine</button>
-            </div>
-          )}
           {available && (repos.length > 0 ? (
             <select aria-label="Trusted repo" value={repoCwd} disabled={running} onChange={e => setRepoCwd(e.target.value)}>
               {repos.map(r => <option key={r} value={r}>{r}</option>)}
@@ -371,29 +367,7 @@ export default function KovaWorkRun({
           ) : (
             <button type="button" onClick={onOpenSettings}>Add trusted repo</button>
           ))}
-          {available && mode === 'cli' && (
-            <>
-              <input
-                type="text"
-                className="kova-run-model"
-                aria-label="CLI model override"
-                list="kova-cli-model-presets"
-                placeholder={providerId === 'opencode-sub' ? 'Model (e.g. x-preview-f-free)' : 'Default model'}
-                value={cliModel}
-                disabled={running}
-                onChange={e => setCliModel(e.target.value)}
-                maxLength={96}
-              />
-              <datalist id="kova-cli-model-presets">
-                <option value="x-preview-f-free" />
-                <option value="nemotron-3-ultra-free" />
-                <option value="nemotron-3.5-lightning-free" />
-                <option value="big-pickle" />
-                <option value="opencode-go/kimi-k3" />
-              </datalist>
-            </>
-          )}
-          {available && mode === 'engine' && (
+          {available && (
             <>
               <select
                 aria-label="Engine API provider"
@@ -412,12 +386,20 @@ export default function KovaWorkRun({
                 type="text"
                 className="kova-run-model"
                 aria-label="Engine model"
+                list="kova-engine-model-presets"
                 placeholder="Model ID"
                 value={engineModel}
                 disabled={running}
                 onChange={e => setEngineModel(e.target.value)}
                 maxLength={128}
               />
+              <datalist id="kova-engine-model-presets">
+                <option value="anthropic/claude-sonnet-4" />
+                <option value="x-preview-f-free" />
+                <option value="nemotron-3-ultra-free" />
+                <option value="deepseek-chat" />
+                <option value="llama-3.3-70b-versatile" />
+              </datalist>
             </>
           )}
           {running && (

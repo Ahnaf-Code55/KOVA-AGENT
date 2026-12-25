@@ -685,6 +685,8 @@ fn start_direct_api_run(
         let mut in_tok = 0u64;
         let mut out_tok = 0u64;
         let mut saw_usage = false;
+        let mut non_sse_buf = String::new();
+        let mut saw_delta = false;
         if let Some(so) = stdout {
             let reader = BufReader::new(so);
             for line_res in reader.lines() {
@@ -692,6 +694,18 @@ fn start_direct_api_run(
                     break;
                 }
                 let Ok(line) = line_res else { break };
+                let is_sse = line.trim_start().starts_with("data:");
+                if !is_sse {
+                    if non_sse_buf.len() < 4096 {
+                        if !non_sse_buf.is_empty() {
+                            non_sse_buf.push('\n');
+                        }
+                        let remain = 4096 - non_sse_buf.len();
+                        let take_len = line.floor_char_boundary(remain.min(line.len()));
+                        non_sse_buf.push_str(&line[..take_len]);
+                    }
+                    continue;
+                }
                 let parsed = parse_sse_data_line(protocol, &line);
                 if let Some(i) = parsed.input_tokens {
                     in_tok = i;
@@ -702,6 +716,7 @@ fn start_direct_api_run(
                     saw_usage = true;
                 }
                 if !parsed.delta.is_empty() {
+                    saw_delta = true;
                     if let Ok(mut b) = buf_out.lock() {
                         append_text_capped(&mut b, &parsed.delta);
                     }
@@ -720,7 +735,12 @@ fn start_direct_api_run(
             .and_then(|st| st.code());
 
         let was_cancelled = cancelled_w.load(Ordering::Relaxed);
-        let err_raw = err_acc.lock().map(|s| s.clone()).unwrap_or_default();
+        let stderr_raw = err_acc.lock().map(|s| s.clone()).unwrap_or_default();
+        let err_raw = if code != Some(0) && !saw_delta {
+            extract_http_error_message(&non_sse_buf).unwrap_or(stderr_raw)
+        } else {
+            stderr_raw
+        };
         let ok = !was_cancelled && code == Some(0);
         let latency_ms = started.elapsed().as_millis() as u64;
         let _ = record_route_outcome_internal(&route_for_thread.id, ok, latency_ms);
@@ -912,6 +932,27 @@ pub fn agent_run_poll(
     Ok(snapshot_from_buffer(&run_id, &guard, offset))
 }
 
+fn extract_http_error_message(raw_non_sse: &str) -> Option<String> {
+    let trimmed = raw_non_sse.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(msg) = val
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+            .or_else(|| val.get("message").and_then(Value::as_str))
+        {
+            let clean = msg.trim();
+            if !clean.is_empty() {
+                return Some(clean.chars().take(400).collect());
+            }
+        }
+    }
+    Some(trimmed.chars().take(400).collect())
+}
+
 fn finalize_direct_run_buffer(
     b: &mut RunBuffer,
     was_cancelled: bool,
@@ -1066,6 +1107,11 @@ mod tests {
 
         // Error scrubbing redacts secret value.
         assert_eq!(redact_secret(&format!("auth failed for {key}"), Some(key)), "auth failed for [REDACTED]");
+        let api_err = extract_http_error_message(&format!(r#"{{"error":{{"message":"Bad key {key}"}}}}"#)).unwrap();
+        assert_eq!(redact_secret(&api_err, Some(key)), "Bad key [REDACTED]");
+        let chutes = build_http_request(&sample_route("chutes-api", "deepseek-ai/DeepSeek-V3"), "hi", None, Some(key)).unwrap();
+        assert!(chutes.url.starts_with("https://llm.chutes.ai/v1/"));
+        assert!(!chutes.is_loopback_http);
     }
 
     #[test]
