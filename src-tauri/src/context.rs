@@ -937,6 +937,103 @@ fn resolve_import_spec(
     None
 }
 
+#[derive(Serialize, Deserialize)]
+struct CachedImportGraph {
+    fingerprint: String,
+    forward: std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+    reverse: std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+type ImportGraphMaps = (
+    std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+    std::collections::HashMap<String, std::collections::BTreeSet<String>>,
+);
+
+fn graph_cache_file_path(root: &Path) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_update(h, root.to_string_lossy().as_bytes());
+    Some(
+        base.join("kova-agent")
+            .join("ox-ctx")
+            .join(format!("graph-{h:016x}.json")),
+    )
+}
+
+fn load_or_build_import_graph(root: &Path, files: &[PathBuf]) -> ImportGraphMaps {
+    let fingerprint = compute_files_fingerprint(files);
+    let cache_path = graph_cache_file_path(root);
+    if let Some(ref cp) = cache_path {
+        if let Ok(raw) = fs::read_to_string(cp) {
+            if let Ok(entry) = serde_json::from_str::<CachedImportGraph>(&raw) {
+                if entry.fingerprint == fingerprint {
+                    return (entry.forward, entry.reverse);
+                }
+            }
+        }
+    }
+
+    let rel_files: Vec<String> = files
+        .iter()
+        .filter_map(|f| {
+            f.strip_prefix(root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    let known: std::collections::HashSet<String> = rel_files.iter().cloned().collect();
+    let mut forward: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
+        std::collections::HashMap::new();
+    let mut reverse: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
+        std::collections::HashMap::new();
+
+    for (abs, rel) in files.iter().zip(rel_files.iter()) {
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(abs) else {
+            continue;
+        };
+        for spec in extract_raw_imports(&content, &ext) {
+            if let Some(dest) = resolve_import_spec(rel, &spec, &known) {
+                if dest != *rel {
+                    forward.entry(rel.clone()).or_default().insert(dest.clone());
+                    reverse.entry(dest).or_default().insert(rel.clone());
+                }
+            }
+        }
+    }
+
+    if let Some(ref cp) = cache_path {
+        if let Some(parent) = cp.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let entry = CachedImportGraph {
+                    fingerprint,
+                    forward: forward.clone(),
+                    reverse: reverse.clone(),
+                };
+                if let Ok(bytes) = serde_json::to_vec(&entry) {
+                    let tmp = cp.with_extension(format!("graph-tmp-{}", std::process::id()));
+                    if let Ok(mut f) = File::create(&tmp) {
+                        if f.write_all(&bytes).is_ok() {
+                            drop(f);
+                            let _ = fs::rename(&tmp, cp);
+                        } else {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (forward, reverse)
+}
+
 /// Computes direct imports, reverse callers (`importedBy`), and bounded transitive
 /// neighbors for a source file inside `repo_cwd`. Blocks path traversal and
 /// symlink escapes outside the repository root.
@@ -965,42 +1062,7 @@ pub fn ox_related_files(
     collect_source_files(&root, &mut files);
     files.sort();
 
-    let rel_files: Vec<String> = files
-        .iter()
-        .filter_map(|f| {
-            f.strip_prefix(&root)
-                .ok()
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-        })
-        .collect();
-    let known: std::collections::HashSet<String> = rel_files.iter().cloned().collect();
-
-    let mut forward: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
-        std::collections::HashMap::new();
-    let mut reverse: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
-        std::collections::HashMap::new();
-
-    for (abs, rel) in files.iter().zip(rel_files.iter()) {
-        let ext = abs
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(abs) else {
-            continue;
-        };
-        for spec in extract_raw_imports(&content, &ext) {
-            if let Some(dest) = resolve_import_spec(rel, &spec, &known) {
-                if dest != *rel {
-                    forward.entry(rel.clone()).or_default().insert(dest.clone());
-                    reverse.entry(dest).or_default().insert(rel.clone());
-                }
-            }
-        }
-    }
+    let (forward, reverse) = load_or_build_import_graph(&root, &files);
 
     let direct_imports: Vec<String> = forward
         .get(&target_rel)
@@ -1057,7 +1119,7 @@ pub fn ox_related_files(
 // Structural File Outline (`ox_outline`, inspired by Zed)
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct OutlineResult {
     pub path: String,
@@ -1067,6 +1129,25 @@ pub struct OutlineResult {
     pub outline_bytes: usize,
     pub saved_pct: f32,
     pub outline: String,
+    #[serde(default)]
+    pub cached: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedOutline {
+    fingerprint: String,
+    result: OutlineResult,
+}
+
+fn outline_cache_file_path(abs_path: &Path) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_update(h, abs_path.to_string_lossy().as_bytes());
+    Some(
+        base.join("kova-agent")
+            .join("ox-ctx")
+            .join(format!("outline-{h:016x}.json")),
+    )
 }
 
 fn is_outline_line(trimmed: &str, ext: &str) -> bool {
@@ -1111,6 +1192,19 @@ pub fn ox_outline(path: String, repo_cwd: Option<String>) -> Result<OutlineResul
     if !abs.starts_with(&root) || !abs.is_file() {
         return Err("outline path escapes repository root".to_string());
     }
+    let fingerprint = compute_files_fingerprint(std::slice::from_ref(&abs));
+    let cache_path = outline_cache_file_path(&abs);
+    if let Some(ref cp) = cache_path {
+        if let Ok(raw_cache) = fs::read_to_string(cp) {
+            if let Ok(entry) = serde_json::from_str::<CachedOutline>(&raw_cache) {
+                if entry.fingerprint == fingerprint {
+                    let mut hit = entry.result;
+                    hit.cached = true;
+                    return Ok(hit);
+                }
+            }
+        }
+    }
     let raw = fs::read_to_string(&abs).map_err(|e| format!("outline read failed: {e}"))?;
     let ext = abs
         .extension()
@@ -1138,7 +1232,7 @@ pub fn ox_outline(path: String, repo_cwd: Option<String>) -> Result<OutlineResul
     } else {
         0.0
     };
-    Ok(OutlineResult {
+    let result = OutlineResult {
         path: trimmed.replace('\\', "/"),
         total_lines,
         outline_lines: out_lines.len(),
@@ -1146,7 +1240,30 @@ pub fn ox_outline(path: String, repo_cwd: Option<String>) -> Result<OutlineResul
         outline_bytes,
         saved_pct,
         outline,
-    })
+        cached: false,
+    };
+    if let Some(ref cp) = cache_path {
+        if let Some(parent) = cp.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let entry = CachedOutline {
+                    fingerprint,
+                    result: result.clone(),
+                };
+                if let Ok(bytes) = serde_json::to_vec(&entry) {
+                    let tmp = cp.with_extension(format!("outline-tmp-{}", std::process::id()));
+                    if let Ok(mut f) = File::create(&tmp) {
+                        if f.write_all(&bytes).is_ok() {
+                            drop(f);
+                            let _ = fs::rename(&tmp, cp);
+                        } else {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1724,6 +1841,70 @@ mod tests {
         if let Some(cp) = sym_cache_file_path(&fs::canonicalize(&dir).unwrap()) {
             let _ = fs::remove_file(cp);
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_cache_hits_and_invalidates_on_change() {
+        let dir = std::env::temp_dir().join(format!("kova-outline-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("mod.rs");
+        fs::write(&file, "pub fn one() {}\n").expect("write");
+
+        let first = ox_outline("mod.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("first outline");
+        assert!(!first.cached);
+        assert!(first.outline.contains("pub fn one()"));
+
+        let second = ox_outline("mod.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("second outline");
+        assert!(second.cached);
+        assert_eq!(second.outline, first.outline);
+
+        fs::write(&file, "pub fn one() {}\npub fn two() {}\n").expect("rewrite");
+        let third = ox_outline("mod.rs".to_string(), Some(dir.to_string_lossy().to_string()))
+            .expect("third outline");
+        assert!(!third.cached);
+        assert!(third.outline.contains("pub fn two()"));
+
+        if let Some(cp) = outline_cache_file_path(&fs::canonicalize(&file).unwrap()) {
+            let _ = fs::remove_file(cp);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn related_files_writes_and_reuses_import_graph_cache() {
+        let dir = std::env::temp_dir().join(format!("kova-graph-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("mkdir");
+        fs::write(dir.join("src/util.rs"), "pub fn help() {}\n").expect("util");
+        fs::write(
+            dir.join("src/main.rs"),
+            "use crate::util::help;\npub fn main() { help(); }\n",
+        )
+        .expect("main");
+
+        let first = ox_related_files(
+            "src/main.rs".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some(1),
+        )
+        .expect("first related");
+        assert!(first.imports.contains(&"src/util.rs".to_string()));
+        let cp = graph_cache_file_path(&fs::canonicalize(&dir).unwrap()).expect("cache path");
+        assert!(cp.exists(), "import graph cache should be written");
+
+        let second = ox_related_files(
+            "src/util.rs".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some(1),
+        )
+        .expect("second related");
+        assert!(second.imported_by.contains(&"src/main.rs".to_string()));
+
+        let _ = fs::remove_file(cp);
         let _ = fs::remove_dir_all(&dir);
     }
 

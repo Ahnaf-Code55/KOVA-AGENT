@@ -1,8 +1,9 @@
 //! Normalized LSP-style Compiler Diagnostics Runner.
 //!
 //! Runs lightweight local toolchain checks (`cargo check --message-format=short`,
-//! `tsc --noEmit`) inside `repo_cwd` and parses line-accurate diagnostics into a
-//! uniform JSON shape so agents fix real compiler errors instead of guessing.
+//! `tsc --noEmit`, `ruff check --output-format concise`, `pyright --outputjson`)
+//! inside `repo_cwd` and parses line-accurate diagnostics into a uniform JSON
+//! shape so agents fix real compiler errors instead of guessing.
 
 use serde::Serialize;
 use std::fs;
@@ -154,12 +155,217 @@ fn run_tsc_diag(root: &Path) -> Option<(bool, Vec<LspDiagnostic>)> {
     Some((out.status.success(), parse_tsc_output(&combined)))
 }
 
-/// Runs available local compiler checks (`rust`, `ts`, or `all`) and returns
-/// normalized line-accurate diagnostics (capped at 60 items).
+/// Parses `ruff check --output-format concise` lines:
+/// `evals/run.py:12:5: F821 Undefined name 'foo'`
+pub fn parse_ruff_concise(output: &str) -> Vec<LspDiagnostic> {
+    let mut hits = Vec::new();
+    for line in output.lines() {
+        let t = line.trim();
+        let mut parts = t.splitn(4, ':');
+        let Some(file) = parts.next() else { continue };
+        let Some(ln_str) = parts.next() else { continue };
+        let Some(col_str) = parts.next() else { continue };
+        let Some(msg) = parts.next() else { continue };
+        let Ok(line_no) = ln_str.trim().parse::<usize>() else {
+            continue;
+        };
+        let Ok(col_no) = col_str.trim().parse::<usize>() else {
+            continue;
+        };
+        let msg_trim = msg.trim();
+        if msg_trim.is_empty() {
+            continue;
+        }
+        let code = msg_trim.split_whitespace().next().unwrap_or("");
+        let severity = if matches!(code, "E999" | "F821" | "F822" | "F823")
+            || msg_trim.contains("invalid-syntax")
+            || msg_trim.contains("SyntaxError")
+        {
+            "error"
+        } else {
+            "warning"
+        };
+        hits.push(LspDiagnostic {
+            file: file.trim().replace('\\', "/"),
+            line: line_no,
+            column: col_no,
+            severity: severity.to_string(),
+            message: msg_trim.chars().take(240).collect(),
+            source: "ruff".to_string(),
+        });
+        if hits.len() >= MAX_DIAGNOSTICS {
+            break;
+        }
+    }
+    hits
+}
+
+/// Parses `pyright --outputjson` stdout into normalized diagnostics.
+pub fn parse_pyright_json(output: &str) -> Vec<LspDiagnostic> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(output) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.get("generalDiagnostics").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    for item in arr {
+        let file = item
+            .get("file")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .replace('\\', "/");
+        let start = item.get("range").and_then(|r| r.get("start"));
+        let line_no = start
+            .and_then(|s| s.get("line"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize + 1)
+            .unwrap_or(1);
+        let col_no = start
+            .and_then(|s| s.get("character"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize + 1)
+            .unwrap_or(1);
+        let sev_raw = item
+            .get("severity")
+            .and_then(|v| v.as_str())
+            .unwrap_or("warning");
+        let severity = if sev_raw.eq_ignore_ascii_case("error") {
+            "error"
+        } else {
+            "warning"
+        };
+        let message = item
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(240)
+            .collect::<String>();
+        if file.is_empty() || message.is_empty() {
+            continue;
+        }
+        hits.push(LspDiagnostic {
+            file,
+            line: line_no,
+            column: col_no,
+            severity: severity.to_string(),
+            message,
+            source: "pyright".to_string(),
+        });
+        if hits.len() >= MAX_DIAGNOSTICS {
+            break;
+        }
+    }
+    hits
+}
+
+/// Fast zero-subprocess parser that extracts structured diagnostics from a
+/// captured compiler/linter error excerpt (rustc, tsc, ruff, or pyright JSON).
+pub fn parse_error_excerpt(raw: &str) -> Vec<LspDiagnostic> {
+    let mut out = parse_cargo_short(raw);
+    if out.is_empty() {
+        out = parse_tsc_output(raw);
+    }
+    if out.is_empty() && raw.trim_start().starts_with('{') {
+        out = parse_pyright_json(raw);
+    }
+    if out.is_empty() {
+        out = parse_ruff_concise(raw);
+    }
+    out.truncate(MAX_DIAGNOSTICS);
+    out
+}
+
+/// Filters diagnostics by optional relative file substring and severity (`error` | `warning` | `all`).
+pub fn filter_diagnostics(
+    diags: Vec<LspDiagnostic>,
+    file_filter: Option<&str>,
+    severity_filter: Option<&str>,
+) -> Vec<LspDiagnostic> {
+    let file_q = file_filter
+        .map(|s| s.trim().replace('\\', "/").to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let sev_q = severity_filter
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    diags
+        .into_iter()
+        .filter(|d| {
+            let file_ok = file_q
+                .as_deref()
+                .is_none_or(|q| d.file.to_ascii_lowercase().contains(q));
+            let sev_ok = sev_q
+                .as_deref()
+                .is_none_or(|s| d.severity.eq_ignore_ascii_case(s));
+            file_ok && sev_ok
+        })
+        .collect()
+}
+
+fn has_python_files(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if matches!(name, ".git" | "node_modules" | "target" | "dist" | "__pycache__") {
+            continue;
+        }
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("py") {
+            return true;
+        }
+        if path.is_dir() {
+            if let Ok(sub) = fs::read_dir(&path) {
+                if sub
+                    .filter_map(|e| e.ok())
+                    .any(|s| s.path().extension().and_then(|e| e.to_str()) == Some("py"))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn run_python_diag(root: &Path) -> Option<(String, bool, Vec<LspDiagnostic>)> {
+    if !has_python_files(root) {
+        return None;
+    }
+    if let Ok(out) = Command::new("ruff")
+        .args(["check", "--output-format", "concise", "."])
+        .current_dir(root)
+        .output()
+    {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return Some(("ruff".to_string(), out.status.success(), parse_ruff_concise(&combined)));
+    }
+    if let Ok(out) = Command::new("pyright")
+        .args(["--outputjson"])
+        .current_dir(root)
+        .output()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Some(("pyright".to_string(), out.status.success(), parse_pyright_json(&stdout)));
+    }
+    None
+}
+
+/// Runs available local compiler checks (`rust`, `ts`, `python`, or `all`) and
+/// returns normalized line-accurate diagnostics (capped at 60 items).
 #[tauri::command]
 pub fn harness_lsp_diagnostics(
     repo_cwd: Option<String>,
     lang: Option<String>,
+    file_filter: Option<String>,
+    severity_filter: Option<String>,
 ) -> Result<LspDiagnosticsReport, String> {
     let root = match repo_cwd {
         Some(ref raw) if !raw.trim().is_empty() => {
@@ -200,7 +406,24 @@ pub fn harness_lsp_diagnostics(
             None => tools_skipped.push("tsc".to_string()),
         }
     }
+    if mode == "all" || mode == "py" || mode == "python" {
+        match run_python_diag(&root) {
+            Some((tool, ok, mut diags)) => {
+                tools_run.push(tool);
+                if !ok {
+                    all_ok = false;
+                }
+                diagnostics.append(&mut diags);
+            }
+            None => tools_skipped.push("python".to_string()),
+        }
+    }
 
+    let mut diagnostics = filter_diagnostics(
+        diagnostics,
+        file_filter.as_deref(),
+        severity_filter.as_deref(),
+    );
     diagnostics.truncate(MAX_DIAGNOSTICS);
     let error_count = diagnostics.iter().filter(|d| d.severity == "error").count();
     let warning_count = diagnostics.iter().filter(|d| d.severity == "warning").count();
@@ -239,5 +462,29 @@ mod tests {
         assert_eq!(td[0].line, 18);
         assert_eq!(td[0].column, 4);
         assert_eq!(td[0].source, "tsc");
+    }
+
+    #[test]
+    fn parses_ruff_pyright_and_filters_by_file_and_severity() {
+        let ruff = "evals/check.py:12:5: F821 Undefined name `foo`\n\
+                    evals/check.py:20:1: E501 Line too long\n";
+        let rd = parse_ruff_concise(ruff);
+        assert_eq!(rd.len(), 2);
+        assert_eq!(rd[0].severity, "error");
+        assert_eq!(rd[0].source, "ruff");
+        assert_eq!(rd[1].severity, "warning");
+
+        let pyright = r#"{"generalDiagnostics":[{"file":"scripts/bot.py","severity":"error","message":"Cannot assign int to str","range":{"start":{"line":4,"character":2}}}]}"#;
+        let pd = parse_pyright_json(pyright);
+        assert_eq!(pd.len(), 1);
+        assert_eq!(pd[0].line, 5);
+        assert_eq!(pd[0].column, 3);
+        assert_eq!(pd[0].source, "pyright");
+
+        let excerpt = parse_error_excerpt(ruff);
+        assert_eq!(excerpt.len(), 2);
+        let errors_only = filter_diagnostics(excerpt, Some("check.py"), Some("error"));
+        assert_eq!(errors_only.len(), 1);
+        assert_eq!(errors_only[0].line, 12);
     }
 }

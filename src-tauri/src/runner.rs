@@ -25,6 +25,17 @@ pub struct RunnerFinishResult {
     pub handoff: HandoffPacket,
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryHandoffPacket {
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub recommended_model: Option<String>,
+    pub reflection_lessons: Vec<String>,
+    pub diagnostics: Vec<crate::lsp_diag::LspDiagnostic>,
+    pub summary: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerRetryPlan {
@@ -34,10 +45,59 @@ pub struct RunnerRetryPlan {
     pub reason: String,
     pub reflections: Vec<crate::governor::ReflectionEntry>,
     pub route: Option<crate::router::RouteDecision>,
+    pub handoff_packet: RetryHandoffPacket,
+}
+
+fn build_retry_handoff_packet(
+    attempt: u32,
+    max_attempts: u32,
+    reason: &str,
+    recommended_model: Option<String>,
+    reflections: &[crate::governor::ReflectionEntry],
+    mut diagnostics: Vec<crate::lsp_diag::LspDiagnostic>,
+) -> RetryHandoffPacket {
+    // Surface errors before warnings and cap packet size to protect context budget.
+    diagnostics.sort_by_key(|d| if d.severity == "error" { 0 } else { 1 });
+    diagnostics.truncate(10);
+    let reflection_lessons: Vec<String> = reflections
+        .iter()
+        .take(5)
+        .map(|r| format!("[{}] {}", r.domain, r.lesson))
+        .collect();
+    let mut lines = vec![format!(
+        "Retry attempt {attempt}/{max_attempts}: {reason}"
+    )];
+    if let Some(ref model) = recommended_model {
+        lines.push(format!("Recommended model: {model}"));
+    }
+    if !diagnostics.is_empty() {
+        lines.push("Compiler diagnostics:".to_string());
+        for d in &diagnostics {
+            lines.push(format!(
+                "- {}:{}:{} [{}] {}",
+                d.file, d.line, d.column, d.severity, d.message
+            ));
+        }
+    }
+    if !reflection_lessons.is_empty() {
+        lines.push("Relevant past reflections (BM25):".to_string());
+        for lesson in &reflection_lessons {
+            lines.push(format!("- {lesson}"));
+        }
+    }
+    RetryHandoffPacket {
+        attempt,
+        max_attempts,
+        recommended_model,
+        reflection_lessons,
+        diagnostics,
+        summary: lines.join("\n"),
+    }
 }
 
 /// Self-healing retry planner connecting breaker state, budget guard,
-/// ranked Harness² reflections, and smart model-router escalation.
+/// BM25-ranked Harness² reflections, parsed compiler errors, and smart
+/// model-router escalation into a structured retry handoff packet.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn runner_retry_plan(
@@ -49,40 +109,73 @@ pub fn runner_retry_plan(
     used_turns: i64,
     used_minutes: f64,
     used_cost_usd: f64,
+    last_error: Option<String>,
+    repo_cwd: Option<String>,
+    include_diagnostics: Option<bool>,
 ) -> Result<RunnerRetryPlan, String> {
     let cap = max_attempts.unwrap_or(3).clamp(1, 5);
+    let search_query = match last_error.as_deref() {
+        Some(err) if !err.trim().is_empty() => format!("{prompt}\n{err}"),
+        _ => prompt.clone(),
+    };
     let reflections =
-        crate::governor::search_reflections_internal(Some(&prompt), domain.as_deref(), 5)?;
+        crate::governor::search_reflections_internal(Some(&search_query), domain.as_deref(), 5)?;
+    let mut diagnostics = last_error
+        .as_deref()
+        .map(crate::lsp_diag::parse_error_excerpt)
+        .unwrap_or_default();
+    if include_diagnostics.unwrap_or(false) && diagnostics.is_empty() {
+        if let Some(ref cwd) = repo_cwd {
+            if let Ok(report) =
+                crate::lsp_diag::harness_lsp_diagnostics(Some(cwd.clone()), None, None, None)
+            {
+                diagnostics = report.diagnostics;
+            }
+        }
+    }
+
     let budget = crate::governor::harness_budget_check(used_turns, used_minutes, used_cost_usd)?;
     let open = crate::governor::open_breaker_ids();
     if open.iter().any(|id| id == &agent_id) {
+        let reason = format!("circuit breaker open for agent '{agent_id}'");
+        let handoff_packet =
+            build_retry_handoff_packet(attempt, cap, &reason, None, &reflections, diagnostics);
         return Ok(RunnerRetryPlan {
             should_retry: false,
             attempt,
             max_attempts: cap,
-            reason: format!("circuit breaker open for agent '{agent_id}'"),
+            reason,
             reflections,
             route: None,
+            handoff_packet,
         });
     }
     if attempt >= cap {
+        let reason = format!("max retry attempts ({cap}) reached");
+        let handoff_packet =
+            build_retry_handoff_packet(attempt, cap, &reason, None, &reflections, diagnostics);
         return Ok(RunnerRetryPlan {
             should_retry: false,
             attempt,
             max_attempts: cap,
-            reason: format!("max retry attempts ({cap}) reached"),
+            reason,
             reflections,
             route: None,
+            handoff_packet,
         });
     }
     if !budget.allowed {
+        let reason = budget.reason;
+        let handoff_packet =
+            build_retry_handoff_packet(attempt, cap, &reason, None, &reflections, diagnostics);
         return Ok(RunnerRetryPlan {
             should_retry: false,
             attempt,
             max_attempts: cap,
-            reason: budget.reason,
+            reason,
             reflections,
             route: None,
+            handoff_packet,
         });
     }
     let cfg = crate::router::load_router_config_internal()?;
@@ -99,13 +192,23 @@ pub fn runner_retry_plan(
         budget.status,
         &open,
     )?;
+    let next_attempt = attempt + 1;
+    let handoff_packet = build_retry_handoff_packet(
+        next_attempt,
+        cap,
+        &route.reason,
+        Some(route.selected.id.clone()),
+        &reflections,
+        diagnostics,
+    );
     Ok(RunnerRetryPlan {
         should_retry: true,
-        attempt: attempt + 1,
+        attempt: next_attempt,
         max_attempts: cap,
         reason: route.reason.clone(),
         reflections,
         route: Some(route),
+        handoff_packet,
     })
 }
 
@@ -238,5 +341,35 @@ mod tests {
         let fv = serde_json::to_value(&finish).expect("serialize finish");
         assert_eq!(fv["verified"], true);
         assert_eq!(fv["handoff"]["verifyStatus"], "passed");
+    }
+
+    #[test]
+    fn retry_handoff_packet_prioritizes_errors_and_attaches_reflections() {
+        let diags = crate::lsp_diag::parse_cargo_short(
+            "src/a.rs:1:1: warning: unused import\n\
+             src/b.rs:12:4: error[E0425]: cannot find value `x`\n",
+        );
+        let refs = vec![crate::governor::ReflectionEntry {
+            id: "r1".to_string(),
+            task_id: "t1".to_string(),
+            agent_id: "a1".to_string(),
+            domain: "rust".to_string(),
+            outcome: "fixed".to_string(),
+            lesson: "Import symbol x from util module".to_string(),
+            created_at: 1,
+        }];
+        let pkt = build_retry_handoff_packet(
+            2,
+            3,
+            "escalated to frontier",
+            Some("claude-sonnet".to_string()),
+            &refs,
+            diags,
+        );
+        assert_eq!(pkt.diagnostics[0].severity, "error");
+        assert_eq!(pkt.reflection_lessons.len(), 1);
+        assert!(pkt.summary.contains("error[E0425]"));
+        assert!(pkt.summary.contains("[rust] Import symbol x"));
+        assert!(pkt.summary.contains("claude-sonnet"));
     }
 }

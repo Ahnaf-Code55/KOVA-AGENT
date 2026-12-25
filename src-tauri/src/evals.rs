@@ -220,6 +220,9 @@ pub struct ContextBenchmark {
     pub trim_saved_pct: f32,
     pub outline_bytes: usize,
     pub outline_saved_pct: f32,
+    pub outline_first_call_ms: u64,
+    pub outline_cached_call_ms: u64,
+    pub outline_second_call_was_cached: bool,
     pub discovered_context_files: usize,
 }
 
@@ -249,14 +252,35 @@ pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchm
     );
     let trim = ox_trim_output(noisy, Some(25));
 
-    // Measure outline savings on the first file shown in the PageRank repo map (if present).
-    let (outline_bytes, outline_saved_pct) = first
+    // Measure cold vs cached outline latency and savings on the top PageRank file.
+    let top_file = first
         .map
         .lines()
         .find(|line| !line.starts_with(' ') && !line.trim().is_empty())
-        .and_then(|rel| crate::context::ox_outline(rel.trim().to_string(), Some(dir_str.clone())).ok())
-        .map(|o| (o.outline_bytes, o.saved_pct))
-        .unwrap_or((0, 0.0));
+        .map(|rel| rel.trim().to_string());
+    let (
+        outline_bytes,
+        outline_saved_pct,
+        outline_first_call_ms,
+        outline_cached_call_ms,
+        outline_second_call_was_cached,
+    ) = if let Some(rel) = top_file {
+        let to0 = Instant::now();
+        let o1 = crate::context::ox_outline(rel.clone(), Some(dir_str.clone())).ok();
+        let o_cold = to0.elapsed().as_millis() as u64;
+        let to1 = Instant::now();
+        let o2 = crate::context::ox_outline(rel, Some(dir_str.clone())).ok();
+        let o_warm = to1.elapsed().as_millis() as u64;
+        (
+            o1.as_ref().map(|o| o.outline_bytes).unwrap_or(0),
+            o1.as_ref().map(|o| o.saved_pct).unwrap_or(0.0),
+            o_cold,
+            o_warm,
+            o2.map(|o| o.cached).unwrap_or(false),
+        )
+    } else {
+        (0, 0.0, 0, 0, false)
+    };
 
     let discovered_context_files = crate::context::ox_discover_context(Some(dir_str.clone()))
         .map(|d| d.files.len())
@@ -272,6 +296,9 @@ pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchm
         trim_saved_pct: trim.saved_pct,
         outline_bytes,
         outline_saved_pct,
+        outline_first_call_ms,
+        outline_cached_call_ms,
+        outline_second_call_was_cached,
         discovered_context_files,
     })
 }
