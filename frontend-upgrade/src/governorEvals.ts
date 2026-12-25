@@ -268,3 +268,182 @@ export function createRequestGate(): RequestGate {
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Smart Model Router types + validators
+// ---------------------------------------------------------------------------
+
+export type RouteTier = 'fast' | 'balanced' | 'frontier';
+
+export type RouteConfig = {
+  tier: RouteTier;
+  priority: number;
+  enabled: boolean;
+  secretName?: string;
+};
+
+export type RouterConfig = {
+  routes: Record<string, RouteConfig>;
+};
+
+export type RouterSelectResult = {
+  selectedRoute: string;
+  fallbackChain: string[];
+  skippedProviders: string[];
+  escalated: boolean;
+  reason: string;
+};
+
+export type RouterEstimateResult = {
+  model: string;
+  route: string;
+  tier: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+};
+
+export type AgentCard = {
+  agentId: string;
+  skills: string[];
+  healthy: boolean;
+  currentLoad: number;
+};
+
+export type AgentCardMatchResult = {
+  skill: string;
+  winningAgent: string | null;
+  candidates: AgentCard[];
+  reason: string;
+};
+
+function isRouteTier(value: unknown): value is RouteTier {
+  return value === 'fast' || value === 'balanced' || value === 'frontier';
+}
+
+export function isRouteConfig(value: unknown): value is RouteConfig {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return isRouteTier(r.tier) &&
+    typeof r.priority === 'number' &&
+    Number.isFinite(r.priority) &&
+    r.priority >= 0 &&
+    typeof r.enabled === 'boolean' &&
+    (r.secretName === undefined || r.secretName === null || typeof r.secretName === 'string');
+}
+
+export function isRouterConfig(value: unknown): value is RouterConfig {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  const routes = r.routes;
+  if (!routes || typeof routes !== 'object' || Array.isArray(routes)) return false;
+  const routeMap = routes as Record<string, unknown>;
+  for (const [, v] of Object.entries(routeMap)) {
+    if (!isRouteConfig(v)) return false;
+  }
+  return true;
+}
+
+export function isRouterSelectResult(value: unknown): value is RouterSelectResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.selectedRoute === 'string' &&
+    Array.isArray(r.fallbackChain) && r.fallbackChain.every((x: unknown) => typeof x === 'string') &&
+    Array.isArray(r.skippedProviders) && r.skippedProviders.every((x: unknown) => typeof x === 'string') &&
+    typeof r.escalated === 'boolean' &&
+    typeof r.reason === 'string';
+}
+
+export function isRouterEstimateResult(value: unknown): value is RouterEstimateResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.model === 'string' &&
+    typeof r.route === 'string' &&
+    typeof r.tier === 'string' &&
+    typeof r.inputTokens === 'number' && Number.isFinite(r.inputTokens) && r.inputTokens >= 0 &&
+    typeof r.outputTokens === 'number' && Number.isFinite(r.outputTokens) && r.outputTokens >= 0 &&
+    typeof r.estimatedCostUsd === 'number' && Number.isFinite(r.estimatedCostUsd) && r.estimatedCostUsd >= 0;
+}
+
+export function isAgentCard(value: unknown): value is AgentCard {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const c = value as Record<string, unknown>;
+  return typeof c.agentId === 'string' &&
+    Array.isArray(c.skills) && c.skills.every((x: unknown) => typeof x === 'string') &&
+    typeof c.healthy === 'boolean' &&
+    typeof c.currentLoad === 'number' && Number.isFinite(c.currentLoad) && c.currentLoad >= 0;
+}
+
+export function isAgentCardMatchResult(value: unknown): value is AgentCardMatchResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.skill === 'string' &&
+    (r.winningAgent === null || typeof r.winningAgent === 'string') &&
+    Array.isArray(r.candidates) && r.candidates.every(isAgentCard) &&
+    typeof r.reason === 'string';
+}
+
+export function parseRouterConfig(value: unknown): RouterConfig {
+  if (!isRouterConfig(value)) throw new Error('Malformed router config response.');
+  return value as RouterConfig;
+}
+
+export function parseRouterSelectResult(value: unknown): RouterSelectResult {
+  if (!isRouterSelectResult(value)) throw new Error('Malformed router select result.');
+  return value as RouterSelectResult;
+}
+
+export function parseRouterEstimateResult(value: unknown): RouterEstimateResult {
+  if (!isRouterEstimateResult(value)) throw new Error('Malformed router estimate result.');
+  return value as RouterEstimateResult;
+}
+
+export function parseAgentCardMatchResult(value: unknown): AgentCardMatchResult {
+  if (!isAgentCardMatchResult(value)) throw new Error('Malformed agent card match result.');
+  return value as AgentCardMatchResult;
+}
+
+// ---------------------------------------------------------------------------
+// Retry plan types + validators
+// ---------------------------------------------------------------------------
+
+export type RetryPlanStep = {
+  attempt: number;
+  route: string;
+  action: string;
+  reason: string;
+};
+
+export type RunnerRetryPlanResult = {
+  taskId: string;
+  retryRecommended: boolean;
+  maxAttempts: number;
+  plan: RetryPlanStep[];
+  topReflections: string[];
+  escalatedRoute: string | null;
+};
+
+export function isRetryPlanStep(value: unknown): value is RetryPlanStep {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.attempt === 'number' && Number.isFinite(r.attempt) && r.attempt >= 0 &&
+    typeof r.route === 'string' &&
+    typeof r.action === 'string' &&
+    typeof r.reason === 'string';
+}
+
+export function isRunnerRetryPlanResult(value: unknown): value is RunnerRetryPlanResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.taskId === 'string' &&
+    typeof r.retryRecommended === 'boolean' &&
+    typeof r.maxAttempts === 'number' && Number.isFinite(r.maxAttempts) && r.maxAttempts >= 0 &&
+    Array.isArray(r.plan) && r.plan.every(isRetryPlanStep) &&
+    Array.isArray(r.topReflections) && r.topReflections.every((x: unknown) => typeof x === 'string') &&
+    (r.escalatedRoute === null || typeof r.escalatedRoute === 'string');
+}
+
+export function parseRunnerRetryPlanResult(value: unknown): RunnerRetryPlanResult {
+  if (!isRunnerRetryPlanResult(value)) throw new Error('Malformed runner retry plan result.');
+  return value as RunnerRetryPlanResult;
+}
