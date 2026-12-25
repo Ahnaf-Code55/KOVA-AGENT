@@ -159,25 +159,95 @@ pub fn parse_natural_schedule(input: &str) -> Result<ParsedSchedule, String> {
     ))
 }
 
+/// Converts Unix days since `1970-01-01` (Thursday = 3) into UTC weekday
+/// index where `Monday = 0 .. Sunday = 6`.
+fn days_to_weekday(days_since_epoch: u64) -> u64 {
+    (days_since_epoch + 3) % 7
+}
+
+fn weekday_to_index(day: &str) -> Option<u64> {
+    match day {
+        "monday" => Some(0),
+        "tuesday" => Some(1),
+        "wednesday" => Some(2),
+        "thursday" => Some(3),
+        "friday" => Some(4),
+        "saturday" => Some(5),
+        "sunday" => Some(6),
+        _ => None,
+    }
+}
+
 /// Deterministic next-run epoch ms estimate (UTC).
+/// - `weekdays` advances past Saturday/Sunday.
+/// - `weekly` jumps to the next actual requested weekday at `HH:MM` UTC.
 pub fn next_run_epoch_ms(sched: &ParsedSchedule, now_ms: u64) -> u64 {
+    let day_ms = 86_400_000u64;
+    let time_offset =
+        (sched.hour.unwrap_or(9) as u64 * 3600 + sched.minute.unwrap_or(0) as u64 * 60) * 1000;
+    let day_index = now_ms / day_ms;
+    let day_start = day_index * day_ms;
+
     match sched.kind.as_str() {
         "interval" => now_ms.saturating_add(sched.interval_secs.unwrap_or(900) * 1000),
-        "daily" | "weekdays" => {
-            let day_ms = 86_400_000u64;
-            let day_start = (now_ms / day_ms) * day_ms;
-            let target_offset =
-                (sched.hour.unwrap_or(9) as u64 * 3600 + sched.minute.unwrap_or(0) as u64 * 60)
-                    * 1000;
-            let mut next = day_start + target_offset;
+        "daily" => {
+            let mut next = day_start.saturating_add(time_offset);
             if next <= now_ms {
                 next = next.saturating_add(day_ms);
             }
             next
         }
-        "weekly" => now_ms.saturating_add(7 * 86_400_000),
+        "weekdays" => {
+            let mut next_day = day_index;
+            let mut next = day_start.saturating_add(time_offset);
+            if next <= now_ms {
+                next_day += 1;
+                next = next.saturating_add(day_ms);
+            }
+            while days_to_weekday(next_day) >= 5 {
+                next_day += 1;
+                next = next.saturating_add(day_ms);
+            }
+            next
+        }
+        "weekly" => {
+            let target_wd = sched
+                .weekday
+                .as_deref()
+                .and_then(weekday_to_index)
+                .unwrap_or(0);
+            let cur_wd = days_to_weekday(day_index);
+            let offset_days = (target_wd + 7 - cur_wd) % 7;
+            let mut next = day_start
+                .saturating_add(offset_days * day_ms)
+                .saturating_add(time_offset);
+            if next <= now_ms {
+                next = next.saturating_add(7 * day_ms);
+            }
+            next
+        }
         _ => now_ms.saturating_add(900_000),
     }
+}
+
+/// Returns all unpaused missions whose `next_run_ms <= now_ms`.
+/// When `advance` is `true`, advances each due mission to its next future run.
+pub fn collect_due_missions(
+    items: &mut [ScheduledMission],
+    now_ms: u64,
+    advance: bool,
+) -> Vec<ScheduledMission> {
+    let mut due = Vec::new();
+    for m in items.iter_mut() {
+        if !m.paused && m.next_run_ms <= now_ms {
+            due.push(m.clone());
+            if advance {
+                m.next_run_ms = next_run_epoch_ms(&m.schedule, now_ms);
+                m.updated_at = now_ms;
+            }
+        }
+    }
+    due
 }
 
 fn valid_id(id: &str) -> bool {
@@ -288,6 +358,25 @@ pub fn scheduler_toggle(
     Ok(updated)
 }
 
+/// Lists unpaused missions due at or before `now_ms` (defaults to current clock).
+/// When `advance` is `true`, updates each due mission's `nextRunMs` atomically.
+#[tauri::command]
+pub fn scheduler_due_missions(
+    lock: State<'_, SchedulerLock>,
+    now_ms: Option<u64>,
+    advance: Option<bool>,
+) -> Result<Vec<ScheduledMission>, String> {
+    let now = now_ms.unwrap_or_else(now_epoch_ms);
+    let should_advance = advance.unwrap_or(false);
+    let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let mut list = read_schedules()?;
+    let due = collect_due_missions(&mut list, now, should_advance);
+    if should_advance && !due.is_empty() {
+        write_schedules(&list)?;
+    }
+    Ok(due)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,12 +405,81 @@ mod tests {
 
     #[test]
     fn next_run_epoch_ms_advances_cleanly_in_future() {
+        let day_ms = 86_400_000u64;
         let s = parse_natural_schedule("every 15m").expect("15m");
         assert_eq!(next_run_epoch_ms(&s, 1_000), 901_000);
 
         let d = parse_natural_schedule("daily at 09:00").expect("daily");
-        let day_start = 86_400_000 * 100;
+        let day_start = day_ms * 100;
         assert!(next_run_epoch_ms(&d, day_start + 3_600_000) > day_start + 3_600_000);
-        assert!(next_run_epoch_ms(&d, day_start + 40_000_000) > day_start + 86_400_000);
+        assert!(next_run_epoch_ms(&d, day_start + 40_000_000) > day_start + day_ms);
+    }
+
+    #[test]
+    fn weekdays_skip_weekend_and_weekly_targets_exact_day() {
+        let day_ms = 86_400_000u64;
+        // Day 0 = Thursday 1970-01-01; day 1 = Friday; day 2 = Sat; day 3 = Sun; day 4 = Mon.
+        assert_eq!(days_to_weekday(0), 3);
+        assert_eq!(days_to_weekday(1), 4);
+        assert_eq!(days_to_weekday(2), 5);
+        assert_eq!(days_to_weekday(4), 0);
+
+        let wd = parse_natural_schedule("weekdays at 08:30").expect("weekdays");
+        let fri_after = day_ms + 10 * 3_600_000; // Friday 10:00 UTC
+        let next_wd = next_run_epoch_ms(&wd, fri_after);
+        assert_eq!(next_wd / day_ms, 4, "Friday 10:00 must jump to Monday (day 4)");
+        assert_eq!(next_wd % day_ms, (8 * 3600 + 30 * 60) * 1000);
+
+        let sat_early = 2 * day_ms + 3_600_000; // Saturday 01:00 UTC
+        assert_eq!(next_run_epoch_ms(&wd, sat_early) / day_ms, 4);
+
+        let wk_wed = parse_natural_schedule("weekly on wednesday 10:00").expect("weekly");
+        let thu_0900 = 9 * 3_600_000; // Thursday 09:00 UTC -> next Wed is day 6
+        assert_eq!(next_run_epoch_ms(&wk_wed, thu_0900) / day_ms, 6);
+        let thu_exact_wed = 6 * day_ms + 10 * 3_600_000; // Wed 10:00 exact -> +7 days (day 13)
+        assert_eq!(next_run_epoch_ms(&wk_wed, thu_exact_wed) / day_ms, 13);
+    }
+
+    #[test]
+    fn collect_due_missions_skips_paused_and_advances() {
+        let sched = parse_natural_schedule("every 15m").expect("15m");
+        let mut items = vec![
+            ScheduledMission {
+                id: "m1".to_string(),
+                name: "Due".to_string(),
+                prompt: "run".to_string(),
+                schedule: sched.clone(),
+                target: "notification".to_string(),
+                paused: false,
+                next_run_ms: 1_000,
+                updated_at: 0,
+            },
+            ScheduledMission {
+                id: "m2".to_string(),
+                name: "Paused".to_string(),
+                prompt: "skip".to_string(),
+                schedule: sched.clone(),
+                target: "notification".to_string(),
+                paused: true,
+                next_run_ms: 500,
+                updated_at: 0,
+            },
+            ScheduledMission {
+                id: "m3".to_string(),
+                name: "Future".to_string(),
+                prompt: "later".to_string(),
+                schedule: sched,
+                target: "job_queue".to_string(),
+                paused: false,
+                next_run_ms: 99_999,
+                updated_at: 0,
+            },
+        ];
+        let due = collect_due_missions(&mut items, 2_000, true);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "m1");
+        assert_eq!(items[0].next_run_ms, 902_000);
+        assert_eq!(items[1].next_run_ms, 500);
+        assert_eq!(items[2].next_run_ms, 99_999);
     }
 }
