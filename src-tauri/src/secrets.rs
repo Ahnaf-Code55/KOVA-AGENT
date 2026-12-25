@@ -350,6 +350,19 @@ pub fn secrets_list(lock: State<'_, SecretVaultLock>) -> Result<Vec<SecretMeta>,
     Ok(list_meta(map))
 }
 
+fn ensure_secret_absent_at(path: &Path, name: &str) -> Result<(), String> {
+    if read_vault(path)?.contains_key(name) {
+        return Err("Secret already exists; use a new key ID".to_string());
+    }
+    Ok(())
+}
+
+// Caller holds the vault lock across the check and write.
+pub(crate) fn write_new_secret_internal(name: &str, value: &str) -> Result<SecretMeta, String> {
+    ensure_secret_absent_at(&vault_path()?, name)?;
+    write_secret_internal(name, value)
+}
+
 pub(crate) fn write_secret_internal(name: &str, value: &str) -> Result<SecretMeta, String> {
     if !valid_secret_name(name) {
         return Err("Invalid secret name (use letters, digits, _, -, .)".to_string());
@@ -476,6 +489,24 @@ mod tests {
         let serialized = serde_json::to_string(&meta).expect("serialize meta");
         assert!(!serialized.contains("super-secret-value"));
 
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn new_secret_rejects_existing_or_unreadable_vault() {
+        let path = temp_vault_path("new-only");
+        assert!(ensure_secret_absent_at(&path, "room_key").is_ok());
+        let mut map = BTreeMap::new();
+        map.insert("room_key".to_string(), VaultEntry {
+            value: "existing".to_string(),
+            updated_at: 1,
+            storage: StorageKind::FileVault,
+        });
+        write_vault(&path, &map).unwrap();
+        assert!(ensure_secret_absent_at(&path, "room_key").is_err());
+        assert!(ensure_secret_absent_at(&path, "other_key").is_ok());
+        fs::write(&path, b"invalid json").unwrap();
+        assert!(ensure_secret_absent_at(&path, "other_key").is_err());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
