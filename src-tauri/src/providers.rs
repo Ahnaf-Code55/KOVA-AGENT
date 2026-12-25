@@ -601,19 +601,11 @@ fn cli_on_path(bin: &str) -> bool {
         return false;
     };
     std::env::split_paths(&path_var).any(|dir| {
-        let candidate = dir.join(&valid);
-        if candidate.is_file() {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            for ext in ["exe", "cmd", "bat"] {
-                if dir.join(format!("{valid}.{ext}")).is_file() {
-                    return true;
-                }
-            }
-        }
-        false
+        dir.join(&valid).is_file()
+            || cfg!(windows)
+                && ["exe", "cmd", "bat"]
+                    .iter()
+                    .any(|ext| dir.join(format!("{valid}.{ext}")).is_file())
     })
 }
 
