@@ -5,17 +5,34 @@ import {
   createRequestGate,
   formatEpochMs,
   isAgentBreaker,
+  isAgentCardMatchResult,
   isBudgetCheckResult,
   isCliStatus,
   isReflectionEntry,
+  isRouterEstimateResult,
+  isRouterSelectResult,
+  isRouterConfig,
+  isRunnerRetryPlanResult,
+  parseAgentCardMatchResult,
   parseBudgetConfig,
+  parseRouterConfig,
+  parseRouterEstimateResult,
+  parseRouterSelectResult,
+  parseRunnerRetryPlanResult,
 } from '../governorEvals';
 import type {
   AgentBreaker,
+  AgentCardMatchResult,
   BudgetCheckResult,
   BudgetConfig,
   CliStatus,
   ReflectionEntry,
+  RouteConfig,
+  RouteTier,
+  RouterConfig,
+  RouterEstimateResult,
+  RouterSelectResult,
+  RunnerRetryPlanResult,
 } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
@@ -60,11 +77,42 @@ export default function Governor() {
   const [reflectionNotice, setReflectionNotice] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
+  /* ---------- Smart Model Router state ---------- */
+  const [routerConfig, setRouterConfig] = useState<RouterConfig | null>(null);
+  const [routerLoading, setRouterLoading] = useState(false);
+  const [routerError, setRouterError] = useState('');
+  const [savingRouter, setSavingRouter] = useState(false);
+  const [routerEditMode, setRouterEditMode] = useState(false);
+  const [editedRoutes, setEditedRoutes] = useState<Record<string, RouteConfig>>({});
+
+  const [selectModel, setSelectModel] = useState('');
+  const [preferTier, setPreferTier] = useState('');
+  const [selectResult, setSelectResult] = useState<RouterSelectResult | null>(null);
+  const [selectingModel, setSelectingModel] = useState(false);
+
+  const [estimateModel, setEstimateModel] = useState('');
+  const [estimateRoute, setEstimateRoute] = useState('');
+  const [estimateInputTokens, setEstimateInputTokens] = useState('1000');
+  const [estimateOutputTokens, setEstimateOutputTokens] = useState('500');
+  const [estimateResult, setEstimateResult] = useState<RouterEstimateResult | null>(null);
+  const [estimatingCost, setEstimatingCost] = useState(false);
+
+  const [cardSkill, setCardSkill] = useState('');
+  const [cardResult, setCardResult] = useState<AgentCardMatchResult | null>(null);
+  const [matchingCard, setMatchingCard] = useState(false);
+
+  const [retryTaskId, setRetryTaskId] = useState('');
+  const [retryFailures, setRetryFailures] = useState('0');
+  const [retryLastError, setRetryLastError] = useState('');
+  const [retryPlan, setRetryPlan] = useState<RunnerRetryPlanResult | null>(null);
+  const [planningRetry, setPlanningRetry] = useState(false);
+
   const breakersGate = useRef(createRequestGate());
   const clisGate = useRef(createRequestGate());
   const budgetGate = useRef(createRequestGate());
   const budgetCheckGate = useRef(createRequestGate());
   const reflectionsGate = useRef(createRequestGate());
+  const routerGate = useRef(createRequestGate());
 
   function clearBudgetCheck() {
     budgetCheckGate.current.invalidate();
@@ -120,6 +168,25 @@ export default function Governor() {
     }
   }, [available]);
 
+  const loadRouterConfig = useCallback(async () => {
+    if (!available) return;
+    const token = routerGate.current.next();
+    setRouterLoading(true);
+    setRouterError('');
+    try {
+      const res = await invoke<unknown>('router_config_read');
+      if (!routerGate.current.isCurrent(token)) return;
+      if (!isRouterConfig(res)) throw new Error('Malformed router config response.');
+      setRouterConfig(res);
+      setEditedRoutes({ ...res.routes });
+    } catch (reason) {
+      if (!routerGate.current.isCurrent(token)) return;
+      setRouterError(String(reason));
+    } finally {
+      if (routerGate.current.isCurrent(token)) setRouterLoading(false);
+    }
+  }, [available]);
+
   const loadReflections = useCallback(async (query: string, domainFilter: string) => {
     if (!available) return;
     const token = reflectionsGate.current.next();
@@ -143,10 +210,10 @@ export default function Governor() {
 
   useEffect(() => {
     if (!available) return;
-    // Mount loads once. Filter inputs deliberately do not re-run these loaders.
     void loadBreakers();
     void loadClis();
     void loadBudget();
+    void loadRouterConfig();
     void loadReflections('', '');
     return () => {
       breakersGate.current.invalidate();
@@ -154,8 +221,9 @@ export default function Governor() {
       budgetGate.current.invalidate();
       budgetCheckGate.current.invalidate();
       reflectionsGate.current.invalidate();
+      routerGate.current.invalidate();
     };
-  }, [available, loadBreakers, loadClis, loadBudget, loadReflections]);
+  }, [available, loadBreakers, loadClis, loadBudget, loadRouterConfig, loadReflections]);
 
   async function refreshAll() {
     if (!available || refreshing) return;
@@ -166,6 +234,7 @@ export default function Governor() {
         loadBreakers(),
         loadClis(),
         loadBudget(),
+        loadRouterConfig(),
         loadReflections(searchQuery, searchDomain),
       ]);
     } finally {
@@ -208,7 +277,6 @@ export default function Governor() {
       if (!Number.isFinite(payload.maxCostUsd) || payload.maxCostUsd <= 0) {
         throw new Error('Max cost USD must be a positive number.');
       }
-      // Ignore any read or preflight check that started before this save.
       budgetGate.current.invalidate();
       clearBudgetCheck();
       await invoke('harness_budget_write', { payload });
@@ -281,16 +349,122 @@ export default function Governor() {
     }
   }
 
+  /* ---------- Smart Model Router handlers ---------- */
+
+  async function saveRouterConfig() {
+    if (!available || savingRouter) return;
+    setSavingRouter(true);
+    setRouterError('');
+    try {
+      const res = await invoke<unknown>('router_config_write', { routes: editedRoutes });
+      if (!isRouterConfig(res)) throw new Error('Malformed router config write response.');
+      setRouterConfig(res);
+      setRouterEditMode(false);
+      setEditedRoutes({ ...res.routes });
+      setRouterMessage('Route config saved.');
+    } catch (reason) {
+      setRouterError(String(reason));
+    } finally {
+      setSavingRouter(false);
+    }
+  }
+
+  const [routerMessage, setRouterMessage] = useState('');
+
+  async function runModelSelect(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || selectingModel) return;
+    setSelectingModel(true);
+    setSelectResult(null);
+    try {
+      const res = await invoke<unknown>('router_select_model', {
+        model: selectModel.trim() || null,
+        preferTier: preferTier.trim() || null,
+      });
+      if (!isRouterSelectResult(res)) throw new Error('Malformed model select response.');
+      setSelectResult(res);
+    } catch (reason) {
+      setRouterError(String(reason));
+    } finally {
+      setSelectingModel(false);
+    }
+  }
+
+  async function runCostEstimate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || estimatingCost) return;
+    setEstimatingCost(true);
+    setEstimateResult(null);
+    try {
+      const res = await invoke<unknown>('router_estimate_cost', {
+        model: estimateModel.trim() || null,
+        inputTokens: Number(estimateInputTokens) || 0,
+        outputTokens: Number(estimateOutputTokens) || 0,
+        route: estimateRoute.trim() || null,
+      });
+      if (!isRouterEstimateResult(res)) throw new Error('Malformed cost estimate response.');
+      setEstimateResult(res);
+    } catch (reason) {
+      setRouterError(String(reason));
+    } finally {
+      setEstimatingCost(false);
+    }
+  }
+
+  async function matchAgentCard(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || matchingCard) return;
+    setMatchingCard(true);
+    setCardResult(null);
+    try {
+      const res = await invoke<unknown>('harness_agent_card_match', {
+        skill: cardSkill.trim(),
+      });
+      if (!isAgentCardMatchResult(res)) throw new Error('Malformed agent card match response.');
+      setCardResult(res);
+    } catch (reason) {
+      setRouterError(String(reason));
+    } finally {
+      setMatchingCard(false);
+    }
+  }
+
+  async function planRetry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!available || planningRetry) return;
+    setPlanningRetry(true);
+    setRetryPlan(null);
+    try {
+      const res = await invoke<unknown>('runner_retry_plan', {
+        taskId: retryTaskId.trim(),
+        failureCount: Number(retryFailures) || 0,
+        lastError: retryLastError.trim() || null,
+      });
+      if (!isRunnerRetryPlanResult(res)) throw new Error('Malformed retry plan response.');
+      setRetryPlan(res);
+    } catch (reason) {
+      setRouterError(String(reason));
+    } finally {
+      setPlanningRetry(false);
+    }
+  }
+
   const turnsPct = budget.maxTurns > 0
     ? Math.min(100, Math.round(((Number(usedTurns) || 0) / budget.maxTurns) * 100))
     : 0;
+
+  const routeTiers: { id: RouteTier; label: string }[] = [
+    { id: 'fast', label: 'Fast' },
+    { id: 'balanced', label: 'Balanced' },
+    { id: 'frontier', label: 'Frontier' },
+  ];
 
   return <main className="kova-diagnostics kova-ops ops-v1">
     <header>
       <div>
         <span className="ops-eyebrow">Operations · Governance</span>
         <h1>Governor &amp; CLI readiness</h1>
-        <p>Circuit breakers, budget preflight limits, Harness² reflections, and local CLI availability.</p>
+        <p>Circuit breakers, budget preflight limits, Smart Model Router, Harness² agent cards, retry planner, and local CLI availability.</p>
       </div>
       <button type="button" className="ops-btn" disabled={!available || refreshing} onClick={() => void refreshAll()}>
         <Icon name="activity" size={15} />
@@ -298,7 +472,7 @@ export default function Governor() {
       </button>
     </header>
 
-    {!available ? <p role="status" className="ops-notice">Open the Tauri desktop app to inspect live harness breakers, budgets, and local CLIs.</p> : <>
+    {!available ? <p role="status" className="ops-notice">Open the Tauri desktop app to inspect live harness breakers, budgets, router config, and local CLIs.</p> : <>
       <section className="kova-ops-panel" aria-labelledby="gov-breakers-heading">
         <div className="kova-ops-head">
           <h2 id="gov-breakers-heading">Agent circuit breakers</h2>
@@ -425,6 +599,262 @@ export default function Governor() {
         </div>
       </section>
 
+      {/* ---------- Smart Model Router: config ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-router-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-router-heading">Smart Model Router</h2>
+          <span className="kova-ops-meta">{routerConfig ? Object.keys(routerConfig.routes).length : 0} routes</span>
+        </div>
+        {routerError && <div className="ops-alert" role="alert">
+          <span>{routerError}</span>
+          {routerMessage && <span className="ops-success" role="status">{routerMessage}</span>}
+          <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadRouterConfig()} disabled={routerLoading}>Retry router</button>
+        </div>}
+        {routerMessage && !routerError && <p className="ops-success" role="status">{routerMessage}</p>}
+        {routerLoading && !routerConfig ? <LoadingSkeleton label="Loading router config…" count={3} variant="card" />
+          : routerConfig ? (
+          <>
+            <div className="kova-ops-table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Route</th><th>Tier</th><th>Priority</th><th>Enabled</th><th>Vault secretName</th></tr>
+                </thead>
+                <tbody>
+                  {Object.entries(routerConfig.routes).map(([name, cfg]) => (
+                    <tr key={name}>
+                      <td>{name}</td>
+                      <td>{cfg.tier}</td>
+                      <td>{cfg.priority}</td>
+                      <td>{cfg.enabled ? 'Yes' : 'No'}</td>
+                      <td>{cfg.secretName ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="kova-ops-row">
+              <button type="button" className="ops-btn" disabled={savingRouter || routerEditMode} onClick={() => setRouterEditMode(true)}>
+                {routerEditMode ? 'Editing…' : 'Edit routes'}
+              </button>
+              <button type="button" className="ops-btn" disabled={savingRouter || !routerEditMode} onClick={() => void saveRouterConfig()}>
+                {savingRouter ? 'Saving…' : 'Save routes'}
+              </button>
+              <button type="button" className="ops-btn ops-btn--ghost" disabled={!routerEditMode} onClick={() => { setRouterEditMode(false); setEditedRoutes({ ...routerConfig!.routes }); }}>
+                Cancel
+              </button>
+            </div>
+            {routerEditMode && (
+              <div className="kova-ops-form">
+                {Object.entries(editedRoutes).map(([name, cfg]) => (
+                  <div key={name} className="kova-ops-fields">
+                    <div className="kova-ops-field">
+                      <label>{name} tier</label>
+                      <select value={cfg.tier} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], tier: e.target.value as RouteTier } }))}>
+                        {routeTiers.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+                      </select>
+                    </div>
+                    <div className="kova-ops-field">
+                      <label>{name} priority</label>
+                      <input type="number" min={0} value={cfg.priority} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], priority: Number(e.target.value) || 0 } }))} />
+                    </div>
+                    <div className="kova-ops-field">
+                      <label>{name} enabled</label>
+                      <input type="checkbox" checked={cfg.enabled} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], enabled: e.target.checked } }))} />
+                    </div>
+                    <div className="kova-ops-field">
+                      <label>{name} vault secretName</label>
+                      <input value={cfg.secretName ?? ''} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], secretName: e.target.value || undefined } }))} />
+                      <span className="ops-hint">Vault reference only — raw keys never stored.</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        ) : <EmptyState title="No router config available" />}
+
+        {/* ---------- Model selector tester ---------- */}
+        <div className="kova-ops-panel-sub" aria-labelledby="gov-router-select-heading">
+          <h3 id="gov-router-select-heading">Model selector (dry-run)</h3>
+          <form className="kova-ops-form" onSubmit={runModelSelect}>
+            <div className="kova-ops-fields">
+              <div className="kova-ops-field">
+                <label htmlFor="router-model">Model</label>
+                <input id="router-model" value={selectModel} placeholder="claude-3-5-sonnet" onChange={e => setSelectModel(e.target.value)} />
+              </div>
+              <div className="kova-ops-field">
+                <label htmlFor="router-prefer-tier">Prefer tier (optional)</label>
+                <select id="router-prefer-tier" value={preferTier} onChange={e => setPreferTier(e.target.value)}>
+                  <option value="">Any tier</option>
+                  {routeTiers.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="kova-ops-row">
+              <button type="submit" className="kova-ops-primary" disabled={selectingModel}>
+                {selectingModel ? 'Selecting…' : 'Select model'}
+              </button>
+            </div>
+          </form>
+          {selectResult && (
+            <div className="kova-ops-card">
+              <div className="kova-ops-card-head">
+                <strong>Selection result</strong>
+                <span className="kova-ops-badge" data-state={selectResult.escalated ? 'escalated' : 'ok'}>{selectResult.escalated ? 'Escalated' : 'Normal'}</span>
+              </div>
+              <p className="kova-ops-meta">{selectResult.reason}</p>
+              <p className="kova-ops-meta">Fallback chain: {selectResult.fallbackChain.join(' → ')}</p>
+              {selectResult.skippedProviders.length > 0 && (
+                <p className="kova-ops-meta">Skipped providers: {selectResult.skippedProviders.join(', ')}</p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ---------- Cost estimate ---------- */}
+        <div className="kova-ops-panel-sub" aria-labelledby="gov-router-estimate-heading">
+          <h3 id="gov-router-estimate-heading">Cost estimate (dry-run)</h3>
+          <form className="kova-ops-form" onSubmit={runCostEstimate}>
+            <div className="kova-ops-fields">
+              <div className="kova-ops-field">
+                <label htmlFor="estimate-model">Model</label>
+                <input id="estimate-model" value={estimateModel} placeholder="claude-3-5-sonnet" onChange={e => setEstimateModel(e.target.value)} />
+              </div>
+              <div className="kova-ops-field">
+                <label htmlFor="estimate-route">Route (optional)</label>
+                <input id="estimate-route" value={estimateRoute} placeholder="fast" onChange={e => setEstimateRoute(e.target.value)} />
+              </div>
+              <div className="kova-ops-field">
+                <label htmlFor="estimate-input-tokens">Input tokens</label>
+                <input id="estimate-input-tokens" type="number" min={0} value={estimateInputTokens} onChange={e => setEstimateInputTokens(e.target.value)} />
+              </div>
+              <div className="kova-ops-field">
+                <label htmlFor="estimate-output-tokens">Output tokens</label>
+                <input id="estimate-output-tokens" type="number" min={0} value={estimateOutputTokens} onChange={e => setEstimateOutputTokens(e.target.value)} />
+              </div>
+            </div>
+            <div className="kova-ops-row">
+              <button type="submit" className="kova-ops-primary" disabled={estimatingCost}>
+                {estimatingCost ? 'Estimating…' : 'Estimate cost'}
+              </button>
+            </div>
+          </form>
+          {estimateResult && (
+            <div className="kova-ops-card">
+              <div className="kova-ops-card-head"><strong>Cost estimate</strong></div>
+              <p className="kova-ops-meta">Model: {estimateResult.model}</p>
+              <p className="kova-ops-meta">Route: {estimateResult.route} ({estimateResult.tier})</p>
+              <p className="kova-ops-meta">Tokens: {estimateResult.inputTokens} in + {estimateResult.outputTokens} out</p>
+              <p className="kova-ops-meta"><strong>Estimated cost: ${estimateResult.estimatedCostUsd.toFixed(4)} USD</strong></p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* ---------- Harness² Agent Cards ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-cards-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-cards-heading">Harness² agent cards</h2>
+          <span className="kova-ops-meta">Skill-based agent lookup</span>
+        </div>
+        <form className="kova-ops-form" onSubmit={matchAgentCard}>
+          <div className="kova-ops-fields">
+            <div className="kova-ops-field">
+              <label htmlFor="card-skill">Skill</label>
+              <input id="card-skill" value={cardSkill} placeholder="code, plan, review, build, summarize" onChange={e => setCardSkill(e.target.value)} />
+            </div>
+          </div>
+          <div className="kova-ops-row">
+            <button type="submit" className="kova-ops-primary" disabled={matchingCard}>
+              {matchingCard ? 'Matching…' : 'Find agent card'}
+            </button>
+          </div>
+        </form>
+        {cardResult && (
+          <div className="kova-ops-card">
+            <div className="kova-ops-card-head"><strong>Card match: {cardResult.skill}</strong></div>
+            <p className="kova-ops-meta">{cardResult.reason}</p>
+            <p className="kova-ops-meta">Winning agent: {cardResult.winningAgent ?? 'none'}</p>
+            <div className="kova-ops-table-wrap">
+              <table>
+                <thead><tr><th>Agent</th><th>Skills</th><th>Healthy</th><th>Load</th></tr></thead>
+                <tbody>
+                  {cardResult.candidates.map(c => (
+                    <tr key={c.agentId}>
+                      <td>{c.agentId}</td>
+                      <td>{c.skills.join(', ')}</td>
+                      <td>{c.healthy ? 'Yes' : 'No'}</td>
+                      <td>{c.currentLoad}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ---------- Runner Retry Planner ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-retry-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-retry-heading">Runner retry planner</h2>
+          <span className="kova-ops-meta">Preview retry decisions before they run</span>
+        </div>
+        <form className="kova-ops-form" onSubmit={planRetry}>
+          <div className="kova-ops-fields">
+            <div className="kova-ops-field">
+              <label htmlFor="retry-task-id">Task ID</label>
+              <input id="retry-task-id" value={retryTaskId} placeholder="task-42" onChange={e => setRetryTaskId(e.target.value)} />
+            </div>
+            <div className="kova-ops-field">
+              <label htmlFor="retry-failures">Prior failures</label>
+              <input id="retry-failures" type="number" min={0} value={retryFailures} onChange={e => setRetryFailures(e.target.value)} />
+            </div>
+            <div className="kova-ops-field">
+              <label htmlFor="retry-last-error">Last error (optional)</label>
+              <input id="retry-last-error" value={retryLastError} placeholder="e.g. timeout, rate limit, auth failure" onChange={e => setRetryLastError(e.target.value)} />
+            </div>
+          </div>
+          <div className="kova-ops-row">
+            <button type="submit" className="kova-ops-primary" disabled={planningRetry}>
+              {planningRetry ? 'Planning…' : 'Plan retry'}
+            </button>
+          </div>
+        </form>
+        {retryPlan && (
+          <div className="kova-ops-card">
+            <div className="kova-ops-card-head">
+              <strong>Retry plan: {retryPlan.taskId}</strong>
+              <span className="kova-ops-badge" data-state={retryPlan.retryRecommended ? 'recommended' : 'not-recommended'}>{retryPlan.retryRecommended ? 'Retry recommended' : 'Max attempts reached'}</span>
+            </div>
+            <p className="kova-ops-meta">Max attempts: {retryPlan.maxAttempts}</p>
+            {retryPlan.escalatedRoute && <p className="kova-ops-meta">Escalated route: {retryPlan.escalatedRoute}</p>}
+            <div className="kova-ops-table-wrap">
+              <table>
+                <thead><tr><th>Attempt</th><th>Route</th><th>Action</th><th>Reason</th></tr></thead>
+                <tbody>
+                  {retryPlan.plan.map(s => (
+                    <tr key={s.attempt}>
+                      <td>{s.attempt}</td>
+                      <td>{s.route}</td>
+                      <td>{s.action}</td>
+                      <td>{s.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="kova-ops-fields">
+              <div className="kova-ops-field">
+                <label>Top reflections</label>
+                <ul>{retryPlan.topReflections.map((r, i) => <li key={i}>{r}</li>)}</ul>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ---------- Harness² reflections (existing) ---------- */}
       <section className="kova-ops-panel" aria-labelledby="gov-reflections-heading">
         <div className="kova-ops-head">
           <h2 id="gov-reflections-heading">Harness² reflections</h2>

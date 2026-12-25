@@ -14,11 +14,11 @@ pub mod harness;
 mod hive;
 mod pty;
 mod relay;
-pub mod router;
+mod router;
 mod runner;
 mod secrets;
 mod usage;
-pub mod util;
+mod util;
 mod webhooks;
 mod workspaces;
 
@@ -115,7 +115,6 @@ pub fn run() {
             checkpoint::checkpoint_restore,
             runner::runner_start_task,
             runner::runner_finish_task,
-            runner::runner_retry_plan,
             harness::harness_verify,
             harness::harness_trusted_repos_list,
             harness::harness_trusted_repo_add,
@@ -132,7 +131,6 @@ pub fn run() {
             harness::harness_budget_write,
             harness::harness_handoff_write,
             harness::harness_handoff_list,
-            harness::harness_agent_card_match,
             governor::harness_breaker_status,
             governor::harness_breaker_record,
             governor::harness_breaker_reset,
@@ -140,17 +138,18 @@ pub fn run() {
             governor::harness_reflection_search,
             governor::harness_budget_check,
             governor::harness_cli_status,
-            context::ox_repo_map,
-            context::ox_trim_output,
-            context::ox_read_slice,
-            context::ox_symbol_search,
-            context::ox_related_files,
-            context::ox_cache_stats,
-            context::ox_cache_clear,
             router::router_config_read,
             router::router_config_write,
             router::router_select_model,
             router::router_estimate_cost,
+            router::harness_agent_card_match,
+            router::runner_retry_plan,
+            context::ox_repo_map,
+            context::ox_trim_output,
+            context::ox_read_slice,
+            context::ox_symbol_search,
+            context::ox_cache_stats,
+            context::ox_cache_clear,
             workspaces::workspace_list,
             workspaces::workspace_switch,
             workspaces::workspace_create,
@@ -162,9 +161,6 @@ pub fn run() {
             comms::meetings_list,
             comms::meetings_create,
             comms::meetings_add_note,
-            comms::groups_list,
-            comms::groups_create,
-            comms::groups_update,
             evals::evals_run,
             evals::evals_history,
             evals::evals_compare,
