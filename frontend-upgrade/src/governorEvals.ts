@@ -508,3 +508,130 @@ export function parseJobListResult(value: unknown): WorkerJob[] {
   if (!isJobListResult(value)) throw new Error('Malformed job list response.');
   return value;
 }
+
+// ---------------------------------------------------------------------------
+// Workspace Bundle Import/Export types + validators (Issue #184)
+// ---------------------------------------------------------------------------
+
+export type ReflectionEntryBundle = ReflectionEntry;
+
+export type WorkspaceBundle = {
+  schemaVersion: number;
+  exportedAt: number;
+  budgets: Record<string, unknown>;
+  reflections: ReflectionEntryBundle[];
+  routerConfig: {
+    version: number;
+    defaultTier: string;
+    autoEscalateAfterFailures: number;
+    routes: Array<{
+      id: string;
+      provider: string;
+      model: string;
+      tier: string;
+      inputCostPerM: number;
+      outputCostPerM: number;
+      secretName?: string | null;
+      enabled: boolean;
+      priority: number;
+      maxContextTokens: number;
+    }>;
+  };
+};
+
+export type BundleImportSummary = {
+  dryRun: boolean;
+  schemaVersion: number;
+  budgetsUpdated: boolean;
+  reflectionsImported: number;
+  routesCount: number;
+};
+
+export function isWorkspaceBundle(value: unknown): value is WorkspaceBundle {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const b = value as Record<string, unknown>;
+  if (typeof b.schemaVersion !== 'number' || !Number.isFinite(b.schemaVersion)) return false;
+  if (typeof b.exportedAt !== 'number' || !Number.isFinite(b.exportedAt)) return false;
+  if (!b.budgets || typeof b.budgets !== 'object' || Array.isArray(b.budgets)) return false;
+  if (!Array.isArray(b.reflections)) return false;
+  if (!b.reflections.every(isReflectionEntry)) return false;
+  if (!b.routerConfig || typeof b.routerConfig !== 'object' || Array.isArray(b.routerConfig)) return false;
+  const cfg = b.routerConfig as Record<string, unknown>;
+  if (typeof cfg.version !== 'number' || typeof cfg.defaultTier !== 'string') return false;
+  if (cfg.defaultTier !== 'fast' && cfg.defaultTier !== 'balanced' && cfg.defaultTier !== 'frontier') return false;
+  if (typeof cfg.autoEscalateAfterFailures !== 'number') return false;
+  if (!Array.isArray(cfg.routes)) return false;
+  const routeIds = new Set<string>();
+  for (const route of cfg.routes as unknown[]) {
+    if (!route || typeof route !== 'object' || Array.isArray(route)) return false;
+    const r = route as Record<string, unknown>;
+    if (typeof r.id !== 'string' || typeof r.provider !== 'string' || typeof r.model !== 'string') return false;
+    if (typeof r.tier !== 'string') return false;
+    if (typeof r.inputCostPerM !== 'number' || !Number.isFinite(r.inputCostPerM)) return false;
+    if (typeof r.outputCostPerM !== 'number' || !Number.isFinite(r.outputCostPerM)) return false;
+    if (r.secretName !== undefined && r.secretName !== null && typeof r.secretName !== 'string') return false;
+    if (typeof r.enabled !== 'boolean') return false;
+    if (typeof r.priority !== 'number' || !Number.isFinite(r.priority)) return false;
+    if (typeof r.maxContextTokens !== 'number' || !Number.isFinite(r.maxContextTokens)) return false;
+    if (routeIds.has(r.id)) return false;
+    routeIds.add(r.id);
+  }
+  return true;
+}
+
+export function parseWorkspaceBundle(value: unknown): WorkspaceBundle {
+  if (!isWorkspaceBundle(value)) throw new Error('Malformed workspace bundle response.');
+  return value as WorkspaceBundle;
+}
+
+export function isBundleImportSummary(value: unknown): value is BundleImportSummary {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  return typeof s.dryRun === 'boolean' &&
+    typeof s.schemaVersion === 'number' && Number.isFinite(s.schemaVersion) &&
+    typeof s.budgetsUpdated === 'boolean' &&
+    typeof s.reflectionsImported === 'number' && Number.isFinite(s.reflectionsImported) &&
+    typeof s.routesCount === 'number' && Number.isFinite(s.routesCount);
+}
+
+export function parseBundleImportSummary(value: unknown): BundleImportSummary {
+  if (!isBundleImportSummary(value)) throw new Error('Malformed bundle import summary response.');
+  return value as BundleImportSummary;
+}
+
+// ---------------------------------------------------------------------------
+// Router Health Stats types + validators (Issue #184)
+// ---------------------------------------------------------------------------
+
+export type RouteHealthStats = {
+  routeId: string;
+  calls: number;
+  errors: number;
+  errorRatePct: number;
+  emaLatencyMs: number;
+};
+
+export function isRouteHealthStats(value: unknown): value is RouteHealthStats {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  return typeof s.routeId === 'string' &&
+    s.routeId.length > 0 &&
+    typeof s.calls === 'number' && Number.isFinite(s.calls) && s.calls >= 0 &&
+    typeof s.errors === 'number' && Number.isFinite(s.errors) && s.errors >= 0 &&
+    typeof s.errorRatePct === 'number' && Number.isFinite(s.errorRatePct) && s.errorRatePct >= 0 &&
+    typeof s.emaLatencyMs === 'number' && Number.isFinite(s.emaLatencyMs) && s.emaLatencyMs >= 0;
+}
+
+export function parseRouteHealthStats(value: unknown): RouteHealthStats {
+  if (!isRouteHealthStats(value)) throw new Error('Malformed route health stats response.');
+  return value as RouteHealthStats;
+}
+
+export function isRouteHealthStatsList(value: unknown): value is RouteHealthStats[] {
+  return Array.isArray(value) && value.every(isRouteHealthStats);
+}
+
+export function parseRouteHealthStatsList(value: unknown): RouteHealthStats[] {
+  if (!isRouteHealthStatsList(value)) throw new Error('Malformed route health stats list response.');
+  return value;
+}

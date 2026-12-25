@@ -14,10 +14,19 @@ import {
   isEvalComparison,
   isEvalRun,
   isReflectionEntry,
+  isRouterSelectResult,
+  isRouteHealthStats,
+  isRouteHealthStatsList,
   isWorkerJob,
+  isWorkspaceBundle,
+  isBundleImportSummary,
   parseBudgetConfig,
+  parseBundleImportSummary,
   parseRouterVaultNames,
+  parseWorkspaceBundle,
   parseJobListResult,
+  parseRouteHealthStats,
+  parseRouteHealthStatsList,
   parseWorkerJob,
 } from '../src/governorEvals.ts';
 
@@ -253,4 +262,149 @@ test('job guards validate worker job payloads and parse job list results', () =>
   const single = parseWorkerJob(validJob);
   assert.deepEqual(single, validJob);
   assert.throws(() => parseWorkerJob({ ...validJob, maxRetries: -1 }), /Malformed worker job/);
+});
+
+test('workspace bundle validators accept valid payloads', () => {
+  const validBundle = {
+    schemaVersion: 1,
+    exportedAt: 1000,
+    budgets: { maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 },
+    reflections: [
+      { id: 'r1', taskId: 't1', agentId: 'a1', domain: 'rust', outcome: 'win', lesson: 'check exit code', createdAt: 1000 },
+    ],
+    routerConfig: {
+      version: 1,
+      defaultTier: 'fast',
+      autoEscalateAfterFailures: 2,
+      routes: [
+        { id: 'test-route', provider: 'chutes', model: 'test-model', tier: 'fast', inputCostPerM: 0.35, outputCostPerM: 1.4, enabled: true, priority: 10, maxContextTokens: 128000 },
+      ],
+    },
+  };
+  assert.equal(isWorkspaceBundle(validBundle), true);
+  const parsed = parseWorkspaceBundle(validBundle);
+  assert.deepEqual(parsed.schemaVersion, 1);
+  assert.deepEqual(parsed.exportedAt, 1000);
+  assert.deepEqual(parsed.budgets.maxTurns, 40);
+  assert.deepEqual(parsed.reflections.length, 1);
+  assert.deepEqual(parsed.routerConfig.routes.length, 1);
+});
+
+test('workspace bundle validators reject missing fields', () => {
+  const missingSchema = {
+    exportedAt: 1000,
+    budgets: { maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 },
+    reflections: [],
+    routerConfig: { version: 1, defaultTier: 'fast', autoEscalateAfterFailures: 2, routes: [] },
+  };
+  assert.equal(isWorkspaceBundle(missingSchema), false);
+
+  const missingExported = {
+    schemaVersion: 1,
+    budgets: { maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 },
+    reflections: [],
+    routerConfig: { version: 1, defaultTier: 'fast', autoEscalateAfterFailures: 2, routes: [] },
+  };
+  assert.equal(isWorkspaceBundle(missingExported), false);
+
+  const missingRouter = {
+    schemaVersion: 1,
+    exportedAt: 1000,
+    budgets: { maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 },
+    reflections: [],
+  };
+  assert.equal(isWorkspaceBundle(missingRouter), false);
+});
+
+test('workspace bundle validators reject invalid router config', () => {
+  const badTier = {
+    schemaVersion: 1,
+    exportedAt: 1000,
+    budgets: { maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 },
+    reflections: [],
+    routerConfig: {
+      version: 1,
+      defaultTier: 'invalid-tier',
+      autoEscalateAfterFailures: 2,
+      routes: [{ id: 'r', provider: 'p', model: 'm', tier: 'fast', inputCostPerM: 0.35, outputCostPerM: 1.4, enabled: true, priority: 10, maxContextTokens: 128000 }],
+    },
+  };
+  assert.equal(isWorkspaceBundle(badTier), false);
+
+  const duplicateRoute = {
+    schemaVersion: 1,
+    exportedAt: 1000,
+    budgets: { maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 },
+    reflections: [],
+    routerConfig: {
+      version: 1,
+      defaultTier: 'fast',
+      autoEscalateAfterFailures: 2,
+      routes: [
+        { id: 'r1', provider: 'p1', model: 'm1', tier: 'fast', inputCostPerM: 0.35, outputCostPerM: 1.4, enabled: true, priority: 10, maxContextTokens: 128000 },
+        { id: 'r1', provider: 'p2', model: 'm2', tier: 'fast', inputCostPerM: 0.35, outputCostPerM: 1.4, enabled: true, priority: 10, maxContextTokens: 128000 },
+      ],
+    },
+  };
+  assert.equal(isWorkspaceBundle(duplicateRoute), false);
+});
+
+test('bundle import summary validators accept valid payloads', () => {
+  assert.equal(isBundleImportSummary({ dryRun: true, schemaVersion: 1, budgetsUpdated: true, reflectionsImported: 3, routesCount: 2 }), true);
+  assert.equal(isBundleImportSummary({ dryRun: false, schemaVersion: 2, budgetsUpdated: false, reflectionsImported: 0, routesCount: 0 }), true);
+  const parsed = parseBundleImportSummary({ dryRun: true, schemaVersion: 1, budgetsUpdated: true, reflectionsImported: 5, routesCount: 1 });
+  assert.deepEqual(parsed, { dryRun: true, schemaVersion: 1, budgetsUpdated: true, reflectionsImported: 5, routesCount: 1 });
+});
+
+test('bundle import summary validators reject malformed payloads', () => {
+  assert.equal(isBundleImportSummary({ dryRun: 'yes', schemaVersion: 1, budgetsUpdated: true, reflectionsImported: 3, routesCount: 2 }), false);
+  assert.equal(isBundleImportSummary({ dryRun: true }), false);
+  assert.equal(isBundleImportSummary({ dryRun: true, schemaVersion: 'bad' }), false);
+  assert.equal(isBundleImportSummary({ dryRun: true, schemaVersion: 1, budgetsUpdated: 'yes', reflectionsImported: 3, routesCount: 2 }), false);
+  assert.equal(isBundleImportSummary({ dryRun: true, schemaVersion: 1, budgetsUpdated: true, reflectionsImported: 'bad', routesCount: 2 }), false);
+  assert.equal(isBundleImportSummary({ dryRun: true, schemaVersion: 1, budgetsUpdated: true, reflectionsImported: 3, routesCount: 'bad' }), false);
+});
+
+test('route health stats validators accept valid payloads', () => {
+  const validStats = {
+    routeId: 'chutes-deepseek-v4.1-flash',
+    calls: 10,
+    errors: 2,
+    errorRatePct: 20.0,
+    emaLatencyMs: 450.5,
+  };
+  assert.equal(isRouteHealthStats(validStats), true);
+  const parsed = parseRouteHealthStats(validStats);
+  assert.deepEqual(parsed.routeId, 'chutes-deepseek-v4.1-flash');
+  assert.deepEqual(parsed.calls, 10);
+  assert.deepEqual(parsed.errors, 2);
+  assert.deepEqual(parsed.errorRatePct, 20.0);
+  assert.deepEqual(parsed.emaLatencyMs, 450.5);
+});
+
+test('route health stats validators reject malformed payloads', () => {
+  assert.equal(isRouteHealthStats({ routeId: 'r', calls: 1, errors: 1, errorRatePct: 0, emaLatencyMs: 0 }), true);
+  assert.equal(isRouteHealthStats({ routeId: 123, calls: 1, errors: 1, errorRatePct: 0, emaLatencyMs: 0 }), false);
+  assert.equal(isRouteHealthStats({ calls: 1, errors: 1, errorRatePct: 0, emaLatencyMs: 0 }), false);
+  assert.equal(isRouteHealthStats({ routeId: 'r', errors: 1, errorRatePct: 0, emaLatencyMs: 0 }), false);
+  assert.equal(isRouteHealthStats({ routeId: 'r', calls: -1, errors: 1, errorRatePct: 0, emaLatencyMs: 0 }), false);
+  assert.equal(isRouteHealthStats({ routeId: 'r', calls: 1, errors: -1, errorRatePct: 0, emaLatencyMs: 0 }), false);
+  assert.equal(isRouteHealthStats({ routeId: 'r', calls: 1, errors: 1, errorRatePct: -5, emaLatencyMs: 0 }), false);
+  assert.equal(isRouteHealthStats({ routeId: 'r', calls: 1, errors: 1, errorRatePct: NaN, emaLatencyMs: 0 }), false);
+  assert.equal(isRouteHealthStats({ routeId: 'r', calls: 1, errors: 1, errorRatePct: 0, emaLatencyMs: NaN }), false);
+});
+
+test('route health stats list validators accept and reject', () => {
+  const validList = [
+    { routeId: 'r1', calls: 5, errors: 1, errorRatePct: 20, emaLatencyMs: 100 },
+    { routeId: 'r2', calls: 3, errors: 0, errorRatePct: 0, emaLatencyMs: 50 },
+  ];
+  assert.equal(isRouteHealthStatsList(validList), true);
+  const parsed = parseRouteHealthStatsList(validList);
+  assert.strictEqual(parsed.length, 2);
+  assert.equal(parsed[0].routeId, 'r1');
+
+  assert.equal(isRouteHealthStatsList([validList, {}]), false);
+  assert.equal(isRouteHealthStatsList(null), false);
+  assert.equal(isRouteHealthStatsList(undefined), false);
 });

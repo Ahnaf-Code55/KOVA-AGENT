@@ -3,6 +3,7 @@ import CommandPalette from './CommandPalette';
 import Diagnostics from './screens/Diagnostics';
 import LiveDashboard from './screens/LiveDashboard';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
+import WorkspaceBundle from './WorkspaceBundle';
 import Vault from './screens/Vault';
 import Checkpoints from './screens/Checkpoints';
 import RelayChat from './screens/RelayChat';
@@ -118,8 +119,9 @@ function App() {
     <div className="screen-container" id="kova-main-content" tabIndex={-1}>
       <div hidden={section !== 'Workspace settings'} className="kova-diagnostics kova-settings">
         <header className="settings-heading"><div><h1>Workspace settings</h1><p>Choose the workspace used by KOVA’s connected screens</p></div></header>
-        <p>Use the workspace shortcuts on the left to switch or create a workspace.</p>
-      </div>
+<p>Use the workspace shortcuts on the left to switch or create a workspace.</p>
+      <WorkspaceBundle />
+</div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}
       {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}

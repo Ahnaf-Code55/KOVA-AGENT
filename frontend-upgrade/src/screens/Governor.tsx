@@ -13,6 +13,7 @@ import {
   isRouterSelectResult,
   isRouterConfig,
   isRunnerRetryPlanResult,
+  isRouteHealthStats,
   parseAgentCardMatchResult,
   parseBudgetConfig,
   parseRouterConfig,
@@ -20,6 +21,8 @@ import {
   parseRouterSelectResult,
   parseRouterVaultNames,
   parseRunnerRetryPlanResult,
+  parseRouteHealthStats,
+  parseRouteHealthStatsList,
 } from '../governorEvals';
 import type {
   AgentBreaker,
@@ -29,6 +32,7 @@ import type {
   CliStatus,
   ReflectionEntry,
   RouteConfig,
+  RouteHealthStats,
   RouteTier,
   RouterConfig,
   RouterEstimateResult,
@@ -111,6 +115,11 @@ export default function Governor() {
   const [retryPlan, setRetryPlan] = useState<RunnerRetryPlanResult | null>(null);
   const [planningRetry, setPlanningRetry] = useState(false);
 
+  const [routeHealth, setRouteHealth] = useState<RouteHealthStats[]>([]);
+  const [routeHealthLoading, setRouteHealthLoading] = useState(false);
+  const [routeHealthError, setRouteHealthError] = useState('');
+  const routeHealthGate = useRef(createRequestGate());
+
   const breakersGate = useRef(createRequestGate());
   const clisGate = useRef(createRequestGate());
   const budgetGate = useRef(createRequestGate());
@@ -191,6 +200,23 @@ export default function Governor() {
     }
   }, [available]);
 
+  const loadRouteHealth = useCallback(async () => {
+    if (!available) return;
+    const token = routeHealthGate.current.next();
+    setRouteHealthLoading(true);
+    setRouteHealthError('');
+    try {
+      const res = await invoke<unknown>('router_health_stats');
+      if (!routeHealthGate.current.isCurrent(token)) return;
+      setRouteHealth(parseRouteHealthStatsList(res));
+    } catch (reason) {
+      if (!routeHealthGate.current.isCurrent(token)) return;
+      setRouteHealthError(String(reason));
+    } finally {
+      if (routeHealthGate.current.isCurrent(token)) setRouteHealthLoading(false);
+    }
+  }, [available]);
+
   const loadReflections = useCallback(async (query: string, domainFilter: string) => {
     if (!available) return;
     const token = reflectionsGate.current.next();
@@ -218,6 +244,7 @@ export default function Governor() {
     void loadClis();
     void loadBudget();
     void loadRouterConfig();
+    void loadRouteHealth();
     void loadReflections('', '');
     return () => {
       breakersGate.current.invalidate();
@@ -226,8 +253,9 @@ export default function Governor() {
       budgetCheckGate.current.invalidate();
       reflectionsGate.current.invalidate();
       routerGate.current.invalidate();
+      routeHealthGate.current.invalidate();
     };
-  }, [available, loadBreakers, loadClis, loadBudget, loadRouterConfig, loadReflections]);
+  }, [available, loadBreakers, loadClis, loadBudget, loadRouterConfig, loadRouteHealth, loadReflections]);
 
   const loadVaultNames = useCallback(async () => {
     const token = vaultGate.current.next();
@@ -656,6 +684,37 @@ export default function Governor() {
                   ))}
                 </tbody>
               </table>
+            </div>
+            <div className="ops-subpanel">
+              <div className="kova-ops-head">
+                <h3>Router health stats</h3>
+                <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadRouteHealth()} disabled={routeHealthLoading}>
+                  {routeHealthLoading ? 'Refreshing…' : 'Refresh health'}
+                </button>
+              </div>
+              {routeHealthError && <div className="ops-alert" role="alert"><span>{routeHealthError}</span></div>}
+              {routeHealthLoading && routeHealth.length === 0 ? <p role="status">Loading health stats…</p>
+                : routeHealth.length === 0 ? <p className="ops-hint">No health stats recorded yet. Stats appear after routes are exercised by the router.</p>
+                : (
+                  <div className="kova-ops-table-wrap">
+                    <table>
+                      <thead>
+                        <tr><th>Route ID</th><th>Calls</th><th>Errors</th><th>Error rate</th><th>EMA latency (ms)</th></tr>
+                      </thead>
+                      <tbody>
+                        {routeHealth.map(stat => (
+                          <tr key={stat.routeId}>
+                            <td>{stat.routeId}</td>
+                            <td>{stat.calls}</td>
+                            <td>{stat.errors}</td>
+                            <td>{stat.errorRatePct.toFixed(1)}%</td>
+                            <td>{stat.emaLatencyMs.toFixed(1)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
             </div>
             <div className="kova-ops-row">
               <button type="button" className="ops-btn" disabled={savingRouter || routerEditMode} onClick={() => setRouterEditMode(true)}>
