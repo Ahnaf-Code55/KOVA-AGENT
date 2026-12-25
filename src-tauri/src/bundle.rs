@@ -99,6 +99,56 @@ fn contains_secret_like_value(val: &Value) -> bool {
     }
 }
 
+fn shannon_entropy(s: &str) -> f64 {
+    let mut counts = [0usize; 256];
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let len = bytes.len() as f64;
+    counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / len;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// Scoped heuristic for prefix-less secrets inside the free-form `budgets`
+/// object (Issue #215): flags single tokens >= 40 chars matching base64/token
+/// alphabets with upper + lower + digit diversity and Shannon entropy >= 4.6.
+/// Lowercase hex SHAs, paths, sentences, and normal labels pass cleanly.
+fn looks_like_high_entropy_secret(s: &str) -> bool {
+    let t = s.trim();
+    if t.len() < 40 || t.len() > 512 || t.contains(char::is_whitespace) {
+        return false;
+    }
+    if !t
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-'))
+    {
+        return false;
+    }
+    let has_upper = t.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = t.bytes().any(|b| b.is_ascii_lowercase());
+    let has_digit = t.bytes().any(|b| b.is_ascii_digit());
+    has_upper && has_lower && has_digit && shannon_entropy(t) >= 4.6
+}
+
+fn contains_high_entropy_budget_secret(val: &Value) -> bool {
+    match val {
+        Value::String(s) => looks_like_high_entropy_secret(s),
+        Value::Array(arr) => arr.iter().any(contains_high_entropy_budget_secret),
+        Value::Object(map) => map.values().any(contains_high_entropy_budget_secret),
+        _ => false,
+    }
+}
+
 pub fn validate_bundle_json(raw: &str) -> Result<WorkspaceBundle, String> {
     if raw.len() > MAX_BUNDLE_BYTES {
         return Err(format!(
@@ -118,6 +168,13 @@ pub fn validate_bundle_json(raw: &str) -> Result<WorkspaceBundle, String> {
     }
     if contains_secret_like_value(&val) {
         return Err("bundle rejected: contains secret-like key or token value".to_string());
+    }
+    if let Some(budgets_val) = val.get("budgets") {
+        if contains_high_entropy_budget_secret(budgets_val) {
+            return Err(
+                "bundle rejected: budgets contains a high-entropy token-like value".to_string(),
+            );
+        }
     }
 
     let bundle: WorkspaceBundle =
@@ -333,5 +390,25 @@ mod tests {
 
         // The clean sample bundle still passes.
         assert!(validate_bundle_json(&sample_bundle_json()).is_ok());
+    }
+
+    #[test]
+    fn budgets_high_entropy_heuristic_blocks_bare_secrets_without_false_positives() {
+        let mut bundle: serde_json::Value =
+            serde_json::from_str(&sample_bundle_json()).expect("sample parses");
+        // Fragment-assembled 40-char base64-like secret (zero known prefix).
+        let bare = ["wJalrXUtnFEMI/", "K7MDENG/", "bPxRfiCY", "9zQ2kL8mXy"].join("");
+        assert_eq!(bare.len(), 40);
+        bundle["budgets"]["field1"] = json!(bare);
+        let err = validate_bundle_json(&serde_json::to_string(&bundle).expect("ser"))
+            .expect_err("bare high-entropy token rejected");
+        assert!(err.contains("high-entropy"), "{err}");
+
+        // Lowercase 40-char git SHA and plain labels must still pass.
+        bundle["budgets"]["baselineCommit"] = json!("0123456789abcdef0123456789abcdef01234567");
+        bundle["budgets"]["note"] =
+            json!("Monthly team cap configured for regular coding sessions");
+        bundle["budgets"].as_object_mut().unwrap().remove("field1");
+        assert!(validate_bundle_json(&serde_json::to_string(&bundle).expect("ser")).is_ok());
     }
 }
