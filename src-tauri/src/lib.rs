@@ -80,6 +80,7 @@ pub fn run() {
         .manage(comms_state)
         .manage(usage_state)
         .manage(relay_state)
+        .manage(relay::EnvelopeGateState::default())
         .manage(job_queue_state)
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -225,6 +226,7 @@ pub fn run() {
             relay::relay_create_room,
             relay::relay_list_messages,
             relay::relay_send_message,
+            relay::relay_forward_envelope,
         ])
         .setup(|app| {
             harness::spawn_routine_scheduler(app.handle().clone());

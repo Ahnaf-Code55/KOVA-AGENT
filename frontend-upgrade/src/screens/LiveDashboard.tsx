@@ -59,6 +59,7 @@ export default function LiveDashboard() {
   const [revision, setRevision] = useState(0);
   const [streamRevision, setStreamRevision] = useState(0);
   const [flameSegments, setFlameSegments] = useState<FlameSegment[]>([]);
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [alertsMuted, setAlertsMuted] = useState(false);
   const [streamStoppedAlert, setStreamStoppedAlert] = useState(false);
 
@@ -218,7 +219,8 @@ export default function LiveDashboard() {
     setBufferedCount(0);
   }
 
-  const visibleEvents = filterLiveEvents(events, kindFilter);
+  const visibleEvents = filterLiveEvents(events, kindFilter)
+    .filter(event => !selectedAgent || event.actor === selectedAgent);
 
   async function checkLeases(event: React.FormEvent) {
     event.preventDefault();
@@ -407,14 +409,28 @@ export default function LiveDashboard() {
       <section className="kova-ops-panel" aria-labelledby="live-flamegraph-heading">
         <div className="kova-ops-head">
           <h2 id="live-flamegraph-heading">Token &amp; cost flamegraph</h2>
-          <span className="kova-ops-meta">{flameSegments.length} agent{flameSegments.length === 1 ? '' : 's'}</span>
+          <div className="p2-header-actions">
+            {selectedAgent && (
+              <button type="button" className="ops-btn ops-btn--sm" onClick={() => setSelectedAgent(null)}>
+                Clear drill-down ({selectedAgent})
+              </button>
+            )}
+            <span className="kova-ops-meta">{flameSegments.length} agent{flameSegments.length === 1 ? '' : 's'}</span>
+          </div>
         </div>
         {!flameSegments.length ? (
           <EmptyState title="No usage spend recorded yet" description="Ingest session logs or run agents to populate the per-agent cost breakdown." />
         ) : (
           <div className="p2-flame-list">
             {flameSegments.map(seg => (
-              <div key={seg.key} className="p2-flame-row">
+              <button
+                key={seg.key}
+                type="button"
+                className="p2-flame-row"
+                aria-pressed={selectedAgent === seg.key}
+                style={{ textAlign: 'left', background: 'none', border: 0, padding: 0, cursor: 'pointer' }}
+                onClick={() => setSelectedAgent(cur => cur === seg.key ? null : seg.key)}
+              >
                 <div className="p2-flame-meta">
                   <strong>{seg.label}</strong>
                   <span>{seg.tokens.toLocaleString()} tok · {formatUsdCost(seg.costUsd)} ({seg.sharePct.toFixed(1)}%)</span>
@@ -422,7 +438,7 @@ export default function LiveDashboard() {
                 <div className="p2-flame-track" role="img" aria-label={`${seg.label} ${seg.sharePct.toFixed(1)}% of spend`}>
                   <div className="p2-flame-bar" style={{ width: `${Math.max(2, seg.sharePct)}%` }} />
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         )}
