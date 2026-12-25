@@ -14,6 +14,7 @@ pub mod harness;
 mod hive;
 mod pty;
 mod relay;
+pub mod router;
 mod runner;
 mod secrets;
 mod usage;
@@ -60,6 +61,7 @@ pub fn run() {
         .manage(pty::PtyManager::default())
         .manage(harness::HarnessLock::default())
         .manage(governor::GovernorLock::default())
+        .manage(router::RouterLock::default())
         .manage(evals::EvalsLock::default())
         .manage(events::EventStreamState::default())
         .manage(workspaces::WorkspaceLock::default())
@@ -140,8 +142,13 @@ pub fn run() {
             context::ox_trim_output,
             context::ox_read_slice,
             context::ox_symbol_search,
+            context::ox_related_files,
             context::ox_cache_stats,
             context::ox_cache_clear,
+            router::router_config_read,
+            router::router_config_write,
+            router::router_select_model,
+            router::router_estimate_cost,
             workspaces::workspace_list,
             workspaces::workspace_switch,
             workspaces::workspace_create,

@@ -137,6 +137,19 @@ fn write_breakers(map: &BTreeMap<String, AgentBreaker>) -> Result<(), String> {
     write_json_atomic(&path, &json!({ "breakers": map }), MAX_JSON_BYTES)
 }
 
+/// Returns IDs of agents/providers whose circuit breaker is currently `open`.
+/// Used by `router.rs` to automatically fail over to healthy providers.
+pub fn open_breaker_ids() -> Vec<String> {
+    let Ok(map) = read_breakers() else {
+        return Vec::new();
+    };
+    let now = now_epoch_ms();
+    map.into_values()
+        .filter(|b| eval_effective_state(b, now) == BreakerState::Open)
+        .map(|b| b.agent_id)
+        .collect()
+}
+
 #[tauri::command]
 pub fn harness_breaker_status(
     lock: State<'_, GovernorLock>,

@@ -6,10 +6,11 @@
 //! JSON-RPC 2.0 on stdin/stdout. Zero extra dependencies.
 
 use kova_agent_lib::context::{
-    ox_cache_clear, ox_read_slice, ox_repo_map, ox_symbol_search, ox_trim_output,
+    ox_cache_clear, ox_read_slice, ox_related_files, ox_repo_map, ox_symbol_search, ox_trim_output,
 };
 use kova_agent_lib::governor::{add_reflection_internal, search_reflections_internal};
 use kova_agent_lib::harness::check_lease_conflicts;
+use kova_agent_lib::router::{route_task_internal, RouteRequest};
 use kova_agent_lib::util::{hive_root, read_json_capped, require_json_object};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -107,6 +108,34 @@ fn tools_schema() -> Value {
                     "limit": { "type": "integer" }
                 }
             }
+        },
+        {
+            "name": "ox_related_files",
+            "description": "Computes direct imports, reverse callers (importedBy), and transitive neighbor files for a source file inside repoCwd so agents inspect the real blast radius.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "repoCwd": { "type": "string" },
+                    "maxDepth": { "type": "integer", "description": "BFS depth 1..3 (default 2)." }
+                }
+            }
+        },
+        {
+            "name": "ox_route_task",
+            "description": "Uses KOVA AGENT's Layer 2 Smart Model Router to select the cheapest healthy model tier (fast/balanced/frontier) and fallback chain for a task, skipping open circuit breakers.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                    "prompt": { "type": "string" },
+                    "fileCount": { "type": "integer" },
+                    "estimatedTokens": { "type": "integer" },
+                    "previousFailures": { "type": "integer" },
+                    "excludeProviders": { "type": "array", "items": { "type": "string" } }
+                }
+            }
         }
     ])
 }
@@ -196,6 +225,49 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
             let list = search_reflections_internal(query, domain, limit)?;
             serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        "ox_related_files" => {
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'path' string".to_string())?;
+            let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
+            let max_depth = args.get("maxDepth").and_then(|v| v.as_u64()).map(|n| n as usize);
+            let res = ox_related_files(path.to_string(), repo_cwd, max_depth)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_route_task" => {
+            let prompt = args
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'prompt' string".to_string())?;
+            let file_count = args.get("fileCount").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let estimated_tokens = args
+                .get("estimatedTokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(4_000) as usize;
+            let previous_failures = args
+                .get("previousFailures")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let exclude_providers: Vec<String> = args
+                .get("excludeProviders")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let decision = route_task_internal(RouteRequest {
+                prompt: prompt.to_string(),
+                file_count,
+                estimated_tokens,
+                previous_failures,
+                preferred_tier: None,
+                exclude_providers,
+            })?;
+            serde_json::to_value(decision).map_err(|e| e.to_string())
         }
         _ => Err(format!("unknown tool: {name}")),
     }

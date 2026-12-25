@@ -158,5 +158,19 @@ Per-agent circuit breaker, Harness²-style persistent experience reflections, bu
 AI team roster entries are stored in the bundled `kova-agent.db` under `(workspace_id, id)` keys so Company and Personal teams never mix.
 - `ai_team_list({ workspaceId })` → `AiTeamAgentRow[]` (newest updated first, max 128 agents per workspace)
 - `ai_team_upsert({ workspaceId, agent })` → `AiTeamAgentRow`
+
+## 18. Smart Model Router / Gateway (`src-tauri/src/router.rs`)
+Layer 2 cost- and breaker-aware model router persisting non-secret config in `<hive_root>/router.json` (`secretName` references vault keys only — never raw API keys).
+- `router_config_read()` → `RouterConfig` (`{ version, defaultTier, autoEscalateAfterFailures, routes }`)
+- `router_config_write({ config })` → `RouterConfig` (validates unique IDs, non-negative costs, valid vault `secretName` tokens)
+- `router_select_model({ request })` → `RouteDecision` (`{ selected, requestedTier, fallbackChain, skippedProviders, estimatedCostUsd, escalated, reason }`)
+  - Classifies tasks into `fast` / `balanced` / `frontier`, auto-escalates after repeated failures, and skips providers whose circuit breaker is `open` in `governor.rs`.
+- `router_estimate_cost({ routeId, inputTokens, outputTokens })` → `{ routeId, inputTokens, outputTokens, estimatedCostUsd }`
+- Also exposed over MCP stdio via `ox-ctx`: `ox_route_task`.
+
+## 19. Import / Dependency Graph Context (`src-tauri/src/context.rs`)
+AST-lite import resolver across Rust (`mod`, `use crate::`, `use super::`), TypeScript/JavaScript (`import`/`export ... from`, `require()`), and Python (`import`, `from ... import`).
+- `ox_related_files({ path, repoCwd?, maxDepth? })` → `{ target, imports, importedBy, transitive }` (`maxDepth` clamped to `1..=3`, blocks traversal & symlink escapes)
+- Also exposed over MCP stdio via `ox-ctx`: `ox_related_files`.
   Validates agent IDs/workspace IDs, 1-80 character names, 1-120 character roles, allowed kind/icon/status/permissions/budget/approvals labels, 1-64 character departments/providers, 1-120 character devices, 1-80 character action labels, and up to 50 memory items (1-80 character labels, 1-1000 character values, bounded serialized memory). New records receive server timestamps; updates preserve `createdAt`. Provider and device are display labels only, and no agent process is started or configured by this command.
 - `AiTeamAgentRow` shape: `{ workspaceId, id, name, role, kind, department, icon, provider, device, online, status, permissions, budget, approvals, actionLabel, memory: [{ id, label, value }], createdAt, updatedAt }`
