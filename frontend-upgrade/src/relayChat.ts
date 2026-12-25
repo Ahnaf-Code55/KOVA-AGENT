@@ -158,6 +158,7 @@ export type RelayChatAction =
   | { type: 'send_succeeded'; workspaceId: string; roomId: string; message: RelayMessage; sentRawBody: string }
   | { type: 'send_failed'; workspaceId: string; roomId: string; error: string }
   | { type: 'send_finished'; workspaceId: string; roomId: string }
+  | { type: 'draft_cleared_if_unchanged'; workspaceId: string; roomId: string; sentRawBody: string }
   | { type: 'unread_cleared'; workspaceId: string; room: string };
 
 export function createRelayChatState(workspaceId: string | null): RelayChatState {
@@ -429,6 +430,15 @@ export function relayChatReducer(state: RelayChatState, action: RelayChatAction)
       const sending = { ...state.sending };
       delete sending[key];
       return { ...state, sending };
+    }
+
+    case 'draft_cleared_if_unchanged': {
+      const key = relayRoomKey(action.workspaceId, action.roomId);
+      // Encrypted sends bypass send_succeeded; clear only when the draft is still the text sent.
+      if ((state.drafts[key] ?? '') !== action.sentRawBody) return state;
+      const drafts = { ...state.drafts };
+      delete drafts[key];
+      return { ...state, drafts };
     }
 
     case 'unread_cleared': {

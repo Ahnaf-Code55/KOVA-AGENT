@@ -23,8 +23,22 @@ import {
 import type { RelayStatus } from '../relayChat';
 import { personInitials } from '../comms';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
-import { formatSafetyNumber, trustBadgeLabel } from '../relayFederation';
-import type { PeerTrustState } from '../relayFederation';
+import { formatSafetyNumber, isEncryptedEnvelope, trustBadgeLabel } from '../relayFederation';
+import type { EncryptedEnvelope, PeerTrustState } from '../relayFederation';
+import {
+  RELAY_E2E_DEFAULT_KEY_ID,
+  RELAY_ENVELOPE_LIMIT,
+  addEnvelopeEntry,
+  belongsToEnvelopeScope,
+  buildEncryptArgs,
+  envelopeId,
+  parseDecryptedEnvelope,
+  parseEnvelopeForwardResult,
+  parseEnvelopeList,
+  upsertEnvelopeEntry,
+  validateEncryptedPlaintext,
+} from '../relayEnvelopeFlow';
+import type { EnvelopeEntry } from '../relayEnvelopeFlow';
 import { Icon } from './work-icons';
 import { safeGetItem, safeSetItem } from '../storage';
 import './diagnostics.css';
@@ -60,10 +74,16 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   const [pairingOpen, setPairingOpen] = useState(false);
   const [peerDigest, setPeerDigest] = useState('');
   const [peerTrust, setPeerTrust] = useState<PeerTrustState>('unverified');
+  const [encryptedMode, setEncryptedMode] = useState(false);
+  const [envelopeEntries, setEnvelopeEntries] = useState<Record<string, EnvelopeEntry[]>>({});
+  const [envelopePhase, setEnvelopePhase] = useState<Record<string, { phase: 'idle' | 'loading' | 'loaded' | 'error'; error: string }>>({});
+  const [envelopeListenerError, setEnvelopeListenerError] = useState('');
   const formattedSafety = formatSafetyNumber(peerDigest);
 
   const logRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const envelopeEntriesRef = useRef(envelopeEntries);
+  envelopeEntriesRef.current = envelopeEntries;
 
   // Derived from the current workspace prop so a workspace change never renders or
   // fetches a room from the previous workspace before the reset effect runs.
@@ -83,6 +103,8 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   const sending = roomKey ? !!chat.sending[roomKey] : false;
   const sendError = roomKey ? chat.sendErrors[roomKey] ?? '' : '';
   const body = roomKey ? chat.drafts[roomKey] ?? '' : '';
+  const envelopeList = roomKey ? envelopeEntries[roomKey] ?? [] : [];
+  const currentEnvelopePhase = roomKey ? envelopePhase[roomKey] ?? { phase: 'idle' as const, error: '' } : { phase: 'idle' as const, error: '' };
 
   // UI-only state resets when the active workspace changes; per-room caches and
   // drafts stay keyed by (workspace, room) inside the reducer.
@@ -95,6 +117,10 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     setListenerError('');
     setActionMessage('');
     setActionError('');
+    setEncryptedMode(false);
+    setEnvelopeEntries({});
+    setEnvelopePhase({});
+    setEnvelopeListenerError('');
     stickToBottom.current = true;
   }, [workspaceId]);
 
@@ -180,6 +206,126 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     };
   }, [available, workspaceId]);
 
+  // Encrypted room history: list opaque envelopes, then decrypt each one through the backend.
+  useEffect(() => {
+    if (!available || !workspaceId || !selectedRoom || !encryptedMode) return;
+    const workspace = workspaceId;
+    const roomId = selectedRoom;
+    const key = relayRoomKey(workspace, roomId);
+    let cancelled = false;
+    setEnvelopePhase(previous => ({ ...previous, [key]: { phase: 'loading', error: '' } }));
+    invoke<unknown>('relay_list_envelopes', {
+      workspaceId: workspace,
+      roomId,
+      limit: RELAY_ENVELOPE_LIMIT,
+    }).then(async raw => {
+      if (cancelled) return;
+      let list: EncryptedEnvelope[];
+      try {
+        list = parseEnvelopeList(raw, {
+          workspaceId: workspace,
+          roomId,
+          keyId: RELAY_E2E_DEFAULT_KEY_ID,
+        }, RELAY_ENVELOPE_LIMIT);
+      } catch (reason) {
+        setEnvelopePhase(previous => ({ ...previous, [key]: { phase: 'error', error: String(reason) } }));
+        return;
+      }
+      const existing = new Map(
+        (envelopeEntriesRef.current[key] ?? []).map(entry => [envelopeId(entry.envelope), entry]),
+      );
+      const pending = list.map(envelope => existing.get(envelopeId(envelope)) ?? { envelope, status: 'pending' as const });
+      setEnvelopeEntries(previous => ({ ...previous, [key]: pending }));
+      for (const envelope of list) {
+        if (cancelled) return;
+        const id = envelopeId(envelope);
+        const prior = existing.get(id);
+        if (prior && (prior.status === 'ready' || prior.status === 'error')) continue;
+        try {
+          const decrypted = parseDecryptedEnvelope(
+            await invoke<unknown>('relay_e2e_decrypt', { envelope }),
+            envelope,
+          );
+          if (cancelled) return;
+          setEnvelopeEntries(previous => ({
+            ...previous,
+            [key]: upsertEnvelopeEntry(previous[key] ?? [], envelope, {
+              status: 'ready',
+              plaintext: decrypted.plaintext,
+            }),
+          }));
+        } catch (reason) {
+          if (cancelled) return;
+          setEnvelopeEntries(previous => ({
+            ...previous,
+            [key]: upsertEnvelopeEntry(previous[key] ?? [], envelope, {
+              status: 'error',
+              error: String(reason),
+            }),
+          }));
+        }
+      }
+      if (!cancelled) setEnvelopePhase(previous => ({ ...previous, [key]: { phase: 'loaded', error: '' } }));
+    }, reason => {
+      if (!cancelled) setEnvelopePhase(previous => ({ ...previous, [key]: { phase: 'error', error: String(reason) } }));
+    });
+    return () => { cancelled = true; };
+  }, [available, workspaceId, selectedRoom, encryptedMode, revision]);
+
+  // Live encrypted envelopes arrive on relay:envelope:<workspaceId> and are decrypted in place.
+  useEffect(() => {
+    if (!available || !workspaceId || !selectedRoom || !encryptedMode) return;
+    const workspace = workspaceId;
+    const roomId = selectedRoom;
+    const key = relayRoomKey(workspace, roomId);
+    const scope = { workspaceId: workspace, roomId, keyId: RELAY_E2E_DEFAULT_KEY_ID };
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    setEnvelopeListenerError('');
+    const onEnvelope = (event: { payload: unknown }) => {
+      if (disposed) return;
+      const payload = event.payload;
+      if (!belongsToEnvelopeScope(payload, scope)) return;
+      const id = envelopeId(payload);
+      const known = (envelopeEntriesRef.current[key] ?? []).find(entry => envelopeId(entry.envelope) === id);
+      if (known && (known.status === 'ready' || known.status === 'error')) return;
+      setEnvelopeEntries(previous => ({
+        ...previous,
+        [key]: addEnvelopeEntry(previous[key] ?? [], payload),
+      }));
+      void invoke<unknown>('relay_e2e_decrypt', { envelope: payload }).then(raw => {
+        if (disposed) return;
+        const decrypted = parseDecryptedEnvelope(raw, payload);
+        setEnvelopeEntries(previous => ({
+          ...previous,
+          [key]: upsertEnvelopeEntry(previous[key] ?? [], payload, {
+            status: 'ready',
+            plaintext: decrypted.plaintext,
+          }),
+        }));
+      }, reason => {
+        if (disposed) return;
+        setEnvelopeEntries(previous => ({
+          ...previous,
+          [key]: upsertEnvelopeEntry(previous[key] ?? [], payload, {
+            status: 'error',
+            error: String(reason),
+          }),
+        }));
+      });
+    };
+    listen<unknown>(`relay:envelope:${workspace}`, onEnvelope).then(stop => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(reason => {
+      if (!disposed) setEnvelopeListenerError(String(reason));
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [available, workspaceId, selectedRoom, encryptedMode]);
+
   useEffect(() => {
     stickToBottom.current = true;
   }, [workspaceId, selectedRoom]);
@@ -188,7 +334,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     const element = logRef.current;
     if (!element || !stickToBottom.current) return;
     element.scrollTop = element.scrollHeight;
-  }, [visibleMessages.length, selectedRoom, workspaceId]);
+  }, [visibleMessages.length, envelopeList.length, selectedRoom, workspaceId, encryptedMode]);
 
   function handleLogScroll(event: UIEvent<HTMLDivElement>) {
     const element = event.currentTarget;
@@ -261,6 +407,47 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     }
   }
 
+  async function sendEncryptedMessage(
+    workspace: string,
+    roomId: string,
+    key: string,
+    rawBody: string,
+    cleanSender: string,
+    cleanBody: string,
+  ) {
+    dispatch({ type: 'send_started', workspaceId: workspace, roomId });
+    setActionMessage('');
+    try {
+      const plaintext = validateEncryptedPlaintext(cleanBody);
+      const rawEnvelope = await invoke<unknown>(
+        'relay_e2e_encrypt',
+        buildEncryptArgs(workspace, roomId, RELAY_E2E_DEFAULT_KEY_ID, plaintext),
+      );
+      const scope = { workspaceId: workspace, roomId, keyId: RELAY_E2E_DEFAULT_KEY_ID };
+      if (!isEncryptedEnvelope(rawEnvelope) || !belongsToEnvelopeScope(rawEnvelope, scope)) {
+        throw new Error('The backend returned a malformed encrypted envelope.');
+      }
+      // The full envelope (with metadata) is sent opaque; plaintext never goes through relay_send_message.
+      const receipt = parseEnvelopeForwardResult(
+        await invoke<unknown>('relay_send_envelope', { envelope: rawEnvelope }),
+        rawEnvelope,
+      );
+      if (receipt.workspaceId !== workspace || receipt.roomId !== roomId || receipt.keyId !== RELAY_E2E_DEFAULT_KEY_ID) {
+        throw new Error('The relay returned a mismatched envelope receipt.');
+      }
+      setEnvelopeEntries(previous => ({
+        ...previous,
+        [key]: upsertEnvelopeEntry(previous[key] ?? [], rawEnvelope, { status: 'ready', plaintext }),
+      }));
+      dispatch({ type: 'draft_cleared_if_unchanged', workspaceId: workspace, roomId, sentRawBody: rawBody });
+      safeSetItem(SENDER_KEY, cleanSender);
+    } catch (reason) {
+      dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: String(reason) });
+    } finally {
+      dispatch({ type: 'send_finished', workspaceId: workspace, roomId });
+    }
+  }
+
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!available || !workspaceId || !selectedRoom || sending) return;
@@ -280,6 +467,10 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     }
     if (!cleanBody) {
       dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: 'Write a message before sending.' });
+      return;
+    }
+    if (encryptedMode) {
+      await sendEncryptedMessage(workspace, roomId, key, rawBody, cleanSender, cleanBody);
       return;
     }
     dispatch({ type: 'send_started', workspaceId: workspace, roomId });
@@ -422,14 +613,16 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                 <span className="relay-eyebrow">Conversation</span>
                 <h2 id="relay-room-heading">{selectedRoom ? `# ${selectedRoom}` : 'No room selected'}</h2>
                 <p className="relay-meta">{selectedRoom
-                  ? `${visibleMessages.length} shown · workspace ${workspaceId}`
+                  ? `${encryptedMode ? envelopeList.length : visibleMessages.length} shown · ${encryptedMode ? 'E2E encrypted · ' : ''}workspace ${workspaceId}`
                   : 'Pick an existing room or open one by ID.'}</p>
               </div>
-              {selectedRoom && messagesLoaded && <span className="relay-count">
-                {visibleMessages.length} {visibleMessages.length === 1 ? 'message' : 'messages'}
+              {selectedRoom && (encryptedMode ? (currentEnvelopePhase.phase === 'loaded' || envelopeList.length > 0) : messagesLoaded) && <span className="relay-count">
+                {encryptedMode
+                  ? `${envelopeList.length} encrypted ${envelopeList.length === 1 ? 'message' : 'messages'}`
+                  : `${visibleMessages.length} ${visibleMessages.length === 1 ? 'message' : 'messages'}`}
               </span>}
             </div>
-            {selectedRoom && messagesLoaded && <div className="relay-message-search">
+            {selectedRoom && messagesLoaded && !encryptedMode && <div className="relay-message-search">
               <label htmlFor="relay-message-search-input" className="relay-sr-only">Search messages in #{selectedRoom}</label>
               <input id="relay-message-search-input" type="search" value={messageQuery} maxLength={200}
                 placeholder={`Search #${selectedRoom} messages…`}
@@ -446,7 +639,52 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
               description="Select a room from the list or open one by ID to load its message history."
               icon={<Icon name="message" size={20} />}
             /> : <>
-              {messagesPhase === 'error' ? <div className="relay-alert" role="alert">
+              <div className="relay-toolbar" role="group" aria-label="Message transport">
+                <label className="relay-hint">
+                  <input type="checkbox" checked={encryptedMode} onChange={event => {
+                    setEncryptedMode(event.target.checked);
+                    setActionError('');
+                    setEnvelopeListenerError('');
+                  }} /> Encrypted room (E2E)
+                </label>
+                <span className="relay-hint">{encryptedMode
+                  ? 'Uses relay_e2e_encrypt → relay_send_envelope and decrypts incoming envelopes.'
+                  : 'Plaintext relay messages. Enable encrypted mode to send and read E2E envelopes.'}</span>
+              </div>
+              {encryptedMode ? <>
+                {envelopeListenerError && <div className="relay-alert" role="alert">
+                  <span>Live encrypted updates unavailable. {envelopeListenerError}</span>
+                </div>}
+                {currentEnvelopePhase.phase === 'error' ? <div className="relay-alert" role="alert">
+                  <span>Could not load encrypted messages. {currentEnvelopePhase.error}</span>
+                  <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry encrypted history</button>
+                </div>
+                  : currentEnvelopePhase.phase !== 'loaded' && !envelopeList.length ? <LoadingSkeleton
+                    className="relay-log relay-log--loading" label="Loading encrypted envelopes…" count={3} variant="bubble"
+                  />
+                  : envelopeList.length ? <div className="relay-log" ref={logRef} role="log" aria-live="polite"
+                    aria-label={`Encrypted messages in ${selectedRoom}`} onScroll={handleLogScroll}>
+                    {envelopeList.map(entry => <article key={envelopeId(entry.envelope)} className="relay-message">
+                      <span className="relay-avatar" aria-hidden="true"><Icon name="shield" size={16} /></span>
+                      <div className="relay-message-body">
+                        <header>
+                          <strong>Encrypted envelope</strong>
+                          <time dateTime={relayDateTime(entry.envelope.sentAt)}>{formatRelayTime(entry.envelope.sentAt)}</time>
+                        </header>
+                        {entry.status === 'ready' ? <p>{entry.plaintext}</p>
+                          : entry.status === 'error' ? <p role="alert">Could not decrypt this envelope: {entry.error}</p>
+                          : <p>Decrypting…</p>}
+                        <small className="relay-hint">key {entry.envelope.keyId} · nonce {entry.envelope.nonce.slice(0, 12)}…</small>
+                      </div>
+                    </article>)}
+                  </div>
+                  : <EmptyState
+                    className="relay-empty-state"
+                    title={`No encrypted messages in #${selectedRoom} yet`}
+                    description="Generate the room key in the safety-number panel, then send an encrypted message below."
+                    icon={<Icon name="shield" size={20} />}
+                  />}
+              </> : (messagesPhase === 'error' ? <div className="relay-alert" role="alert">
                 <span>Could not load messages. {roomMessages?.error}</span>
                 <button type="button" className="relay-btn relay-btn--sm" onClick={refresh}>Retry messages</button>
               </div>
@@ -478,7 +716,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                     title={`No messages in #${selectedRoom} yet`}
                     description={`Start the conversation below. Messages stay scoped to workspace ${workspaceId}.`}
                     icon={<Icon name="message" size={20} />}
-                  />}
+                  />)}
               <form className="relay-composer" onSubmit={sendMessage} noValidate>
                 {incomingDraft && <div className="relay-toolbar">
                   <button type="button" className="relay-btn" disabled={!!body}
@@ -501,12 +739,13 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                 <div className="relay-toolbar">
                   <button type="submit" className="relay-btn relay-primary" disabled={sending || !sender.trim() || !body.trim()}>
                     <Icon name="send" size={14} />
-                    {sending ? 'Sending…' : 'Send message'}
+                    {sending ? 'Sending…' : encryptedMode ? 'Send encrypted' : 'Send message'}
                   </button>
                   <button type="button" className="relay-btn" onClick={() => setPairingOpen(v => !v)}>
                     <Icon name="shield" size={14} />
                     {trustBadgeLabel(peerTrust)}
                   </button>
+                  {encryptedMode && <span className="relay-hint">XChaCha20-Poly1305 · key {RELAY_E2E_DEFAULT_KEY_ID}</span>}
                   <span className="relay-hint">Enter sends · Shift+Enter adds a new line · {body.length}/{RELAY_MAX_BODY}</span>
                 </div>
                 {pairingOpen && (
@@ -518,19 +757,20 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                           void invoke<{ safetyNumber?: string }>('relay_e2e_generate_key', {
                             workspaceId,
                             roomId: selectedRoom,
-                            keyId: 'k-default',
+                            keyId: RELAY_E2E_DEFAULT_KEY_ID,
                           }).then(res => {
                             if (res.safetyNumber) {
                               setPeerDigest(res.safetyNumber.replaceAll(' ', ''));
                               setPeerTrust('pending');
                             }
+                            setRevision(value => value + 1);
                           }).catch(reason => setActionError(String(reason)));
                         }}>Generate room key</button>
                         <button type="button" className="relay-btn" onClick={() => {
                           void invoke<{ safetyNumber?: string }>('relay_e2e_safety_number', {
                             workspaceId,
                             roomId: selectedRoom,
-                            keyId: 'k-default',
+                            keyId: RELAY_E2E_DEFAULT_KEY_ID,
                           }).then(res => {
                             if (res.safetyNumber) setPeerDigest(res.safetyNumber.replaceAll(' ', ''));
                           }).catch(reason => setActionError(String(reason)));
