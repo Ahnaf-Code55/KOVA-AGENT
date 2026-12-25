@@ -2,6 +2,7 @@ use crate::util::now_epoch_ms;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,6 +19,21 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_MESSAGES_PER_ROOM: usize = 200;
 const MAX_ROOMS: usize = 64;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+const ENVELOPE_NONCE_MIN_LEN: usize = 12;
+const ENVELOPE_NONCE_MAX_LEN: usize = 128;
+const ENVELOPE_CIPHERTEXT_MAX_LEN: usize = 65_536;
+const ENVELOPE_NONCE_CACHE_CAP: usize = 4_096;
+const ENVELOPE_RATE_WINDOW_MS: u64 = 10_000;
+const ENVELOPE_RATE_MAX_REQUESTS: usize = 60;
+const ENVELOPE_RATE_MAX_CLIENTS: usize = 1_024;
+const ENVELOPE_PRIVATE_MARKERS: [&str; 6] = [
+    "BEGIN PRIVATE KEY",
+    "BEGIN OPENSSH",
+    "sk-",
+    "ghp_",
+    "gho_",
+    "AKIA",
+];
 static RELAY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 type RequestParts = (String, String, Option<String>, Option<String>, String);
@@ -45,6 +61,159 @@ pub struct RelayStatus {
     pub rooms: usize,
     pub total_messages: usize,
 }
+
+/// Opaque federation envelope contract (#102). Wire-level AEAD encryption is
+/// intentionally handled separately with a standard audited crate; this struct
+/// only models the non-crypto admission boundary.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EncryptedEnvelope {
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub sent_at: u64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvelopeForwardResult {
+    pub accepted: bool,
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub sent_at: u64,
+    pub nonce_cache_size: usize,
+    pub client_requests_in_window: usize,
+}
+
+struct NonceCache {
+    cap: usize,
+    seen: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl Default for NonceCache {
+    fn default() -> Self {
+        Self::new(ENVELOPE_NONCE_CACHE_CAP)
+    }
+}
+
+impl NonceCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            seen: HashSet::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn check_and_insert(&mut self, key: String) -> Result<usize, String> {
+        if self.seen.contains(&key) {
+            return Err("replayed envelope nonce".to_string());
+        }
+        while self.order.len() >= self.cap {
+            if let Some(evicted) = self.order.pop_front() {
+                self.seen.remove(&evicted);
+            }
+        }
+        self.seen.insert(key.clone());
+        self.order.push_back(key);
+        Ok(self.seen.len())
+    }
+}
+
+struct ClientRateLimiter {
+    window_ms: u64,
+    max_requests: usize,
+    max_clients: usize,
+    buckets: HashMap<String, VecDeque<u64>>,
+}
+
+impl Default for ClientRateLimiter {
+    fn default() -> Self {
+        Self::new(
+            ENVELOPE_RATE_WINDOW_MS,
+            ENVELOPE_RATE_MAX_REQUESTS,
+            ENVELOPE_RATE_MAX_CLIENTS,
+        )
+    }
+}
+
+impl ClientRateLimiter {
+    fn new(window_ms: u64, max_requests: usize, max_clients: usize) -> Self {
+        Self {
+            window_ms: window_ms.max(1),
+            max_requests: max_requests.max(1),
+            max_clients: max_clients.max(1),
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn allow(&mut self, client_id: &str, now_ms: u64) -> Result<usize, String> {
+        let cutoff = now_ms.saturating_sub(self.window_ms);
+        if !self.buckets.contains_key(client_id) && self.buckets.len() >= self.max_clients {
+            self.buckets.retain(|_, hits| {
+                while matches!(hits.front(), Some(&ts) if ts <= cutoff) {
+                    hits.pop_front();
+                }
+                !hits.is_empty()
+            });
+            if self.buckets.len() >= self.max_clients {
+                return Err("envelope rate limit client table full".to_string());
+            }
+        }
+        let hits = self.buckets.entry(client_id.to_string()).or_default();
+        while matches!(hits.front(), Some(&ts) if ts <= cutoff) {
+            hits.pop_front();
+        }
+        if hits.len() >= self.max_requests {
+            return Err("envelope rate limit exceeded".to_string());
+        }
+        hits.push_back(now_ms);
+        Ok(hits.len())
+    }
+}
+
+#[derive(Default)]
+struct EnvelopeGate {
+    nonces: NonceCache,
+    limiter: ClientRateLimiter,
+}
+
+impl EnvelopeGate {
+    fn admit(
+        &mut self,
+        client_id: &str,
+        envelope: &EncryptedEnvelope,
+        now_ms: u64,
+    ) -> Result<EnvelopeForwardResult, String> {
+        let client = normalize_client_id(client_id)?;
+        let client_requests_in_window = self.limiter.allow(client, now_ms)?;
+        validate_encrypted_envelope(envelope)?;
+        let nonce_key = format!(
+            "{}|{}|{}|{}",
+            envelope.workspace_id,
+            envelope.room_id,
+            envelope.key_id,
+            envelope.nonce.trim()
+        );
+        let nonce_cache_size = self.nonces.check_and_insert(nonce_key)?;
+        Ok(EnvelopeForwardResult {
+            accepted: true,
+            workspace_id: envelope.workspace_id.clone(),
+            room_id: envelope.room_id.clone(),
+            key_id: envelope.key_id.clone(),
+            sent_at: envelope.sent_at,
+            nonce_cache_size,
+            client_requests_in_window,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct EnvelopeGateState(Mutex<EnvelopeGate>);
 
 struct RelayThread {
     stop: Arc<AtomicBool>,
@@ -153,6 +322,47 @@ fn valid_workspace_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn normalize_client_id(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("local");
+    }
+    if trimmed.len() > 128 || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("invalid client id".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn validate_encrypted_envelope(envelope: &EncryptedEnvelope) -> Result<(), String> {
+    if !valid_workspace_id(&envelope.workspace_id) {
+        return Err("invalid workspace id".to_string());
+    }
+    if !valid_room_id(&envelope.room_id) {
+        return Err("invalid room id".to_string());
+    }
+    if !valid_room_id(&envelope.key_id) {
+        return Err("invalid key id".to_string());
+    }
+    let nonce_trimmed_len = envelope.nonce.trim().len();
+    if nonce_trimmed_len < ENVELOPE_NONCE_MIN_LEN || envelope.nonce.len() > ENVELOPE_NONCE_MAX_LEN {
+        return Err("invalid envelope nonce length".to_string());
+    }
+    if envelope.ciphertext.trim().is_empty()
+        || envelope.ciphertext.len() > ENVELOPE_CIPHERTEXT_MAX_LEN
+    {
+        return Err("invalid envelope ciphertext length".to_string());
+    }
+    for field in [&envelope.key_id, &envelope.nonce, &envelope.ciphertext] {
+        if ENVELOPE_PRIVATE_MARKERS
+            .iter()
+            .any(|marker| field.contains(marker))
+        {
+            return Err("envelope contains forbidden key material marker".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn db_err(e: impl std::fmt::Display) -> String {
@@ -576,6 +786,22 @@ pub fn relay_send_message(
     );
     let _ = app.emit("relay:message", msg.clone());
     Ok(msg)
+}
+
+/// Non-crypto admission gate for opaque federation envelopes (#102).
+/// Validates envelope shape, rejects secret markers, enforces per-client rate
+/// limits, and rejects replayed nonces within `(workspaceId, roomId, keyId)`.
+#[tauri::command]
+pub fn relay_forward_envelope(
+    gate: State<'_, EnvelopeGateState>,
+    client_id: Option<String>,
+    envelope: EncryptedEnvelope,
+) -> Result<EnvelopeForwardResult, String> {
+    let mut guard = gate
+        .0
+        .lock()
+        .map_err(|_| "envelope gate lock poisoned".to_string())?;
+    guard.admit(client_id.as_deref().unwrap_or("local"), &envelope, now_epoch_ms())
 }
 
 #[tauri::command]
@@ -1388,5 +1614,101 @@ mod fuzz_and_concurrency_tests {
         assert_eq!(comp, (THREADS / 2 * PER) as i64);
         assert_eq!(pers, (THREADS / 2 * PER) as i64);
         tmp_cleanup(&path);
+    }
+
+    fn sample_envelope(workspace_id: &str, room_id: &str, nonce: &str) -> EncryptedEnvelope {
+        EncryptedEnvelope {
+            workspace_id: workspace_id.to_string(),
+            room_id: room_id.to_string(),
+            key_id: "k-2026-12".to_string(),
+            nonce: nonce.to_string(),
+            ciphertext: "b3BhcXVlLWNpcGhlcnRleHQ=".to_string(),
+            sent_at: 1_735_000_000_000,
+        }
+    }
+
+    #[test]
+    fn envelope_gate_accepts_valid_and_rejects_replay_and_bad_shapes() {
+        let mut gate = EnvelopeGate::default();
+        let env = sample_envelope("company", "general", "nonce-1234567890");
+        let ok = gate.admit("peer-a", &env, 1_000).unwrap();
+        assert!(ok.accepted);
+        assert_eq!(ok.workspace_id, "company");
+        assert_eq!(ok.room_id, "general");
+        assert_eq!(ok.key_id, "k-2026-12");
+        assert_eq!(ok.nonce_cache_size, 1);
+        assert_eq!(ok.client_requests_in_window, 1);
+
+        // Exact replay and whitespace-padded replay are rejected.
+        assert_eq!(
+            gate.admit("peer-a", &env, 1_001).unwrap_err(),
+            "replayed envelope nonce"
+        );
+        let padded = sample_envelope("company", "general", "  nonce-1234567890  ");
+        assert_eq!(
+            gate.admit("peer-b", &padded, 1_002).unwrap_err(),
+            "replayed envelope nonce"
+        );
+
+        // Same nonce in a different workspace is accepted because scope is part of the key.
+        let other_ws = sample_envelope("personal", "general", "nonce-1234567890");
+        let ok_other = gate.admit("peer-a", &other_ws, 1_003).unwrap();
+        assert_eq!(ok_other.nonce_cache_size, 2);
+
+        // Forbidden secret markers rejected.
+        let mut with_sk = sample_envelope("company", "general", "nonce-secret-01");
+        with_sk.ciphertext = "sk-live-not-ciphertext".to_string();
+        assert_eq!(
+            gate.admit("peer-a", &with_sk, 1_004).unwrap_err(),
+            "envelope contains forbidden key material marker"
+        );
+        let mut with_pem = sample_envelope("company", "general", "nonce-secret-02");
+        with_pem.ciphertext = "-----BEGIN PRIVATE KEY-----".to_string();
+        assert_eq!(
+            gate.admit("peer-a", &with_pem, 1_005).unwrap_err(),
+            "envelope contains forbidden key material marker"
+        );
+
+        // Short nonce and oversized ciphertext rejected.
+        let short_nonce = sample_envelope("company", "general", "too-short");
+        assert_eq!(
+            gate.admit("peer-a", &short_nonce, 1_006).unwrap_err(),
+            "invalid envelope nonce length"
+        );
+        let mut huge_ct = sample_envelope("company", "general", "nonce-huge-0001");
+        huge_ct.ciphertext = "A".repeat(ENVELOPE_CIPHERTEXT_MAX_LEN + 1);
+        assert_eq!(
+            gate.admit("peer-a", &huge_ct, 1_007).unwrap_err(),
+            "invalid envelope ciphertext length"
+        );
+    }
+
+    #[test]
+    fn envelope_nonce_cache_evicts_fifo_and_rate_limiter_resets_after_window() {
+        let mut cache = NonceCache::new(2);
+        assert_eq!(cache.check_and_insert("a".into()).unwrap(), 1);
+        assert_eq!(cache.check_and_insert("b".into()).unwrap(), 2);
+        assert!(cache.check_and_insert("a".into()).is_err());
+        assert_eq!(cache.check_and_insert("c".into()).unwrap(), 2);
+        // "a" was evicted FIFO, so it can enter again once displaced.
+        assert_eq!(cache.check_and_insert("a".into()).unwrap(), 2);
+
+        let mut limiter = ClientRateLimiter::new(10_000, 2, 2);
+        assert_eq!(limiter.allow("peer-1", 1_000).unwrap(), 1);
+        assert_eq!(limiter.allow("peer-1", 2_000).unwrap(), 2);
+        assert_eq!(
+            limiter.allow("peer-1", 3_000).unwrap_err(),
+            "envelope rate limit exceeded"
+        );
+        // Other client still allowed within its own bucket.
+        assert_eq!(limiter.allow("peer-2", 3_000).unwrap(), 1);
+        // Table full fails closed until a bucket expires.
+        assert_eq!(
+            limiter.allow("peer-3", 3_500).unwrap_err(),
+            "envelope rate limit client table full"
+        );
+        // After the 10s window elapses, peer-1 is allowed again and expired buckets evict.
+        assert_eq!(limiter.allow("peer-1", 12_001).unwrap(), 1);
+        assert_eq!(limiter.allow("peer-3", 13_501).unwrap(), 1);
     }
 }

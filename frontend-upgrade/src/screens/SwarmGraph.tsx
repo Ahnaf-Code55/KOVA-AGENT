@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createRequestGate } from '../governorEvals';
 import {
+  clampSwarmZoom,
   layoutSwarmDag,
   normalizeSwarmEvent,
   SWARM_EVENT_KINDS,
@@ -23,6 +24,7 @@ export default function SwarmGraph() {
   const [kindFilter, setKindFilter] = useState<SwarmEventKind | 'all'>('all');
   const [scrubIndex, setScrubIndex] = useState(0);
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
+  const [zoom, setZoom] = useState(1);
   const gate = useRef(createRequestGate());
 
   const loadReplay = useCallback(async () => {
@@ -131,7 +133,14 @@ export default function SwarmGraph() {
       <section className="kova-ops-panel" aria-labelledby="swarm-dag-heading">
         <div className="kova-ops-head">
           <h2 id="swarm-dag-heading">Execution DAG</h2>
-          <span className="kova-ops-meta">{layout.nodes.length} node{layout.nodes.length === 1 ? '' : 's'} · {layout.edges.length} edge{layout.edges.length === 1 ? '' : 's'}</span>
+          <div className="p2-header-actions">
+            <div className="p2-segmented" role="group" aria-label="Zoom controls">
+              <button type="button" aria-label="Zoom out" onClick={() => setZoom(z => clampSwarmZoom(z - 0.25))}>−</button>
+              <button type="button" aria-label="Reset zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+              <button type="button" aria-label="Zoom in" onClick={() => setZoom(z => clampSwarmZoom(z + 0.25))}>+</button>
+            </div>
+            <span className="kova-ops-meta">{layout.nodes.length} node{layout.nodes.length === 1 ? '' : 's'} · {layout.edges.length} edge{layout.edges.length === 1 ? '' : 's'}</span>
+          </div>
         </div>
         {loading && !events.length ? <LoadingSkeleton label="Loading swarm replay…" count={3} variant="card" />
           : !layout.nodes.length ? <EmptyState
@@ -139,7 +148,7 @@ export default function SwarmGraph() {
             description="Run a harness task or switch the event kind filter to inspect lifecycle transitions."
           /> : (
             <div className="p2-dag-wrap">
-              <svg className="p2-dag-svg" width={layout.width} height={layout.height} role="img" aria-label="Swarm lifecycle graph">
+              <svg className="p2-dag-svg" width={Math.round(layout.width * zoom)} height={Math.round(layout.height * zoom)} viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label="Swarm lifecycle graph">
                 {layout.edges.map(edge => {
                   const a = nodeMap.get(edge.from);
                   const b = nodeMap.get(edge.to);

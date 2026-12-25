@@ -1,11 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clampSwarmZoom,
   detectSeqGaps,
   layoutSwarmDag,
   normalizeSwarmEvent,
   sanitizeSwarmLabel,
 } from '../src/swarmGraph.ts';
+
+test('clampSwarmZoom bounds zoom levels cleanly', () => {
+  assert.equal(clampSwarmZoom(0.1), 0.75);
+  assert.equal(clampSwarmZoom(1.25), 1.25);
+  assert.equal(clampSwarmZoom(5), 1.5);
+  assert.equal(clampSwarmZoom(Number.NaN), 1);
+});
+
+test('out-of-order replay sorts deterministically by seq', () => {
+  const events = [
+    normalizeSwarmEvent({ id: 5, seq: 5, ts: 5000, kind: 'task_finished', actor: 'kova-lead', payload: {} }),
+    normalizeSwarmEvent({ id: 2, seq: 2, ts: 2000, kind: 'task_started', actor: 'kova-lead', payload: {} }),
+  ].filter(Boolean);
+  const layout = layoutSwarmDag(events, 'all');
+  assert.deepEqual(layout.nodes.map(n => n.seq), [2, 5]);
+  assert.deepEqual(layout.gaps, [{ afterSeq: 2, beforeSeq: 5, missingCount: 2 }]);
+});
 
 test('sanitizeSwarmLabel strips angle brackets and control chars and bounds length', () => {
   assert.equal(sanitizeSwarmLabel('<script>alert(1)</script>\x07ok', 16), 'scriptalert(1)/s');

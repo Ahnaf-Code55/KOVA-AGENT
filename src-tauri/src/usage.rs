@@ -1128,4 +1128,34 @@ mod tests {
         assert_eq!(severities, vec!["warn", "tripped"], "alerts: {:?}", report.alerts);
         let _ = fs::remove_file(path);
     }
+
+    #[test]
+    fn committed_eval_traces_match_rust_runaway_detector() {
+        // Issue #101: end-to-end Rust parity against evals/traces/*.jsonl.
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let normal = manifest.join("../evals/traces/normal_session.jsonl");
+        let runaway = manifest.join("../evals/traces/runaway_loop.jsonl");
+
+        let normal_rep =
+            ingest_jsonl_into(&conn, "eval-ws", "agent-a", normal.to_str().unwrap(), "fallback")
+                .expect("ingest normal trace");
+        assert!(
+            normal_rep.alerts.is_empty(),
+            "normal trace must emit 0 alerts: {:?}",
+            normal_rep.alerts
+        );
+
+        let runaway_rep =
+            ingest_jsonl_into(&conn, "eval-ws", "agent-b", runaway.to_str().unwrap(), "fallback")
+                .expect("ingest runaway trace");
+        let sevs: Vec<&str> = runaway_rep
+            .alerts
+            .iter()
+            .map(|a| a.severity.as_str())
+            .collect();
+        assert_eq!(sevs, vec!["warn", "tripped"], "alerts: {:?}", runaway_rep.alerts);
+        assert!(!runaway_rep.by_model.is_empty(), "byModel rollup must populate");
+    }
 }

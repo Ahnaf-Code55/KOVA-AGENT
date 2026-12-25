@@ -119,3 +119,21 @@ Steps 2–4 were executed against v0.8.13/v0.8.14 during the #194/#199/#186/#181
 debug-binary `about:blank` gotcha is documented in `docs/TROUBLESHOOTING.md` entry 6.
 Open playbook gaps found: no committed `check:links` result for the tag, and no Linux/macOS
 host in the Saif lane (rows stay NOT RUN in `docs/QA-MATRIX.md` until a host appears).
+
+### Full Playbook Dry-Run Log (2026-12-25, base `626f61c86`, `v0.9.0` NOT released / held)
+
+Executed on Linux against branch `feat/epics-completion-100-110` while keeping package version pinned at **`v0.8.14`** (no version bump, no tag pushed).
+
+| Step | Checklist Owner | Result | Measured Evidence / Notes |
+| --- | --- | --- | --- |
+| Sync & Rust tests | `@Ahnaf-Code55` | **PASS** | `cargo test`: `156 passed; 0 failed` (lib) + `3 passed; 0 failed` (`ox-ctx`). |
+| Rust lint | `@Ahnaf-Code55` | **PASS** | `cargo clippy --all-targets --no-deps -- -D warnings`: `0` warnings. |
+| Release link consistency | `@Ahnaf-Code55` | **PASS** | `npm run check:links`: `✓ release links consistent at v0.8.14`. |
+| Version bump / tag / push | `@Ahnaf-Code55` | **SKIPPED (held)** | Intentionally held per release rule — **`v0.9.0` is NOT released or tagged.** |
+| Dependency security audit | `@TRahman2414` | **PASS** | `npm audit`: `0` total vulns in root, `frontend-upgrade/`, and `relay/`. |
+| CSP / origin / relay gate tests | `@TRahman2414` | **PASS** | `security.test.mjs` inside `183/183` frontend tests; `events`, `relay` (incl. `envelope_gate_*`), `webhooks`, `secrets`, `bundle`, `router` tests inside `156/156` Rust lib tests. |
+| Frontend tests & production build | `@rahat010122` | **PASS** | `npm --prefix frontend-upgrade test`: `183/183` passed; `vite build`: `✓ built in 5.24s`. |
+| Live dark/light & narrow-width visual check | `@rahat010122` | **NOT RUN** | Requires live browser/app screenshots; PR body must attach `### Before`/`### After` or `no-visual-change`. |
+| Evals self-check & parity suites | `@hsaif2208-a11y` | **PASS** | `run_evals.py self-check`: `6/6`; `verify_usage_traces.py`: `2/2`; `run_reflection_benchmark.py`: `10/10` (`100.0%` vs `0/10` baseline). |
+| Post-release live app smoke | `@hsaif2208-a11y` | **NOT RUN** | `node automations/smoke-check.mjs`: `0 pass, 0 fail, 6 skip` (app not launched during CLI dry-run; earlier Windows live wave `52/54` recorded above). |
+| QA-MATRIX sign-off row | `@hsaif2208-a11y` | **PASS** | Recorded under `Epic completion verification — Linux` in `docs/QA-MATRIX.md`. |
