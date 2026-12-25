@@ -17,6 +17,7 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
   const [lastReadSeq, setLastReadSeq] = useState(0);
   const [error, setError] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const loadRecent = useCallback(async () => {
     if (!available) return;
@@ -42,10 +43,22 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) {
+        setOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
   }, [open]);
 
   const unread = useMemo(() => countUnreadActivities(items, lastReadSeq), [items, lastReadSeq]);
@@ -58,6 +71,7 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
   return (
     <div className="p2-activity-wrap" ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="shell-bell-btn"
         aria-label={unread > 0 ? `Activity Center (${unread} unread)` : 'Activity Center'}
