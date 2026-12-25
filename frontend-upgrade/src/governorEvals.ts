@@ -447,3 +447,55 @@ export function parseRunnerRetryPlanResult(value: unknown): RunnerRetryPlanResul
   if (!isRunnerRetryPlanResult(value)) throw new Error('Malformed runner retry plan result.');
   return value as RunnerRetryPlanResult;
 }
+
+// ---------------------------------------------------------------------------
+// Job Queue types + validators
+// ---------------------------------------------------------------------------
+
+export type WorkerJob = {
+  id: number;
+  workspaceId: string;
+  title: string;
+  prompt: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  priority: number;
+  attempts: number;
+  maxRetries: number;
+  assignedAgent: string | null;
+  routedModel: string | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export function isWorkerJob(value: unknown): value is WorkerJob {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const j = value as Record<string, unknown>;
+  return typeof j.id === 'number' &&
+    typeof j.workspaceId === 'string' &&
+    typeof j.title === 'string' &&
+    typeof j.prompt === 'string' &&
+    (j.status === 'queued' || j.status === 'running' || j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled') &&
+    typeof j.priority === 'number' && Number.isFinite(j.priority) &&
+    typeof j.attempts === 'number' && Number.isFinite(j.attempts) &&
+    typeof j.maxRetries === 'number' && Number.isFinite(j.maxRetries) && j.maxRetries >= 0 &&
+    (j.assignedAgent === null || typeof j.assignedAgent === 'string') &&
+    (j.routedModel === null || typeof j.routedModel === 'string') &&
+    (j.lastError === null || typeof j.lastError === 'string') &&
+    typeof j.createdAt === 'number' && Number.isFinite(j.createdAt) &&
+    typeof j.updatedAt === 'number' && Number.isFinite(j.updatedAt);
+}
+
+export function isJobListResult(value: unknown): value is WorkerJob[] {
+  return Array.isArray(value) && value.every(isWorkerJob);
+}
+
+export function parseWorkerJob(value: unknown): WorkerJob {
+  if (!isWorkerJob(value)) throw new Error('Malformed worker job response.');
+  return value as WorkerJob;
+}
+
+export function parseJobListResult(value: unknown): WorkerJob[] {
+  if (!isJobListResult(value)) throw new Error('Malformed job list response.');
+  return value;
+}

@@ -11,6 +11,7 @@ import Groups from './screens/Groups';
 import { Icon as PageIcon, type WorkIconName } from './screens/work-icons';
 import Governor from './screens/Governor';
 import Evals from './screens/Evals';
+import Jobs from './screens/Jobs';
 import AuditLog from './screens/AuditLog';
 import ContextExplorer from './screens/ContextExplorer';
 import { isTauri } from '@tauri-apps/api/core';
@@ -37,7 +38,7 @@ const pageIcons: Record<string, WorkIconName> = {
   'KOVA Agent': 'home', 'Report': 'file-text', 'Relay chat': 'message',
   'People': 'user', 'Agents': 'sparkle', 'Groups': 'users', 'Meetings': 'calendar',
   'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity',
-  'Governor': 'shield', 'Evals': 'flask', 'Audit log': 'list', 'Diagnostics': 'activity',
+  'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
 };
 const sections = Object.keys(pageIcons);
@@ -128,6 +129,7 @@ function App() {
       {section === 'Evals' && <Evals />}
 {section === 'Audit log' && <AuditLog />}
       {section === 'Context explorer' && <ContextExplorer />}
+      {section === 'Jobs' && <Jobs workspaceId={workspaceId} />}
       {section === 'Checkpoints' && <Checkpoints />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Report'}>

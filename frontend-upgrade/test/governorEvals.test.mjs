@@ -14,7 +14,10 @@ import {
   isEvalComparison,
   isEvalRun,
   isReflectionEntry,
+  isWorkerJob,
   parseBudgetConfig,
+  parseJobListResult,
+  parseWorkerJob,
 } from '../src/governorEvals.ts';
 
 const validCase = { name: 'repo_map', ok: true, durationMs: 12, detail: '12 files, 2048 bytes' };
@@ -203,4 +206,40 @@ test('contrastive decisions must identify a submitted winner or explicitly keep 
   assert.equal(isContrastiveDecision({ ...decision, costDeltaUsd: Infinity }, ['a']), false);
   assert.equal(isContrastiveDecision({ ...decision, improved: false }, ['a']), false);
   assert.equal(isContrastiveDecision({ ...decision, improved: false, winnerId: null }, ['a']), true);
+});
+
+test('job guards validate worker job payloads and parse job list results', () => {
+  const validJob = {
+    id: 7,
+    workspaceId: 'company',
+    title: 'Process inbound events',
+    prompt: 'Handle the webhook payload',
+    status: 'queued',
+    priority: 10,
+    attempts: 0,
+    maxRetries: 2,
+    assignedAgent: 'kova-worker',
+    routedModel: 'chutes-fast',
+    lastError: null,
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+  assert.equal(isWorkerJob(validJob), true);
+
+  assert.equal(isWorkerJob({ ...validJob, status: 'paused' }), false);
+  assert.equal(isWorkerJob({ ...validJob, id: '7' }), false);
+  assert.equal(isWorkerJob({ ...validJob, priority: 'high' }), false);
+  assert.equal(isWorkerJob({ ...validJob, assignedAgent: 42 }), false);
+  assert.equal(isWorkerJob({ ...validJob, createdAt: 'yesterday' }), false);
+
+  const parsed = parseJobListResult([validJob, { ...validJob, id: 8, status: 'running' }]);
+  assert.deepEqual(parsed, [
+    { ...validJob },
+    { ...validJob, id: 8, status: 'running' },
+  ]);
+  assert.throws(() => parseJobListResult([{ ...validJob, status: 'bad' }]), /Malformed job list/);
+
+  const single = parseWorkerJob(validJob);
+  assert.deepEqual(single, validJob);
+  assert.throws(() => parseWorkerJob({ ...validJob, maxRetries: -1 }), /Malformed worker job/);
 });
