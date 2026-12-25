@@ -5,7 +5,7 @@ import {
   countUnreadActivities,
   mapEventToActivity,
   mergeActivityItems,
-} from '../src/activityCenter.ts';
+} from '../src/activityCenterLogic.ts';
 
 test('activity mapper classifies breaker, budget, and relay events with safe routing', () => {
   const breaker = mapEventToActivity({ id: 1, seq: 1, ts: 1000, kind: 'breaker_tripped', actor: 'governor', payload: { reason: 'loop' } });

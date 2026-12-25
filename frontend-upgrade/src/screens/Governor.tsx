@@ -36,6 +36,8 @@ import type {
   RunnerRetryPlanResult,
 } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { parseRouteHealthStats } from '../desktopIpc';
+import type { RouteHealthStats } from '../desktopIpc';
 import { parseRetryStepResult } from '../retryTimeline';
 import type { RetryStepResult } from '../retryTimeline';
 import {
@@ -66,6 +68,28 @@ export default function Governor() {
   const [clis, setClis] = useState<CliStatus[]>([]);
   const [cliLoading, setCliLoading] = useState(false);
   const [cliError, setCliError] = useState('');
+
+  const [routeHealth, setRouteHealth] = useState<RouteHealthStats[]>([]);
+  const [routeHealthLoading, setRouteHealthLoading] = useState(false);
+  const [routeHealthError, setRouteHealthError] = useState('');
+
+  const loadRouteHealth = useCallback(async () => {
+    if (!available) return;
+    setRouteHealthLoading(true);
+    setRouteHealthError('');
+    try {
+      const res = await invoke<unknown>('router_health_stats');
+      setRouteHealth(parseRouteHealthStats(res));
+    } catch (reason) {
+      setRouteHealthError(String(reason));
+    } finally {
+      setRouteHealthLoading(false);
+    }
+  }, [available]);
+
+  useEffect(() => {
+    void loadRouteHealth();
+  }, [loadRouteHealth]);
 
   const [budget, setBudget] = useState<BudgetConfig>({ maxTurns: 40, maxMinutes: 30, maxCostUsd: 5 });
   const [budgetMessage, setBudgetMessage] = useState('');
@@ -951,6 +975,39 @@ export default function Governor() {
       </section>
 
       {/* ---------- Harness² Agent Cards ---------- */}
+      {/* ---------- Router health stats (#184/#205) ---------- */}
+      <section className="kova-ops-panel" aria-labelledby="gov-router-health-heading">
+        <div className="kova-ops-head">
+          <h2 id="gov-router-health-heading">Router health stats</h2>
+          <span className="kova-ops-meta">
+            <button type="button" className="ops-btn ops-btn--sm" disabled={!available || routeHealthLoading} onClick={() => void loadRouteHealth()}>
+              {routeHealthLoading ? 'Refreshing.' : 'Refresh'}
+            </button>
+          </span>
+        </div>
+        {routeHealthError && <div className="ops-alert" role="alert"><span>{routeHealthError}</span></div>}
+        {routeHealth.length === 0 ? (
+          <p className="kova-ops-meta" role="status">No route outcomes recorded yet this session — stats appear after routed calls.</p>
+        ) : (
+          <div className="kova-ops-table-wrap">
+            <table>
+              <thead><tr><th>Route</th><th>Calls</th><th>Errors</th><th>Error rate</th><th>EMA latency</th></tr></thead>
+              <tbody>
+                {routeHealth.map(stats => (
+                  <tr key={stats.routeId}>
+                    <td>{stats.routeId}</td>
+                    <td>{stats.calls}</td>
+                    <td>{stats.errors}</td>
+                    <td>{stats.errorRatePct.toFixed(1)}%</td>
+                    <td>{stats.emaLatencyMs.toFixed(1)} ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <section className="kova-ops-panel" aria-labelledby="gov-cards-heading">
         <div className="kova-ops-head">
           <h2 id="gov-cards-heading">Harness² agent cards</h2>
@@ -1092,6 +1149,32 @@ export default function Governor() {
                   <span className="kova-ops-meta">{step.reflectionsUsed} reflection{step.reflectionsUsed === 1 ? '' : 's'} · {step.handoffPacket.diagnostics.length} diagnostic{step.handoffPacket.diagnostics.length === 1 ? '' : 's'}</span>
                 </div>
                 <p>{step.reason}</p>
+                <details>
+                  <summary>Retry handoff packet</summary>
+                  <p className="kova-ops-meta">Attempt {step.handoffPacket.attempt}/{step.handoffPacket.maxAttempts}
+                    {step.handoffPacket.recommendedModel ? ` · recommended model ${step.handoffPacket.recommendedModel}` : ''}</p>
+                  <p>{step.handoffPacket.summary}</p>
+                  {step.handoffPacket.reflectionLessons.length > 0 && (
+                    <>
+                      <p className="kova-ops-meta">Reflection lessons</p>
+                      <ul>
+                        {step.handoffPacket.reflectionLessons.map((lesson, lessonIdx) => (
+                          <li key={lessonIdx}>{lesson}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {step.handoffPacket.diagnostics.length > 0 && (
+                    <>
+                      <p className="kova-ops-meta">Diagnostics</p>
+                      <ul>
+                        {step.handoffPacket.diagnostics.map((diag, diagIdx) => (
+                          <li key={diagIdx}>{diag.file}:{diag.line}:{diag.column} [{diag.severity}] {diag.message} ({diag.source})</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </details>
                 <div className="kova-ops-row">
                   {step.checkpoint && (
                     <button type="button" className="ops-btn ops-btn--sm" onClick={() => void rollbackCheckpoint(step.checkpoint!.id)}>

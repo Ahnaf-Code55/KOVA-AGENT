@@ -110,6 +110,24 @@ test('eval guards and formatters handle valid payloads and deltas', () => {
     cachedCallMs: 2,
     secondCallWasCached: true,
     trimSavedPct: 35,
+    outlineBytes: 1024,
+    outlineSavedPct: 75,
+    outlineFirstCallMs: 9,
+    outlineCachedCallMs: 0,
+    outlineSecondCallWasCached: true,
+    discoveredContextFiles: 1,
+  }), true);
+
+  // Pre-#197 shape without the outline cache fields stays accepted
+  // (fields are optional for backward compatibility — see #217 resolution).
+  assert.equal(isContextBenchmark({
+    repoCwd: '/repo',
+    filesScanned: 50,
+    repoMapBytes: 4096,
+    firstCallMs: 80,
+    cachedCallMs: 2,
+    secondCallWasCached: true,
+    trimSavedPct: 35,
   }), true);
 
   assert.equal(formatDelta(5.5, '%'), '+5.5%');
