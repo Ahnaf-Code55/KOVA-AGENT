@@ -74,6 +74,9 @@ impl RelayState {
         }
         let db_path: PathBuf = dir.join("relay.db");
         let conn = Connection::open(db_path).map_err(|e| format!("relay db open failed: {e}"))?;
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+        );
         init_schema(&conn).map_err(|e| format!("relay schema init failed: {e}"))?;
         Ok(Self {
             running: Arc::default(),

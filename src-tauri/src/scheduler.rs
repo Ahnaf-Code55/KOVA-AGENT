@@ -1,0 +1,327 @@
+//! Natural-Language Routine Scheduler (vs Hermes).
+//!
+//! Converts human-readable schedules (`"every 15m"`, `"every 2h"`,
+//! `"daily at 09:00"`, `"weekdays at 08:30"`, `"weekly on monday 10:00"`) into
+//! deterministic structured schedules with next-run calculation, pause/resume
+//! toggles, and Relay/Activity-Center delivery targets.
+
+use crate::util::{hive_root, now_epoch_ms, read_json_capped, write_json_atomic};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::State;
+
+const MAX_SCHEDULES_BYTES: u64 = 512 * 1024;
+const MAX_SCHEDULES: usize = 64;
+
+#[derive(Default)]
+pub struct SchedulerLock(pub Mutex<()>);
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedSchedule {
+    pub raw: String,
+    pub kind: String, // interval | daily | weekdays | weekly
+    pub interval_secs: Option<u64>,
+    pub hour: Option<u8>,
+    pub minute: Option<u8>,
+    pub weekday: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledMission {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub schedule: ParsedSchedule,
+    pub target: String, // relay:<room> | notification | job_queue
+    pub paused: bool,
+    pub next_run_ms: u64,
+    pub updated_at: u64,
+}
+
+fn parse_hhmm(raw: &str) -> Result<(u8, u8), String> {
+    let (h_s, m_s) = raw
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| format!("expected HH:MM time, got '{raw}'"))?;
+    let h: u8 = h_s
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid hour in '{raw}'"))?;
+    let m: u8 = m_s
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid minute in '{raw}'"))?;
+    if h >= 24 || m >= 60 {
+        return Err(format!("time out of range in '{raw}'"));
+    }
+    Ok((h, m))
+}
+
+pub fn parse_natural_schedule(input: &str) -> Result<ParsedSchedule, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 {
+        return Err("schedule must be 1..=80 chars".to_string());
+    }
+    let lc = trimmed.to_ascii_lowercase();
+
+    if let Some(rest) = lc.strip_prefix("every ") {
+        let rest = rest.trim();
+        let (num_str, mult) = if let Some(n) = rest.strip_suffix("minutes").or_else(|| rest.strip_suffix("min")).or_else(|| rest.strip_suffix('m')) {
+            (n.trim(), 60u64)
+        } else if let Some(n) = rest.strip_suffix("hours").or_else(|| rest.strip_suffix("hour")).or_else(|| rest.strip_suffix('h')) {
+            (n.trim(), 3600u64)
+        } else if let Some(n) = rest.strip_suffix("days").or_else(|| rest.strip_suffix("day")).or_else(|| rest.strip_suffix('d')) {
+            (n.trim(), 86_400u64)
+        } else {
+            return Err(format!("unsupported interval unit in '{trimmed}' (use m, h, or d)"));
+        };
+        let qty: u64 = num_str
+            .parse()
+            .map_err(|_| format!("invalid interval number in '{trimmed}'"))?;
+        if qty == 0 || qty > 365 {
+            return Err("interval quantity must be 1..=365".to_string());
+        }
+        let secs = qty.saturating_mul(mult).max(60);
+        return Ok(ParsedSchedule {
+            raw: trimmed.to_string(),
+            kind: "interval".to_string(),
+            interval_secs: Some(secs),
+            hour: None,
+            minute: None,
+            weekday: None,
+            summary: format!("Every {secs}s"),
+        });
+    }
+
+    if let Some(rest) = lc.strip_prefix("daily at ") {
+        let (h, m) = parse_hhmm(rest)?;
+        return Ok(ParsedSchedule {
+            raw: trimmed.to_string(),
+            kind: "daily".to_string(),
+            interval_secs: Some(86_400),
+            hour: Some(h),
+            minute: Some(m),
+            weekday: None,
+            summary: format!("Daily at {h:02}:{m:02} UTC"),
+        });
+    }
+
+    if let Some(rest) = lc.strip_prefix("weekdays at ") {
+        let (h, m) = parse_hhmm(rest)?;
+        return Ok(ParsedSchedule {
+            raw: trimmed.to_string(),
+            kind: "weekdays".to_string(),
+            interval_secs: Some(86_400),
+            hour: Some(h),
+            minute: Some(m),
+            weekday: None,
+            summary: format!("Weekdays at {h:02}:{m:02} UTC"),
+        });
+    }
+
+    if let Some(rest) = lc.strip_prefix("weekly on ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() < 2 {
+            return Err("expected 'weekly on <weekday> HH:MM'".to_string());
+        }
+        let day = parts[0];
+        let valid_days = [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ];
+        if !valid_days.contains(&day) {
+            return Err(format!("invalid weekday '{day}'"));
+        }
+        let (h, m) = parse_hhmm(parts[parts.len() - 1])?;
+        return Ok(ParsedSchedule {
+            raw: trimmed.to_string(),
+            kind: "weekly".to_string(),
+            interval_secs: Some(7 * 86_400),
+            hour: Some(h),
+            minute: Some(m),
+            weekday: Some(day.to_string()),
+            summary: format!("Every {day} at {h:02}:{m:02} UTC"),
+        });
+    }
+
+    Err(format!(
+        "unrecognized schedule '{trimmed}' — try 'every 15m', 'every 2h', 'daily at 09:00', 'weekdays at 08:30', or 'weekly on monday 10:00'"
+    ))
+}
+
+/// Deterministic next-run epoch ms estimate (UTC).
+pub fn next_run_epoch_ms(sched: &ParsedSchedule, now_ms: u64) -> u64 {
+    match sched.kind.as_str() {
+        "interval" => now_ms.saturating_add(sched.interval_secs.unwrap_or(900) * 1000),
+        "daily" | "weekdays" => {
+            let day_ms = 86_400_000u64;
+            let day_start = (now_ms / day_ms) * day_ms;
+            let target_offset =
+                (sched.hour.unwrap_or(9) as u64 * 3600 + sched.minute.unwrap_or(0) as u64 * 60)
+                    * 1000;
+            let mut next = day_start + target_offset;
+            if next <= now_ms {
+                next = next.saturating_add(day_ms);
+            }
+            next
+        }
+        "weekly" => now_ms.saturating_add(7 * 86_400_000),
+        _ => now_ms.saturating_add(900_000),
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn schedules_path() -> Result<PathBuf, String> {
+    Ok(hive_root()?.join("schedules.json"))
+}
+
+fn read_schedules() -> Result<Vec<ScheduledMission>, String> {
+    let path = schedules_path()?;
+    let val = read_json_capped(&path, MAX_SCHEDULES_BYTES, json!({ "schedules": [] }))?;
+    let arr = val
+        .get("schedules")
+        .cloned()
+        .ok_or_else(|| format!("corrupt {}: missing 'schedules' field", path.display()))?;
+    serde_json::from_value(arr).map_err(|e| format!("corrupt schedules.json: {e}"))
+}
+
+fn write_schedules(items: &[ScheduledMission]) -> Result<(), String> {
+    let path = schedules_path()?;
+    let val: Value = json!({ "schedules": items });
+    write_json_atomic(&path, &val, MAX_SCHEDULES_BYTES)
+}
+
+#[tauri::command]
+pub fn scheduler_parse(expression: String) -> Result<ParsedSchedule, String> {
+    parse_natural_schedule(&expression)
+}
+
+#[tauri::command]
+pub fn scheduler_list(lock: State<'_, SchedulerLock>) -> Result<Vec<ScheduledMission>, String> {
+    let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    read_schedules()
+}
+
+#[tauri::command]
+pub fn scheduler_upsert(
+    lock: State<'_, SchedulerLock>,
+    id: String,
+    name: String,
+    prompt: String,
+    expression: String,
+    target: Option<String>,
+) -> Result<ScheduledMission, String> {
+    if !valid_id(&id) {
+        return Err("invalid schedule id".to_string());
+    }
+    let clean_name: String = name.trim().chars().take(80).collect();
+    let clean_prompt: String = prompt.trim().chars().take(2000).collect();
+    if clean_name.is_empty() || clean_prompt.is_empty() {
+        return Err("name and prompt are required".to_string());
+    }
+    let schedule = parse_natural_schedule(&expression)?;
+    let now = now_epoch_ms();
+    let mission = ScheduledMission {
+        id: id.clone(),
+        name: clean_name,
+        prompt: clean_prompt,
+        next_run_ms: next_run_epoch_ms(&schedule, now),
+        schedule,
+        target: target
+            .map(|s| s.trim().chars().take(64).collect())
+            .filter(|s: &String| !s.is_empty())
+            .unwrap_or_else(|| "notification".to_string()),
+        paused: false,
+        updated_at: now,
+    };
+
+    let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let mut list = read_schedules()?;
+    if let Some(pos) = list.iter().position(|m| m.id == id) {
+        list[pos] = mission.clone();
+    } else {
+        if list.len() >= MAX_SCHEDULES {
+            return Err(format!("schedule limit ({MAX_SCHEDULES}) reached"));
+        }
+        list.push(mission.clone());
+    }
+    write_schedules(&list)?;
+    Ok(mission)
+}
+
+#[tauri::command]
+pub fn scheduler_toggle(
+    lock: State<'_, SchedulerLock>,
+    id: String,
+    paused: bool,
+) -> Result<ScheduledMission, String> {
+    let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let mut list = read_schedules()?;
+    let mission = list
+        .iter_mut()
+        .find(|m| m.id == id)
+        .ok_or_else(|| format!("schedule '{id}' not found"))?;
+    mission.paused = paused;
+    mission.updated_at = now_epoch_ms();
+    if !paused {
+        mission.next_run_ms = next_run_epoch_ms(&mission.schedule, mission.updated_at);
+    }
+    let updated = mission.clone();
+    write_schedules(&list)?;
+    Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_interval_daily_weekdays_and_weekly_schedules() {
+        let s1 = parse_natural_schedule("every 15m").expect("15m");
+        assert_eq!(s1.kind, "interval");
+        assert_eq!(s1.interval_secs, Some(900));
+
+        let s2 = parse_natural_schedule("daily at 09:30").expect("daily");
+        assert_eq!(s2.kind, "daily");
+        assert_eq!((s2.hour, s2.minute), (Some(9), Some(30)));
+
+        let s3 = parse_natural_schedule("weekdays at 08:00").expect("weekdays");
+        assert_eq!(s3.kind, "weekdays");
+
+        let s4 = parse_natural_schedule("weekly on monday 10:15").expect("weekly");
+        assert_eq!(s4.kind, "weekly");
+        assert_eq!(s4.weekday.as_deref(), Some("monday"));
+
+        assert!(parse_natural_schedule("every 0m").is_err());
+        assert!(parse_natural_schedule("daily at 25:00").is_err());
+        assert!(parse_natural_schedule("whenever").is_err());
+    }
+
+    #[test]
+    fn next_run_epoch_ms_advances_cleanly_in_future() {
+        let s = parse_natural_schedule("every 15m").expect("15m");
+        assert_eq!(next_run_epoch_ms(&s, 1_000), 901_000);
+
+        let d = parse_natural_schedule("daily at 09:00").expect("daily");
+        let day_start = 86_400_000 * 100;
+        assert!(next_run_epoch_ms(&d, day_start + 3_600_000) > day_start + 3_600_000);
+        assert!(next_run_epoch_ms(&d, day_start + 40_000_000) > day_start + 86_400_000);
+    }
+}

@@ -274,26 +274,36 @@ fn write_reflections(list: &[ReflectionEntry]) -> Result<(), String> {
     write_json_atomic(&path, &json!({ "reflections": list }), MAX_JSON_BYTES)
 }
 
-fn score_reflection_relevance(r: &ReflectionEntry, query_tokens: &[String], full_query: &str) -> u32 {
+/// Corpus-aware BM25 scoring (`k1 = 1.5, b = 0.75`) so rare technical terms
+/// (like `refname`, `E0425`, `CORS`) decisively outrank generic words (`fix`, `error`).
+fn bm25_score_reflection(
+    doc_text: &str,
+    full_query: &str,
+    query_tokens: &[String],
+    idf_map: &std::collections::HashMap<String, f64>,
+    avg_dl: f64,
+) -> f64 {
     if query_tokens.is_empty() {
-        return 1;
+        return 1.0;
     }
-    let lesson_lc = r.lesson.to_ascii_lowercase();
-    let domain_lc = r.domain.to_ascii_lowercase();
-    let outcome_lc = r.outcome.to_ascii_lowercase();
-    let mut score = 0u32;
-    if lesson_lc.contains(full_query) || domain_lc.contains(full_query) {
-        score += 10;
-    }
+    let words: Vec<&str> = doc_text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .filter(|t| t.len() >= 2)
+        .collect();
+    let dl = words.len().max(1) as f64;
+    let k1 = 1.5_f64;
+    let b = 0.75_f64;
+
+    let mut score = if doc_text.contains(full_query) { 2.5 } else { 0.0 };
     for tok in query_tokens {
-        if lesson_lc.contains(tok) {
-            score += 3;
-        }
-        if domain_lc.contains(tok) {
-            score += 2;
-        }
-        if outcome_lc.contains(tok) {
-            score += 1;
+        let tf = words.iter().filter(|w| **w == tok.as_str()).count() as f64;
+        if tf > 0.0 {
+            let idf = idf_map.get(tok).copied().unwrap_or(1.0);
+            let denom = tf + k1 * (1.0 - b + b * (dl / avg_dl.max(1.0)));
+            score += idf * ((tf * (k1 + 1.0)) / denom);
+        } else if doc_text.contains(tok.as_str()) {
+            // Partial substring fallback for hyphenated identifiers.
+            score += idf_map.get(tok).copied().unwrap_or(1.0) * 0.4;
         }
     }
     score
@@ -310,26 +320,68 @@ fn filter_reflections(
     let tokens: Vec<String> = q
         .as_deref()
         .map(|s| {
-            s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            let mut uniq = Vec::new();
+            for t in s
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
                 .filter(|t| t.len() >= 2)
-                .map(String::from)
-                .collect()
+            {
+                let owned = t.to_string();
+                if !uniq.contains(&owned) {
+                    uniq.push(owned);
+                }
+            }
+            uniq
         })
         .unwrap_or_default();
 
-    let mut scored: Vec<(u32, usize, ReflectionEntry)> = list
+    let domain_filtered: Vec<(usize, ReflectionEntry)> = list
         .into_iter()
         .enumerate()
         .filter(|(_, r)| {
             d.as_deref()
                 .is_none_or(|dom| r.domain.to_ascii_lowercase() == dom)
         })
-        .filter_map(|(idx, r)| {
-            let s = match q.as_deref() {
-                None => 1,
-                Some(full) => score_reflection_relevance(&r, &tokens, full),
-            };
-            if s > 0 {
+        .collect();
+
+    let Some(full) = q.as_deref() else {
+        return domain_filtered
+            .into_iter()
+            .rev()
+            .take(limit.clamp(1, 50))
+            .map(|(_, r)| r)
+            .collect();
+    };
+
+    let docs: Vec<String> = domain_filtered
+        .iter()
+        .map(|(_, r)| {
+            format!("{} {} {}", r.lesson, r.domain, r.outcome).to_ascii_lowercase()
+        })
+        .collect();
+    let n_docs = docs.len().max(1) as f64;
+    let avg_dl = docs
+        .iter()
+        .map(|doc| {
+            doc.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .filter(|t| t.len() >= 2)
+                .count() as f64
+        })
+        .sum::<f64>()
+        / n_docs;
+
+    let mut idf_map = std::collections::HashMap::new();
+    for tok in &tokens {
+        let df = docs.iter().filter(|doc| doc.contains(tok.as_str())).count() as f64;
+        let idf = ((n_docs - df + 0.5) / (df + 0.5) + 1.0).ln();
+        idf_map.insert(tok.clone(), idf.max(0.1));
+    }
+
+    let mut scored: Vec<(f64, usize, ReflectionEntry)> = domain_filtered
+        .into_iter()
+        .zip(docs.iter())
+        .filter_map(|((idx, r), doc)| {
+            let s = bm25_score_reflection(doc, full, &tokens, &idf_map, avg_dl);
+            if s > 0.0 {
                 Some((s, idx, r))
             } else {
                 None
@@ -337,8 +389,12 @@ fn filter_reflections(
         })
         .collect();
 
-    // Highest relevance first; break ties by newest entry (higher index).
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    // Highest BM25 score first; break ties by newest entry (higher index).
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+    });
     scored
         .into_iter()
         .take(limit.clamp(1, 50))

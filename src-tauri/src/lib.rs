@@ -20,6 +20,7 @@ pub mod pipeline;
 mod relay;
 pub mod router;
 mod runner;
+pub mod scheduler;
 mod secrets;
 pub mod skills_auto;
 mod usage;
@@ -69,6 +70,7 @@ pub fn run() {
         .manage(harness::HarnessLock::default())
         .manage(governor::GovernorLock::default())
         .manage(router::RouterLock::default())
+        .manage(scheduler::SchedulerLock::default())
         .manage(evals::EvalsLock::default())
         .manage(events::EventStreamState::default())
         .manage(workspaces::WorkspaceLock::default())
@@ -166,6 +168,11 @@ pub fn run() {
             job_queue::job_complete,
             job_queue::job_fail,
             job_queue::job_cancel,
+            job_queue::job_enqueue_from_webhook,
+            scheduler::scheduler_parse,
+            scheduler::scheduler_list,
+            scheduler::scheduler_upsert,
+            scheduler::scheduler_toggle,
             router::router_config_read,
             router::router_config_write,
             router::router_select_model,
