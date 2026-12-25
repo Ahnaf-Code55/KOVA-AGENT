@@ -23,11 +23,14 @@ import {
 import type { RelayStatus } from '../relayChat';
 import { personInitials } from '../comms';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { formatSafetyNumber, trustBadgeLabel } from '../relayFederation';
+import type { PeerTrustState } from '../relayFederation';
 import { Icon } from './work-icons';
 import { safeGetItem, safeSetItem } from '../storage';
 import './diagnostics.css';
 import './relay.css';
 import './relay-v1.css';
+import './page2.css';
 
 const SENDER_KEY = 'kova-relay-sender';
 const ROOM_ID_HELP = 'Room IDs must be 1–64 characters using letters, numbers, hyphens or underscores.';
@@ -54,6 +57,10 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   const [roomError, setRoomError] = useState('');
   const [listenerError, setListenerError] = useState('');
   const [sender, setSender] = useState(readSavedSender);
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [peerDigest, setPeerDigest] = useState('');
+  const [peerTrust, setPeerTrust] = useState<PeerTrustState>('unverified');
+  const formattedSafety = formatSafetyNumber(peerDigest);
 
   const logRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -493,8 +500,23 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                     <Icon name="send" size={14} />
                     {sending ? 'Sending…' : 'Send message'}
                   </button>
+                  <button type="button" className="relay-btn" onClick={() => setPairingOpen(v => !v)}>
+                    <Icon name="shield" size={14} />
+                    {trustBadgeLabel(peerTrust)}
+                  </button>
                   <span className="relay-hint">Enter sends · Shift+Enter adds a new line · {body.length}/{RELAY_MAX_BODY}</span>
                 </div>
+                {pairingOpen && (
+                  <div className="kova-ops-panel" role="region" aria-label="Peer safety-number verification">
+                    <p className="relay-hint">Compare SHA-256 fingerprints out-of-band before marking a peer verified. Never paste private keys here (E2E AEAD wire crypto awaits @TRahman2414 threat-model sign-off).</p>
+                    <input aria-label="Peer SHA-256 fingerprint" value={peerDigest} placeholder="64 hex chars…" onChange={e => { setPeerDigest(e.target.value); setPeerTrust('pending'); }} />
+                    {formattedSafety && <p className="p2-safety-grid">{formattedSafety}</p>}
+                    <div className="relay-toolbar">
+                      <button type="button" className="relay-btn" disabled={!formattedSafety} onClick={() => setPeerTrust('verified')}>Mark verified</button>
+                      <button type="button" className="relay-btn" onClick={() => { setPeerTrust('unverified'); setPeerDigest(''); }}>Reset</button>
+                    </div>
+                  </div>
+                )}
                 {sendError && <p className="relay-alert" role="alert">{sendError}</p>}
               </form>
             </>}

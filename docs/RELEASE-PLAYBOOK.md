@@ -68,10 +68,19 @@
 
 Topics assigned in Issue #110: CSP, origin allowlist, `npm audit` = 0, no secrets tracked.
 
-## @rahat010122 — pre-release frontend checklist (pending owner entries)
+## @rahat010122 — pre-release frontend checklist
 
-Topics assigned in Issue #110: `npm --prefix frontend-upgrade run build`,
-`npm --prefix frontend-upgrade test`, light/dark visual check.
+Run before cutting any release tag:
+
+1. **Automated frontend gates**
+   ```bash
+   npm --prefix frontend-upgrade test
+   npm --prefix frontend-upgrade run build
+   ```
+   All tests must pass and `tsc --noEmit && vite build` must succeed with zero errors.
+2. **Dark / light visual check** — spot-check `Live dashboard`, `Governor`, `Swarm graph`, `Relay chat`, `Activity Center`, and `Context explorer` in both themes at desktop width and `768px` narrow width.
+3. **Zero broken navigation / alerts** — verify SSE-stopped alert (`role="alert"` + Retry) renders cleanly on `Live dashboard`, and no console errors appear on page switch.
+4. **Evidence attached** — attach `### Before` and `### After` screenshots for any UI-changing release PR.
 
 ## @hsaif2208-a11y — post-release smoke (10 minutes, in order)
 

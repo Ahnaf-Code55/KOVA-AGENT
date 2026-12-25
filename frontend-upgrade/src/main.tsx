@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
 import Diagnostics from './screens/Diagnostics';
 import LiveDashboard from './screens/LiveDashboard';
+import SwarmGraph from './screens/SwarmGraph';
+import ActivityCenter from './ActivityCenter';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
 import Checkpoints from './screens/Checkpoints';
@@ -37,7 +39,7 @@ type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
   'KOVA Agent': 'home', 'Report': 'file-text', 'Relay chat': 'message',
   'People': 'user', 'Agents': 'sparkle', 'Groups': 'users', 'Meetings': 'calendar',
-  'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity',
+  'Tasks': 'check-square', 'AI Team': 'layers', 'Context explorer': 'folder', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
   'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
 };
@@ -110,6 +112,7 @@ function App() {
     <header className="shell-top">
       <div className="shell-breadcrumb"><strong>{section}</strong></div>
       <div className="shell-top-actions">
+        <ActivityCenter onNavigate={setSection} />
         <button type="button" className="shell-search-trigger" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={()=>setPaletteOpen(true)}>
           <Icon name="search"/><span>Search pages</span><kbd>Ctrl K</kbd>
         </button>
@@ -122,6 +125,7 @@ function App() {
       </div>
       {section === 'Diagnostics' && (workspaceId ? <Diagnostics key={workspaceId} workspaceId={workspaceId} /> : <p role="status">Connect a workspace in Workspace settings to view diagnostics.</p>)}
       {section === 'Live dashboard' && <LiveDashboard />}
+      {section === 'Swarm graph' && <SwarmGraph />}
       {section === 'Relay chat' && <RelayChat workspaceId={workspaceId} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}
       {section === 'Groups' && <Groups key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
