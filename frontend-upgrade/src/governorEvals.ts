@@ -78,6 +78,9 @@ export type ContextBenchmark = {
   cachedCallMs: number;
   secondCallWasCached: boolean;
   trimSavedPct: number;
+  outlineBytes?: number;
+  outlineSavedPct?: number;
+  discoveredContextFiles?: number;
 };
 
 export type CandidateProbe = {
@@ -217,13 +220,17 @@ export function isEvalComparison(value: unknown): value is EvalComparison {
 export function isContextBenchmark(value: unknown): value is ContextBenchmark {
   if (!value || typeof value !== 'object') return false;
   const b = value as Record<string, unknown>;
-  return typeof b.repoCwd === 'string' &&
-    typeof b.filesScanned === 'number' &&
-    typeof b.repoMapBytes === 'number' &&
-    typeof b.firstCallMs === 'number' &&
-    typeof b.cachedCallMs === 'number' &&
-    typeof b.secondCallWasCached === 'boolean' &&
-    typeof b.trimSavedPct === 'number';
+  if (typeof b.repoCwd !== 'string') return false;
+  if (typeof b.filesScanned !== 'number' || !Number.isFinite(b.filesScanned)) return false;
+  if (typeof b.repoMapBytes !== 'number' || !Number.isFinite(b.repoMapBytes)) return false;
+  if (typeof b.firstCallMs !== 'number' || !Number.isFinite(b.firstCallMs)) return false;
+  if (typeof b.cachedCallMs !== 'number' || !Number.isFinite(b.cachedCallMs)) return false;
+  if (typeof b.secondCallWasCached !== 'boolean') return false;
+  if (typeof b.trimSavedPct !== 'number' || !Number.isFinite(b.trimSavedPct)) return false;
+  if (b.outlineBytes !== undefined && (typeof b.outlineBytes !== 'number' || !Number.isFinite(b.outlineBytes))) return false;
+  if (b.outlineSavedPct !== undefined && (typeof b.outlineSavedPct !== 'number' || !Number.isFinite(b.outlineSavedPct))) return false;
+  if (b.discoveredContextFiles !== undefined && (typeof b.discoveredContextFiles !== 'number' || !Number.isFinite(b.discoveredContextFiles))) return false;
+  return true;
 }
 
 export function formatDelta(value: number, suffix = '', digits = 1): string {

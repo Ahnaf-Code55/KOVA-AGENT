@@ -29,6 +29,7 @@ export type UsageSummary = {
   totalTokens: number;
   cacheHitPct: number;
   totalCostUsd: number;
+  estimatedCacheSavingsUsd?: number;
   byAgent: UsageBucket[];
   byModel: UsageBucket[];
 };
@@ -83,6 +84,8 @@ export function isUsageSummary(value: unknown): value is UsageSummary {
     isNonNegativeInteger(summary.totalTokens) &&
     isNonNegativeFinite(summary.cacheHitPct) &&
     isNonNegativeFinite(summary.totalCostUsd) &&
+    (summary.estimatedCacheSavingsUsd === undefined ||
+      isNonNegativeFinite(summary.estimatedCacheSavingsUsd)) &&
     Array.isArray(summary.byAgent) &&
     summary.byAgent.every(isUsageBucket) &&
     Array.isArray(summary.byModel) &&

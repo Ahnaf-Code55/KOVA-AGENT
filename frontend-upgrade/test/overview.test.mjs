@@ -62,6 +62,8 @@ test('usage summary guards validate totals and buckets', () => {
   assert.equal(isUsageSummary({ ...summary, cacheHitPct: -1 }), false);
   assert.equal(isUsageSummary({ ...summary, byAgent: [{ ...bucket, key: '' }] }), false);
   assert.equal(isUsageSummary({ ...summary, byModel: 'gpt-test' }), false);
+  assert.equal(isUsageSummary({ ...summary, estimatedCacheSavingsUsd: 2.75 }), true);
+  assert.equal(isUsageSummary({ ...summary, estimatedCacheSavingsUsd: -1 }), false);
 });
 
 test('usage ordering and token totals stay deterministic', () => {

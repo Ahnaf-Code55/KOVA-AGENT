@@ -258,6 +258,15 @@ export default function Evals() {
             <div><small>Trim saved</small><strong>{bench.trimSavedPct.toFixed(1)}%</strong></div>
           </div>
         </div>}
+
+        {bench && (bench.outlineBytes !== undefined || bench.outlineSavedPct !== undefined || bench.discoveredContextFiles !== undefined) && <div className="ops-metrics-block">
+          <h3 className="ops-subheading">Outline cache benchmark</h3>
+          <div className="kova-metrics" aria-label="Outline cache benchmark">
+            {bench.outlineBytes !== undefined && <div><small>Outline size</small><strong>{formatBytes(bench.outlineBytes)}</strong></div>}
+            {bench.discoveredContextFiles !== undefined && <div><small>Discovered files</small><strong>{bench.discoveredContextFiles}</strong></div>}
+            {bench.outlineSavedPct !== undefined && <div><small>Outline saved</small><strong>{bench.outlineSavedPct.toFixed(1)}%</strong></div>}
+          </div>
+        </div>}
       </section>
 
       <section className="kova-ops-panel" aria-labelledby="contrastive-heading">
