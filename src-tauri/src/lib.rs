@@ -19,6 +19,7 @@ mod relay;
 pub mod router;
 mod runner;
 mod secrets;
+pub mod skills_auto;
 mod usage;
 pub mod util;
 mod webhooks;
@@ -153,8 +154,12 @@ pub fn run() {
             context::ox_related_files,
             context::ox_outline,
             context::ox_syntax_check,
+            context::ox_discover_context,
+            context::ox_expand_refs,
             context::ox_cache_stats,
             context::ox_cache_clear,
+            skills_auto::skills_suggest_from_reflections,
+            skills_auto::skills_write_draft,
             job_queue::job_enqueue,
             job_queue::job_list,
             job_queue::job_claim_next,

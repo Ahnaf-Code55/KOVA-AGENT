@@ -1310,6 +1310,201 @@ pub fn ox_syntax_check(content: String, extension: String) -> SyntaxCheckResult 
     }
 }
 
+// ---------------------------------------------------------------------------
+// Project Context Auto-Discovery & `@file` / `@diff` Expansion (vs Hermes)
+// ---------------------------------------------------------------------------
+
+const CONTEXT_CANDIDATES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".hermes.md",
+    ".cursorrules",
+    "SOUL.md",
+    "OPENCODE_HANDOFF.md",
+];
+const MAX_DISCOVER_BYTES: usize = 24 * 1024;
+const MAX_EXPAND_REF_BYTES: usize = 12 * 1024;
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredContextFile {
+    pub path: String,
+    pub bytes: usize,
+    pub truncated: bool,
+    pub content: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverContextResult {
+    pub repo_cwd: String,
+    pub total_bytes: usize,
+    pub files: Vec<DiscoveredContextFile>,
+}
+
+/// Automatically discovers project instruction files (`AGENTS.md`, `CLAUDE.md`,
+/// `GEMINI.md`, `.hermes.md`, `.cursorrules`, `SOUL.md`, `OPENCODE_HANDOFF.md`)
+/// strictly inside `repo_cwd` with a bounded total byte budget.
+#[tauri::command]
+pub fn ox_discover_context(repo_cwd: Option<String>) -> Result<DiscoverContextResult, String> {
+    let root = resolve_repo(repo_cwd)?;
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+
+    for name in CONTEXT_CANDIDATES {
+        if total_bytes >= MAX_DISCOVER_BYTES {
+            break;
+        }
+        let candidate = root.join(name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(canon) = fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon.starts_with(&root) {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&canon) else {
+            continue;
+        };
+        let remaining = MAX_DISCOVER_BYTES.saturating_sub(total_bytes);
+        let (content, truncated) = if raw.len() > remaining {
+            let cut = raw.floor_char_boundary(remaining);
+            (raw[..cut].to_string(), true)
+        } else {
+            (raw, false)
+        };
+        total_bytes += content.len();
+        files.push(DiscoveredContextFile {
+            path: (*name).to_string(),
+            bytes: content.len(),
+            truncated,
+            content,
+        });
+    }
+
+    Ok(DiscoverContextResult {
+        repo_cwd: root.to_string_lossy().to_string(),
+        total_bytes,
+        files,
+    })
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpandedRef {
+    pub token: String,
+    pub ok: bool,
+    pub bytes: usize,
+    pub content: String,
+}
+
+/// Safely expands inline `@path/to/file` and `@diff` tokens inside a prompt.
+/// Blocks traversal (`../`), absolute paths, and symlink escapes outside `repo_cwd`.
+#[tauri::command]
+pub fn ox_expand_refs(text: String, repo_cwd: Option<String>) -> Result<Vec<ExpandedRef>, String> {
+    let root = resolve_repo(repo_cwd)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut results = Vec::new();
+
+    for raw_tok in text.split_whitespace() {
+        let Some(after_at) = raw_tok.strip_prefix('@') else {
+            continue;
+        };
+        let cleaned = after_at
+            .trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']' | '"' | '\'' | '`'));
+        if cleaned.is_empty() || !seen.insert(cleaned.to_string()) {
+            continue;
+        }
+        if results.len() >= 10 {
+            break;
+        }
+        if cleaned == "diff" {
+            let out = std::process::Command::new("git")
+                .args(["diff", "--stat", "-p"])
+                .current_dir(&root)
+                .output();
+            match out {
+                Ok(res) if res.status.success() => {
+                    let s = String::from_utf8_lossy(&res.stdout).into_owned();
+                    let cut = if s.len() > MAX_EXPAND_REF_BYTES {
+                        s.floor_char_boundary(MAX_EXPAND_REF_BYTES)
+                    } else {
+                        s.len()
+                    };
+                    let body = s[..cut].to_string();
+                    results.push(ExpandedRef {
+                        token: "@diff".to_string(),
+                        ok: true,
+                        bytes: body.len(),
+                        content: body,
+                    });
+                }
+                Ok(res) => results.push(ExpandedRef {
+                    token: "@diff".to_string(),
+                    ok: false,
+                    bytes: 0,
+                    content: String::from_utf8_lossy(&res.stderr).trim().to_string(),
+                }),
+                Err(e) => results.push(ExpandedRef {
+                    token: "@diff".to_string(),
+                    ok: false,
+                    bytes: 0,
+                    content: format!("git diff failed: {e}"),
+                }),
+            }
+            continue;
+        }
+
+        // Only expand path-like refs (contains `/` or `.`) so `@username` mentions are skipped.
+        if !cleaned.contains('/') && !cleaned.contains('.') {
+            continue;
+        }
+        if has_traversal(cleaned) || Path::new(cleaned).is_absolute() {
+            results.push(ExpandedRef {
+                token: format!("@{cleaned}"),
+                ok: false,
+                bytes: 0,
+                content: "blocked: path escapes repository root".to_string(),
+            });
+            continue;
+        }
+        match fs::canonicalize(root.join(cleaned)) {
+            Ok(canon) if canon.starts_with(&root) && canon.is_file() => match fs::read_to_string(&canon) {
+                Ok(raw) => {
+                    let cut = if raw.len() > MAX_EXPAND_REF_BYTES {
+                        raw.floor_char_boundary(MAX_EXPAND_REF_BYTES)
+                    } else {
+                        raw.len()
+                    };
+                    let body = raw[..cut].to_string();
+                    results.push(ExpandedRef {
+                        token: format!("@{cleaned}"),
+                        ok: true,
+                        bytes: body.len(),
+                        content: body,
+                    });
+                }
+                Err(e) => results.push(ExpandedRef {
+                    token: format!("@{cleaned}"),
+                    ok: false,
+                    bytes: 0,
+                    content: format!("read failed: {e}"),
+                }),
+            },
+            _ => results.push(ExpandedRef {
+                token: format!("@{cleaned}"),
+                ok: false,
+                bytes: 0,
+                content: "not found or outside repository root".to_string(),
+            }),
+        }
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1418,6 +1613,30 @@ mod tests {
 
         let ok_rs = ox_syntax_check("fn f<'a>(x: &'a str) { let _ = x; }".to_string(), "rs".to_string());
         assert!(ok_rs.ok);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_context_and_expand_refs_work_and_block_traversal() {
+        let dir = std::env::temp_dir().join(format!("kova-disc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("AGENTS.md"), "# Agent Rules\n").expect("write agents");
+        fs::write(dir.join("note.txt"), "hello world").expect("write note");
+
+        let disc = ox_discover_context(Some(dir.to_string_lossy().to_string())).expect("discover");
+        assert_eq!(disc.files.len(), 1);
+        assert_eq!(disc.files[0].path, "AGENTS.md");
+
+        let refs = ox_expand_refs(
+            "Check @note.txt and ping @rahat and block @../secret.txt".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+        )
+        .expect("expand");
+        assert_eq!(refs.len(), 2); // `@rahat` skipped cleanly
+        assert!(refs[0].ok && refs[0].content == "hello world");
+        assert!(!refs[1].ok && refs[1].content.contains("blocked"));
 
         let _ = fs::remove_dir_all(&dir);
     }
