@@ -231,6 +231,10 @@ pub fn run() {
             relay::relay_list_messages,
             relay::relay_send_message,
             relay::relay_forward_envelope,
+            relay::relay_e2e_generate_key,
+            relay::relay_e2e_safety_number,
+            relay::relay_e2e_encrypt,
+            relay::relay_e2e_decrypt,
         ])
         .setup(|app| {
             harness::spawn_routine_scheduler(app.handle().clone());

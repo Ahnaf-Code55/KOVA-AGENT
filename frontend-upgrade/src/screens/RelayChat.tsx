@@ -511,7 +511,32 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                 </div>
                 {pairingOpen && (
                   <div className="kova-ops-panel" role="region" aria-label="Peer safety-number verification">
-                    <p className="relay-hint">Compare SHA-256 fingerprints out-of-band before marking a peer verified. Never paste private keys here (E2E AEAD wire crypto awaits @TRahman2414 threat-model sign-off).</p>
+                    <p className="relay-hint">Compare 16-block SHA-256 safety numbers out-of-band before marking a peer verified. Room keys are generated with <code>XChaCha20-Poly1305</code> and stay inside the OS keychain / <code>0o600</code> vault (never returned to the UI).</p>
+                    {available && workspaceId && selectedRoom && (
+                      <div className="relay-toolbar">
+                        <button type="button" className="relay-btn" onClick={() => {
+                          void invoke<{ safetyNumber?: string }>('relay_e2e_generate_key', {
+                            workspaceId,
+                            roomId: selectedRoom,
+                            keyId: 'k-default',
+                          }).then(res => {
+                            if (res.safetyNumber) {
+                              setPeerDigest(res.safetyNumber.replaceAll(' ', ''));
+                              setPeerTrust('pending');
+                            }
+                          }).catch(reason => setActionError(String(reason)));
+                        }}>Generate room key</button>
+                        <button type="button" className="relay-btn" onClick={() => {
+                          void invoke<{ safetyNumber?: string }>('relay_e2e_safety_number', {
+                            workspaceId,
+                            roomId: selectedRoom,
+                            keyId: 'k-default',
+                          }).then(res => {
+                            if (res.safetyNumber) setPeerDigest(res.safetyNumber.replaceAll(' ', ''));
+                          }).catch(reason => setActionError(String(reason)));
+                        }}>Show safety number</button>
+                      </div>
+                    )}
                     <input aria-label="Peer SHA-256 fingerprint" value={peerDigest} placeholder="64 hex chars…" onChange={e => { setPeerDigest(e.target.value); setPeerTrust('pending'); }} />
                     {formattedSafety && <p className="p2-safety-grid">{formattedSafety}</p>}
                     <div className="relay-toolbar">

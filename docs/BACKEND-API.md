@@ -124,6 +124,12 @@ Workspace-isolated local Shared Office room relay (`127.0.0.1:48120`, emits `rel
 - HTTP endpoints: `GET /health`, `GET /rooms/<id>/messages?workspace=<id>`, `POST /rooms/<id>/messages?workspace=<id>` (`?workspace=` defaults to `default` when omitted; invalid workspace ids are rejected with `400`).
 - Strict backend `(workspace_id, room_id)` key scoping: rooms and messages are stored under `(workspace_id, room_id)` keys, so the same `roomId` in `company` vs `personal` never leaks messages, and listing rooms is scoped to one workspace. Migration note: callers must now pass `workspaceId` to all three relay IPC commands; HTTP callers should send `?workspace=<id>` (defaults to `default`).
 - `relay_token` stays strictly in the Rust vault: it is never returned to the renderer and never sent to the frontend; there is no wildcard CORS on the relay (loopback bind by default, non-loopback fails closed without the vault token).
+- **E2E Encrypted Federation (`XChaCha20-Poly1305`, Issue `#102`):**
+  - `relay_e2e_generate_key({ workspaceId, roomId, keyId })` → `{ workspaceId, roomId, keyId, safetyNumber, keyStored }` (generates a 32-byte CSPRNG key into OS keychain / `0o600` vault under `relay_e2e_<sha256[..24]>`; **never returns raw key bytes**).
+  - `relay_e2e_safety_number({ workspaceId, roomId, keyId })` → `SafetyNumberInfo` (16-block uppercase SHA-256 fingerprint matching `relayFederation.ts:formatSafetyNumber`).
+  - `relay_e2e_encrypt({ workspaceId, roomId, keyId, plaintext })` → `EncryptedEnvelope` (`{ workspaceId, roomId, keyId, nonce, ciphertext, sentAt }`; 24-byte CSPRNG nonce, canonical length-prefixed AAD binding all 4 metadata fields, max `48 KB` plaintext).
+  - `relay_e2e_decrypt({ clientId?, envelope })` → `{ workspaceId, roomId, keyId, sentAt, plaintext, nonceCacheSize, clientRequestsInWindow }` (runs rate limiter + FIFO replay-nonce cache `4,096` + marker checks before vault lookup and AEAD decrypt; fails loudly on wrong key, tampered tag, or AAD swap).
+  - `relay_forward_envelope({ clientId?, envelope })` → `EnvelopeForwardResult` (admission-gate check only, no decryption).
 
 ## 12. Checkpoints & Instant Rollback (`src-tauri/src/checkpoint.rs`)
 Lightweight git snapshots under `refs/kova-checkpoints/<id>` (never pollutes commit history). Captures **tracked** staged/unstaged changes only; untracked files are untouched by `checkpoint_restore`. Fails loudly if `git stash create` exits non-zero (falls back to `HEAD` only on exit 0 with no tracked changes).

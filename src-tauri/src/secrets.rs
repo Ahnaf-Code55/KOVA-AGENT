@@ -18,7 +18,7 @@ const KEYCHAIN_SERVICE: &str = "kova-agent";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
-pub struct SecretVaultLock(Mutex<()>);
+pub struct SecretVaultLock(pub(crate) Mutex<()>);
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -350,38 +350,31 @@ pub fn secrets_list(lock: State<'_, SecretVaultLock>) -> Result<Vec<SecretMeta>,
     Ok(list_meta(map))
 }
 
-#[tauri::command]
-pub fn secrets_set(
-    lock: State<'_, SecretVaultLock>,
-    name: String,
-    value: String,
-) -> Result<SecretMeta, String> {
-    if !valid_secret_name(&name) {
+pub(crate) fn write_secret_internal(name: &str, value: &str) -> Result<SecretMeta, String> {
+    if !valid_secret_name(name) {
         return Err("Invalid secret name (use letters, digits, _, -, .)".to_string());
     }
     if value.is_empty() || value.len() > MAX_SECRET_BYTES {
         return Err("Secret value must be 1-16384 bytes".to_string());
     }
-    let _guard = lock.0.lock().map_err(|_| "vault lock poisoned")?;
     let path = vault_path()?;
     let mut map = read_vault(&path)?;
-    if !map.contains_key(&name) && map.len() >= MAX_VAULT_ENTRIES {
+    if !map.contains_key(name) && map.len() >= MAX_VAULT_ENTRIES {
         return Err("Vault entry limit reached".to_string());
     }
 
     let ts = now_epoch_ms();
     // Prefer OS keychain when available; never leave plaintext in vault JSON on success.
-    let (storage, stored_value) = if detect_keychain_backend().is_some()
-        && keychain_store(&name, &value).is_ok()
-    {
-        (StorageKind::OsKeychain, String::new())
-    } else {
-        (StorageKind::FileVault, value)
-    };
+    let (storage, stored_value) =
+        if detect_keychain_backend().is_some() && keychain_store(name, value).is_ok() {
+            (StorageKind::OsKeychain, String::new())
+        } else {
+            (StorageKind::FileVault, value.to_string())
+        };
 
     let storage_str = storage_label(&storage);
     map.insert(
-        name.clone(),
+        name.to_string(),
         VaultEntry {
             value: stored_value,
             updated_at: ts,
@@ -390,11 +383,21 @@ pub fn secrets_set(
     );
     write_vault(&path, &map)?;
     Ok(SecretMeta {
-        name,
+        name: name.to_string(),
         present: true,
         updated_at: ts,
         storage: storage_str,
     })
+}
+
+#[tauri::command]
+pub fn secrets_set(
+    lock: State<'_, SecretVaultLock>,
+    name: String,
+    value: String,
+) -> Result<SecretMeta, String> {
+    let _guard = lock.0.lock().map_err(|_| "vault lock poisoned")?;
+    write_secret_internal(&name, &value)
 }
 
 #[tauri::command]
