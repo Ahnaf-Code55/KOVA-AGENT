@@ -1,0 +1,126 @@
+{
+  "issue": 199,
+  "pyOnly": false,
+  "startedAt": "2026-12-25T10:56:07.270Z",
+  "checks": [
+    {
+      "area": "199/scheduler-fixture",
+      "check": "fixture dates are Sat/Sun 10:00Z",
+      "pass": true,
+      "detail": "satDay=6 sunDay=0"
+    },
+    {
+      "area": "199/scheduler-created-fri",
+      "check": "weekdays mission created Friday schedules Monday 08:30 UTC",
+      "pass": true,
+      "detail": "next=2026-12-28T08:30:00.000Z"
+    },
+    {
+      "area": "199/scheduler-weekend-notdue",
+      "check": "weekdays mission is NOT due Saturday or Sunday",
+      "pass": true,
+      "detail": "satDue= sunDue="
+    },
+    {
+      "area": "199/scheduler-mon-boundary",
+      "check": "due exactly Monday 08:30 advances to Tuesday 08:30",
+      "pass": true,
+      "detail": "next=2026-12-29T08:30:00.000Z"
+    },
+    {
+      "area": "199/scheduler-paused",
+      "check": "paused mission excluded from due list even when past-due",
+      "pass": true,
+      "detail": "dueIds=qa199-wd"
+    },
+    {
+      "area": "199/scheduler-cleanup",
+      "check": "QA missions paused after verification",
+      "pass": true,
+      "detail": "qa199-wd toggled paused (no delete API, see #219)"
+    },
+    {
+      "area": "199/outline-cache",
+      "check": "first ox_outline uncached, second cached (temp repo)",
+      "pass": true,
+      "detail": "first=false second=true"
+    },
+    {
+      "area": "199/outline-invalidation",
+      "check": "after file edit, outline cache invalidates (cached:false) and shows new fn",
+      "pass": true,
+      "detail": "cached=false hasDelta=true"
+    },
+    {
+      "area": "199/graph-cache",
+      "check": "ox_related_files creates graph-*.json in cache dir and reuses it (no new file on 2nd call)",
+      "pass": true,
+      "detail": "dir=C:\\Users\\User\\AppData\\Local\\kova-agent\\ox-ctx before=4 after1=5 after2=5"
+    },
+    {
+      "area": "199/python-lsp",
+      "check": "python tool actually ran (ruff or pyright on PATH)",
+      "pass": true,
+      "detail": "run=ruff skipped="
+    },
+    {
+      "area": "199/python-lsp",
+      "check": "broken.py syntax diagnostic reported with line number",
+      "pass": true,
+      "detail": "{\"file\":\"broken.py\",\"line\":1,\"column\":12,\"severity\":\"error\",\"message\":\"invalid-syntax: Expected a parameter or the end of the parameter list\",\"source\":\"ruff\"}"
+    },
+    {
+      "area": "199/python-lsp",
+      "check": "undef.py undefined-name diagnostic reported",
+      "pass": true,
+      "detail": "{\"file\":\"undef.py\",\"line\":1,\"column\":5,\"severity\":\"error\",\"message\":\"F821 Undefined name `totally_undefined_name_199`\",\"source\":\"ruff\"}"
+    },
+    {
+      "area": "199/python-filters",
+      "check": "fileFilter=undef.py + severityFilter=error narrows to that file's errors",
+      "pass": true,
+      "detail": "count=1"
+    },
+    {
+      "area": "199/handoff-tsc",
+      "check": "handoff extracts tsc diagnostic + summary names it",
+      "pass": true,
+      "detail": "{\"file\":\"src/screens/Widget.tsx\",\"line\":18,\"column\":4,\"severity\":\"error\",\"message\":\"TS2322: Type 'string' is not assignable to type 'number'.\",\"source\":\"tsc\"}"
+    },
+    {
+      "area": "199/handoff-sort",
+      "check": "diagnostics sorted errors-before-warnings regardless of excerpt order",
+      "pass": true,
+      "detail": "order=error,warning"
+    },
+    {
+      "area": "199/handoff-bm25",
+      "check": "top-5 BM25 reflections attached (seeded 6, token match), each domain-prefixed",
+      "pass": true,
+      "detail": "count=5 first=[qa199-retry] qa199 scheduler calendar lesson 6 token zxqv weekday saturation"
+    },
+    {
+      "area": "199/handoff-budget-halt",
+      "check": "budget halt: shouldRetry=false but summary + diagnostics still populated",
+      "pass": true,
+      "detail": "shouldRetry=false summary=Retry attempt 1/3: cost budget exceeded ($9999.00/$5.00)\nCompiler diagnostics:\n- src/screens/Widget.tsx:18:4 [error] TS2"
+    },
+    {
+      "area": "199/handoff-cap-halt",
+      "check": "attempt-cap halt: shouldRetry=false but summary populated",
+      "pass": true,
+      "detail": "shouldRetry=false summary=Retry attempt 3/3: max retry attempts (3) reached\nCompiler diagnostics:\n- src/screens/Widget.tsx:18:4 [error] TS2322: Ty"
+    },
+    {
+      "area": "199/handoff-happy",
+      "check": "normal plan: shouldRetry=true with recommended model in packet",
+      "pass": true,
+      "detail": "model=opencode-go-kimi-k3"
+    }
+  ],
+  "result": "PASS",
+  "pythonTool": "ruff",
+  "passed": 19,
+  "total": 19,
+  "finishedAt": "2026-12-25T10:56:07.932Z"
+}
