@@ -12,6 +12,7 @@ export default function Checkpoints() {
   const [total, setTotal] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [failed, setFailed] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const available = isTauri();
   const repoCwd = path.trim();
@@ -19,6 +20,7 @@ export default function Checkpoints() {
     if (!available || !repoCwd || busy) return;
     setBusy(true);
     setMessage('');
+    setFailed(false);
     let completed = false;
     try {
       if (action === 'save') await invoke('checkpoint_save', { repoCwd, label: label.trim() || null });
@@ -31,6 +33,7 @@ export default function Checkpoints() {
       setLoadedPath(repoCwd);
       setMessage(action === 'save' ? 'Checkpoint saved.' : action === 'restore' ? 'Checkpoint files applied. Review the working tree and staging area.' : 'Checkpoints loaded.');
     } catch (error) {
+      setFailed(true);
       if (action === 'list') {
         setItems([]);
         setTotal(0);
@@ -61,7 +64,9 @@ export default function Checkpoints() {
     <button type="button" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>Load checkpoints</button>
     </div><div className="settings-form"><label>Checkpoint label <input value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy} /></label>{' '}
     <button className="settings-primary" type="button" disabled={!available || !repoCwd || busy} onClick={() => run('save')}>Save checkpoint</button></div></section>
-    {message && <p role="status">{message}</p>}
+    {message && (failed ? <div role="alert">{message}{' '}
+      <button type="button" disabled={busy || !repoCwd} onClick={() => void run('list')}>Retry checkpoint list</button>
+    </div> : <p role="status">{message}</p>)}
     {loadedPath && <section><h2>Saved checkpoints</h2>{items.length ? <><ul>{items.map(item => <li key={item.id} className="settings-row">
       <div><strong>{item.label || item.id}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
       <button type="button" disabled={busy} onClick={() => requestRestore(item.id)}>Restore</button>

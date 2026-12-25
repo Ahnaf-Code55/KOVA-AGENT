@@ -166,3 +166,8 @@ test('syntax preview is bounded and marks only requested lines', () => {
   assert.equal(previewSyntaxLines('one\ntwo').truncated, false);
   assert.deepEqual([...syntaxErrorLines({ ok: false, language: 'rs', errors: [{ line: 3, message: 'bad' }, { line: 3, message: 'duplicate' }] })], [3]);
 });
+
+test('malformed context errors also redact host paths', () => {
+  const message = sanitizeContextError('Malformed response from /home/user/private/file.rs');
+  assert.equal(message, 'Malformed response from [path]');
+});
