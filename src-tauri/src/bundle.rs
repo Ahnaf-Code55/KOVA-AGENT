@@ -142,6 +142,9 @@ pub fn workspace_bundle_import(
     dry_run: Option<bool>,
 ) -> Result<BundleImportSummary, String> {
     let bundle = validate_bundle_json(&bundle_json)?;
+    // Import writes router.json, so the strict secret-name shape applies here
+    // as well as in `router_config_write` (Issue #189).
+    crate::router::validate_router_config_strict(&bundle.router_config)?;
     let is_dry = dry_run.unwrap_or(false);
     let routes_count = bundle.router_config.routes.len();
     if is_dry {
@@ -210,5 +213,27 @@ mod tests {
 
         let bad_ver = ok.replace("\"schemaVersion\":1", "\"schemaVersion\":99");
         assert!(validate_bundle_json(&bad_ver).is_err());
+    }
+
+    #[test]
+    fn import_enforces_strict_secret_name_on_the_write_boundary() {
+        let ok = sample_bundle_json();
+
+        // A value that clears the denylist and the secret scanner (no credential
+        // prefix, no separator) must still be refused, because importing it
+        // writes it into router.json (Issue #189).
+        let legacy = ok.replace("chutes_api_key", "legacykey");
+        assert!(validate_bundle_json(&legacy).is_ok(), "lenient check passes");
+        let err = workspace_bundle_import(legacy, Some(true)).expect_err("strict import");
+        assert!(err.contains("invalid secretName"), "{err}");
+
+        // A raw credential is rejected earlier, by the scanner itself.
+        let raw = ok.replace("chutes_api_key", "sk-proj-rawrawraw");
+        assert!(validate_bundle_json(&raw).is_err());
+
+        // A proper vault key name still imports (dry run writes nothing).
+        let summary = workspace_bundle_import(ok, Some(true)).expect("clean import");
+        assert!(summary.dry_run);
+        assert_eq!(summary.schema_version, BUNDLE_SCHEMA_VERSION);
     }
 }

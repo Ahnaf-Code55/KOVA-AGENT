@@ -196,7 +196,55 @@ fn valid_id_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// Credential-shaped prefixes that are never a vault key name. Checked
+/// case-insensitively on every path (load, route selection, import, write).
+const SECRET_NAME_DENYLIST: &[&str] = &[
+    "sk-",
+    "sk_live_",
+    "sk_test_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "akia",
+    "aiza",
+    "xox",
+    "nvapi-",
+    "ya29.",
+];
+
+/// `secretName` must be a **vault key name**, never a raw credential.
+///
+/// Every path rejects credential prefixes. The strict form additionally
+/// requires a name-like shape (`_` or `.`) and a short length, and is enforced
+/// on the write boundaries (`router_config_write`, bundle import) — the only
+/// places a pasted key can reach `router.json`. Load/route selection stay on
+/// the denylist form so an existing config can never brick routing.
+fn valid_secret_name(s: &str, strict: bool) -> bool {
+    if !valid_id_token(s) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if SECRET_NAME_DENYLIST.iter().any(|p| lower.starts_with(p)) {
+        return false;
+    }
+    if !strict {
+        return true;
+    }
+    s.len() <= 48 && (s.contains('_') || s.contains('.'))
+}
+
 pub fn validate_router_config(cfg: &RouterConfig) -> Result<(), String> {
+    validate_router_config_inner(cfg, false)
+}
+
+/// Strict form for write boundaries — see `valid_secret_name`.
+pub fn validate_router_config_strict(cfg: &RouterConfig) -> Result<(), String> {
+    validate_router_config_inner(cfg, true)
+}
+
+fn validate_router_config_inner(cfg: &RouterConfig, strict_secret_names: bool) -> Result<(), String> {
     if cfg.routes.is_empty() {
         return Err("router config must contain at least one route".to_string());
     }
@@ -225,7 +273,7 @@ pub fn validate_router_config(cfg: &RouterConfig) -> Result<(), String> {
             return Err(format!("invalid cost values on route {}", route.id));
         }
         if let Some(ref secret_name) = route.secret_name {
-            if !valid_id_token(secret_name) {
+            if !valid_secret_name(secret_name, strict_secret_names) {
                 return Err(format!(
                     "invalid secretName on route {}: must reference a vault key name, not a raw secret",
                     route.id
@@ -485,7 +533,8 @@ pub fn router_config_write(
     lock: State<'_, RouterLock>,
     config: RouterConfig,
 ) -> Result<RouterConfig, String> {
-    validate_router_config(&config)?;
+    // Write boundary: enforce the name-like shape, not just the denylist.
+    validate_router_config_strict(&config)?;
     let _g = lock.0.lock().map_err(|_| "router lock poisoned")?;
     let path = router_path()?;
     let val: Value = serde_json::to_value(&config).map_err(|e| format!("serialize error: {e}"))?;
@@ -683,6 +732,58 @@ mod tests {
         let mut neg = default_router_config();
         neg.routes[0].input_cost_per_m = -0.1;
         assert!(validate_router_config(&neg).is_err());
+    }
+
+    #[test]
+    fn secret_name_rejects_raw_credential_shapes_on_every_path() {
+        // Shapes a pasted key can take. Each must fail BOTH the denylist form
+        // (load / route selection / import) and the strict write form.
+        // Deliberately short / lowercase so the denylist is exercised without
+        // the strings matching real credential patterns (GitHub push protection).
+        let raw_keys = [
+            "sk-proj-abc123",
+            "sk_live_notarealkey",
+            "ghp_shortnotreal",
+            "github_pat_shortnotreal",
+            "akia_example0000",
+            "aiza_example0000",
+            "xoxb-abc",
+            "nvapi-shortnotreal",
+            "ya29.x",
+        ];
+        for raw in raw_keys {
+            let mut cfg = default_router_config();
+            cfg.routes[0].secret_name = Some(raw.to_string());
+            assert!(
+                validate_router_config(&cfg).is_err(),
+                "denylist must reject {raw:?}"
+            );
+            assert!(
+                validate_router_config_strict(&cfg).is_err(),
+                "strict write must reject {raw:?}"
+            );
+        }
+
+        // Legacy value with no separator: still loads (never brick routing)…
+        let mut legacy = default_router_config();
+        legacy.routes[0].secret_name = Some("legacykey".to_string());
+        assert!(
+            validate_router_config(&legacy).is_ok(),
+            "denylist-only path must keep accepting existing configs"
+        );
+        // …but it cannot be written back through the strict boundary.
+        assert!(
+            validate_router_config_strict(&legacy).is_err(),
+            "strict write must require a name-like shape"
+        );
+
+        // Legit vault key names pass both.
+        for good in ["chutes_api_key", "gemini_api_key", "my_vault_key.1", "anthropic_api_key"] {
+            let mut cfg = default_router_config();
+            cfg.routes[0].secret_name = Some(good.to_string());
+            assert!(validate_router_config(&cfg).is_ok(), "lenient must accept {good}");
+            assert!(validate_router_config_strict(&cfg).is_ok(), "strict must accept {good}");
+        }
     }
 
     #[test]
