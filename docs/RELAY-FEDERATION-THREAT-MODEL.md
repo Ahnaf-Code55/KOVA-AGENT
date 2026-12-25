@@ -1,7 +1,7 @@
 # Zero-Trust Shared Office Relay Federation — Threat Model (Issue #102)
 
 > Companion design note for `frontend-upgrade/src/relayFederation.ts` and `src-tauri/src/relay.rs`.
-> **Status:** Wire-level E2E encryption is **not yet enabled**; this document freezes the threat model and envelope contract before crypto implementation lands.
+> **Status:** Wire-level **XChaCha20-Poly1305** AEAD encryption (audited RustCrypto `chacha20poly1305` crate, 24-byte CSPRNG nonce via `getrandom`, canonical length-prefixed AAD, vault-only 32-byte room keys, SHA-256 16-block safety numbers, replay-nonce cache + SQLite `UNIQUE` persistence across restarts, per-client sliding-window rate limiter, and HTTP `GET/POST /rooms/<id>/envelopes?workspace=<id>`) is **implemented and tested in `src-tauri/src/relay.rs`**. Live cross-machine WAN QA remains pending before flipping default chat traffic from local plaintext to E2E mode.
 
 ## Envelope Contract (v1)
 

@@ -1,0 +1,352 @@
+/* Unified compact typography scale across every KOVA sub-page so Tasks, AI Team,
+ * Meetings, Report, Groups, Connected, Recent, Relay, and Operations match the
+ * compact Home screen and Settings scale evenly.
+ */
+
+/* ── Tasks, AI Team & Meetings (.ox-screen.ox-v1 / .people-meet-*) ────── */
+.app .ox-screen h1,
+.app .ox-screen.ox-v1 .ox-page-head h1,
+.app .ox-screen.ox-v1 .ox-agent-name-row h1,
+.app .people-screen.people-v1 .people-meet-title-row h1,
+.app .people-overview-head h1 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.app .people-side-title,
+.app .people-meet-side h2,
+.app .people-meet-side h1 {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.app .people-kpi-value {
+  font-size: 18px;
+}
+
+.app .people-screen.people-v1,
+.app .people-screen.people-v1 button,
+.app .people-screen.people-v1 input {
+  font-size: 10.5px;
+}
+
+.app .people-screen.people-v1 [class*="status"],
+.app .people-screen.people-v1 [class*="badge"],
+.app .people-screen.people-v1 [class*="chip"],
+.app .people-screen.people-v1 [class*="state"] {
+  white-space: nowrap;
+}
+
+.app .ox-screen .ox-tile-status,
+.app .ox-screen [class*="status"] {
+  white-space: nowrap;
+}
+
+.app .ox-screen.ox-v1 {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.app .ox-screen.ox-v1 .ox-tasks-side,
+.app .ox-screen.ox-v1 .ox-ai-side {
+  padding: 14px 10px;
+}
+
+.app .ox-screen.ox-v1 .ox-side-head h1 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.app .ox-screen.ox-v1 .ox-side-head p {
+  font-size: 10px;
+}
+
+.app .ox-screen.ox-v1 .ox-side-label {
+  font-size: 9px;
+  margin-bottom: 5px;
+  padding: 0 8px;
+}
+
+.app .ox-screen.ox-v1 .ox-side-item,
+.app .ox-screen.ox-v1 .ox-mine {
+  font-size: 10.5px;
+  padding: 6px 8px;
+  gap: 7px;
+  font-weight: 500;
+}
+
+.app .ox-screen.ox-v1 .ox-side-item.is-active,
+.app .ox-screen.ox-v1 .ox-mine.is-active {
+  font-weight: 600;
+}
+
+.app .ox-screen.ox-v1 .ox-side-item svg,
+.app .ox-screen.ox-v1 .ox-mine svg {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.app .ox-screen.ox-v1 .ox-side-note,
+.app .ox-screen.ox-v1 .ox-agent-item-role {
+  font-size: 9.5px;
+}
+
+.app .ox-screen.ox-v1 .ox-dept-select select,
+.app .ox-screen.ox-v1 .ox-agent-item-name strong,
+.app .ox-screen.ox-v1 .ox-create-agent {
+  font-size: 10.5px;
+}
+
+.app .ox-screen.ox-v1 .ox-create-agent {
+  min-height: 28px;
+}
+
+.app .ox-screen.ox-v1 .ox-page-head {
+  padding: 16px 20px 0;
+}
+
+.app .ox-screen.ox-v1 .ox-page-head h1 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin-bottom: 2px;
+}
+
+.app .ox-screen.ox-v1 .ox-page-head p {
+  font-size: 11px;
+}
+
+.app .ox-screen.ox-v1 .ox-toolbar {
+  padding: 0 20px;
+  margin-top: 12px;
+  min-height: 30px;
+  gap: 6px;
+}
+
+.app .ox-screen.ox-v1 .ox-btn,
+.app .ox-screen.ox-v1 .ox-toolbar button,
+.app .ox-screen.ox-v1 .ox-toolbar select {
+  min-height: 27px;
+  padding: 0 9px;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.app .ox-screen.ox-v1 .ox-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.app .ox-screen.ox-v1 .ox-col-title h2 {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app .ox-screen.ox-v1 .ox-count {
+  min-width: 17px;
+  height: 17px;
+  font-size: 9.5px;
+}
+
+.app .ox-screen.ox-v1 .ox-card-button {
+  padding: 9px 10px;
+  gap: 5px;
+  border-radius: 10px;
+}
+
+.app .ox-screen.ox-v1 .ox-card-title {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.app .ox-screen.ox-v1 .ox-card-desc {
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.app .ox-screen.ox-v1 .ox-card-person {
+  font-size: 10px;
+}
+
+.app .ox-screen.ox-v1 .ox-card-person img,
+.app .ox-screen.ox-v1 .ox-card-person .ox-mark {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+.app .ox-screen.ox-v1 .ox-card-due {
+  font-size: 9.5px;
+}
+
+.app .ox-screen.ox-v1 .ox-card-due svg {
+  width: 12px;
+  height: 12px;
+}
+
+.app .ox-screen.ox-v1 .ox-chip,
+.app .ox-screen.ox-v1 .ox-badge,
+.app .ox-screen.ox-v1 .ox-demo-tag {
+  font-size: 9px;
+  padding: 1.5px 6px;
+}
+
+.app .ox-screen.ox-v1 .ox-table th {
+  font-size: 9.5px;
+  padding: 7px 10px;
+}
+
+.app .ox-screen.ox-v1 .ox-table td {
+  font-size: 10.5px;
+  padding: 8px 10px;
+}
+
+.app .ox-screen.ox-v1 .ox-row-title {
+  font-size: 11px;
+}
+
+.app .ox-screen.ox-v1 .ox-row-title small {
+  font-size: 9.5px;
+}
+
+.app .ox-screen.ox-v1 .ox-detail-kicker {
+  font-size: 9px;
+}
+
+.app .ox-screen.ox-v1 .ox-detail-head h2 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.app .ox-screen.ox-v1 .ox-detail-head p,
+.app .ox-screen.ox-v1 .ox-tasks-detail,
+.app .ox-screen.ox-v1 .ox-col-empty {
+  font-size: 10.5px;
+}
+
+.app .ox-screen.ox-v1 h3 {
+  font-size: 11.5px;
+}
+
+/* ── Report ───────────────────────────────────────────────────────────── */
+.app .report-header h1 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.app .report-section h2 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.app .report-stats strong {
+  font-size: 17px;
+}
+
+.app .report-stats span,
+.app .report-section button,
+.app .report-header button,
+.app .report-note button,
+.app .report-task-groups h3 {
+  font-size: 10.5px;
+}
+
+/* ── Operations Hub & all 6 Operations tabs ───────────────────────────── */
+.app .ops-hub-tab {
+  height: 25px;
+  padding: 0 9px;
+  font-size: 10.5px;
+}
+
+.app .ops-hub-link {
+  height: 23px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.app .kova-ops.ops-v1 header h1,
+.app .kova-ops.ops-v1 h1,
+.app .ops-v1 header h1,
+.app .ops-v1 h1 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.app .ops-v1 header p,
+.app .ops-v1 .ops-sub {
+  font-size: 11px;
+}
+
+.app .ops-v1 .ops-eyebrow,
+.app .ops-v1 .ops-cap-section-label,
+.app .ops-v1 .ops-preview-tag {
+  font-size: 9.5px;
+}
+
+.app .ops-v1 h2,
+.app .ops-v1 .ops-cap-card h3 {
+  font-size: 12px;
+}
+
+.app .ops-v1 h3,
+.app .ops-v1 .ops-btn,
+.app .ops-v1 p,
+.app .ops-v1 li,
+.app .ops-v1 td {
+  font-size: 10.5px;
+}
+
+.app .ops-v1 th,
+.app .ops-v1 small,
+.app .ops-v1 .ops-cap-cmd {
+  font-size: 9.5px;
+}
+
+/* ── Groups, Connected, Recent & Relay Chat ───────────────────────────── */
+.app .groups-heading h1,
+.app .connected-page h1,
+.app .relay-v1 h1 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.app .group-conversation > header h2,
+.app .relay-v1 h2 {
+  font-size: 13.5px;
+}
+
+.app .groups-screen,
+.app .connected-page,
+.app .recent-workspace,
+.app .relay-v1 {
+  font-size: 11px;
+}
+
+.app .recent-header h1 {
+  font-size: 13px;
+}
+
+.app .recent-rail-label,
+.app .recent-header p,
+.app .recent-message small,
+.app .recent-preview-label,
+.app .connected-note,
+.app .groups-note {
+  font-size: 9.5px;
+}
+
+.app .recent-compose p,
+.app .recent-empty,
+.app .lanyard-details,
+.app .lanyard-card p,
+.app .relay-v1 p,
+.app .relay-v1 button,
+.app .relay-v1 input {
+  font-size: 10.5px;
+}
+
+.app .lanyard-card h2 {
+  font-size: 12.5px;
+}

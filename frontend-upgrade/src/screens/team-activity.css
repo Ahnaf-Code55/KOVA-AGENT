@@ -1,0 +1,19 @@
+.team-activity { max-width: 1200px; margin: 0 auto; padding: clamp(20px, 3vw, 40px); color: var(--text); }
+.team-activity > header { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+.team-activity h1 { margin: 0; font-size: clamp(26px, 3vw, 34px); letter-spacing: -.035em; }
+.team-activity header p, .team-preview-note { color: var(--muted); margin: 5px 0 0; }
+.team-preview-note { margin-top: 20px; font-size: 12px; }
+.team-preview-panel { margin-top: 16px; max-width: 480px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.team-panel-head, .team-preview-panel li, .team-preview-panel form { display: flex; align-items: center; gap: 10px; }
+.team-panel-head { justify-content: space-between; }
+.team-panel-head h2 { margin: 0; font-size: 17px; }
+.team-preview-panel ul { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.team-preview-panel li img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
+.team-preview-panel li small { color: var(--muted); margin-left: auto; }
+.team-preview-panel form { margin-top: 12px; flex-wrap: wrap; }
+.team-preview-panel label { display: grid; gap: 5px; font-size: 13px; }
+.team-preview-panel button, .team-preview-panel select, .team-preview-panel input { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); padding: 7px 10px; }
+.team-preview-panel button:disabled { opacity: .55; }
+.team-feedback { margin-top: 12px; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.team-error { padding: 10px 12px; border: 1px solid var(--danger, #d73a4a); border-radius: 10px; background: var(--surface); }
+.team-error button { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); padding: 4px 10px; cursor: pointer; }

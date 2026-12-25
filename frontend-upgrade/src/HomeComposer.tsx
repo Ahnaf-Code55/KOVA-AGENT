@@ -1,6 +1,42 @@
-import { useEffect, useRef, useState } from 'react';
-import { Icon } from './screens/work-icons';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import {
+  Attachment01Icon,
+  Calendar03Icon,
+  ChartLineData01Icon,
+  CodeIcon,
+  CommandIcon,
+  CpuIcon,
+  File02Icon,
+  GitBranchIcon,
+  Globe02Icon,
+  Layers01Icon,
+  PlugSocketIcon,
+  SparklesIcon,
+  Task01Icon,
+  UserGroupIcon,
+} from '@hugeicons/core-free-icons';
+import PromptBar, { type PromptBarCommand, type PromptBarSource } from './components/PromptBar';
+import type { WorkbenchTab } from './workbenchLogic';
+import './kova-prompt.css';
 import { RELAY_MAX_BODY } from './relayChat';
+import {
+  AGENT_RUN_POLL_MS,
+  agentRunCancelPayload,
+  agentRunPollPayload,
+  agentRunStartPayload,
+  agentRunStatusLabel,
+  applyAgentRunSnapshot,
+  createAgentRunState,
+  formatAgentRunUsage,
+  parseAgentRunCancelResult,
+  parseAgentRunRoutes,
+  parseAgentRunSnapshot,
+  parseAgentRunStart,
+  terminalAgentRunState,
+  type AgentRunRoute,
+  type AgentRunViewState,
+} from './agentRun';
 
 type SpeechResult = { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> };
 type SpeechInput = {
@@ -14,100 +50,462 @@ type SpeechWindow = Window & {
   SpeechRecognition?: new () => SpeechInput;
   webkitSpeechRecognition?: new () => SpeechInput;
 };
-const commands = ['Relay chat', 'Tasks', 'AI Team', 'Live dashboard', 'Hide bot'];
 
-export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot }: {
+type SlashAction =
+  | { kind: 'nav'; page: string; description: string }
+  | { kind: 'workbench'; tab: WorkbenchTab; description: string }
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'help' | 'search'; description: string };
+
+const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
+  // Right workbench tools
+  { cmd: '/browser', target: { kind: 'workbench', tab: 'browser', description: 'Open built-in Browser pane' } },
+  { cmd: '/term', target: { kind: 'workbench', tab: 'terminal', description: 'Open right-side Terminal pane' } },
+  { cmd: '/computer', target: { kind: 'workbench', tab: 'computer', description: 'Open Computer control pane' } },
+  { cmd: '/files', target: { kind: 'workbench', tab: 'files', description: 'Open workspace Files pane' } },
+  { cmd: '/review', target: { kind: 'workbench', tab: 'changes', description: 'Open Git Changes / Review pane' } },
+  // Instant session & UI actions
+  { cmd: '/new', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
+  { cmd: '/clear', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
+  { cmd: '/search', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
+  { cmd: '/help', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
+  { cmd: '/hidebot', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
+  // App screens
+  { cmd: '/recent', target: { kind: 'nav', page: 'Recent', description: 'Open Recent DM & Relay chats' } },
+  { cmd: '/connected', target: { kind: 'nav', page: 'Connected', description: 'Open Connected directory' } },
+  { cmd: '/groups', target: { kind: 'nav', page: 'Groups', description: 'Open Groups conversations' } },
+  { cmd: '/meetings', target: { kind: 'nav', page: 'Meetings', description: 'Open Meeting Room' } },
+  { cmd: '/tasks', target: { kind: 'nav', page: 'Tasks', description: 'Open Tasks board' } },
+  { cmd: '/aiteam', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team roster' } },
+  { cmd: '/report', target: { kind: 'nav', page: 'Report', description: 'Open Workspace report' } },
+  { cmd: '/operations', target: { kind: 'nav', page: 'Operations', description: 'Open Operations hub' } },
+  { cmd: '/livedashboard', target: { kind: 'nav', page: 'Live dashboard', description: 'Open Live dashboard' } },
+  { cmd: '/governor', target: { kind: 'nav', page: 'Governor', description: 'Breakers & budgets' } },
+  { cmd: '/evals', target: { kind: 'nav', page: 'Evals', description: 'Evals & benchmarks' } },
+  { cmd: '/checkpoints', target: { kind: 'nav', page: 'Checkpoints', description: 'Git checkpoints & diffs' } },
+  { cmd: '/audit', target: { kind: 'nav', page: 'Audit log', description: 'Security & action audit log' } },
+  { cmd: '/diagnostics', target: { kind: 'nav', page: 'Diagnostics', description: 'System & runtime diagnostics' } },
+  { cmd: '/webhooks', target: { kind: 'nav', page: 'Webhook server', description: 'Local webhook server' } },
+  { cmd: '/vault', target: { kind: 'nav', page: 'Vault', description: 'Write-only secret vault' } },
+  { cmd: '/harness', target: { kind: 'nav', page: 'Harness tools', description: 'Trusted repos & worktrees' } },
+  { cmd: '/context', target: { kind: 'nav', page: 'Context explorer', description: 'Repo context explorer' } },
+  { cmd: '/terminal', target: { kind: 'nav', page: 'Terminal', description: 'Open full Terminal screen' } },
+  { cmd: '/jobs', target: { kind: 'nav', page: 'Jobs', description: 'Background job queue' } },
+  { cmd: '/settings', target: { kind: 'nav', page: 'Workspace settings', description: 'Open Workspace settings' } },
+];
+
+const SLASH_MAP = new Map(SLASH_COMMANDS.map(item => [item.cmd, item.target]));
+
+const BASE_SOURCES: PromptBarSource[] = [
+  { key: 'files', name: 'files', description: 'Attach a text or code file (< 8 KB)', icon: Attachment01Icon, attach: true },
+  { key: 'browser', name: 'browser', description: 'Reference the built-in Browser pane', icon: Globe02Icon },
+  { key: 'terminal', name: 'terminal', description: 'Reference Terminal output / shell', icon: CommandIcon },
+  { key: 'computer', name: 'computer', description: 'Reference desktop Computer status', icon: CpuIcon },
+  { key: 'git', name: 'git', description: 'Reference current Git diff & changes', icon: GitBranchIcon },
+  { key: 'docs', name: 'docs', description: 'Reference repo specs & docs', icon: File02Icon },
+  { key: 'code', name: 'code', description: 'Reference source files in trusted repo', icon: CodeIcon },
+  { key: 'web', name: 'web', description: 'Include a web search request', icon: Globe02Icon },
+  { key: 'mcp', name: 'mcp', description: 'Reference enabled MCP server tools', icon: PlugSocketIcon },
+  { key: 'skills', name: 'skills', description: 'Reference active skills & drafts', icon: SparklesIcon },
+  { key: 'plugins', name: 'plugins', description: 'Reference enabled plugin bundles', icon: Layers01Icon },
+  { key: 'tasks', name: 'tasks', description: 'Reference active workspace tasks', icon: Task01Icon },
+  { key: 'aiteam', name: 'aiteam', description: 'Reference workspace AI agents', icon: UserGroupIcon },
+  { key: 'meetings', name: 'meetings', description: 'Reference recent meeting notes', icon: Calendar03Icon },
+  { key: 'metrics', name: 'metrics', description: 'Reference usage & eval metrics', icon: ChartLineData01Icon },
+];
+
+const models = [
+  { key: 'claude-sub', name: 'Claude CLI', tag: 'Subscription' },
+  { key: 'codex-sub', name: 'Codex CLI', tag: 'Subscription' },
+  { key: 'gemini-sub', name: 'Gemini CLI', tag: 'OAuth' },
+  { key: 'opencode-sub', name: 'OpenCode CLI', tag: 'Subscription' },
+];
+
+function errorMessage(reason: unknown): string {
+  if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
+  const text = String(reason ?? '').trim();
+  return text || 'Direct API run failed';
+}
+
+const promptCommands: PromptBarCommand[] = SLASH_COMMANDS.map(item => ({
+  key: item.cmd.slice(1),
+  name: item.cmd,
+  description: item.target.description,
+}));
+
+export default function HomeComposer({
+  draft,
+  setDraft,
+  onNavigate,
+  onHideBot,
+  onModelChange,
+  onProviderChange,
+  onEffortChange,
+  workspaceId = null,
+  onStartSession,
+  onOpenWorkbench,
+  onNewSession,
+  onClearSession,
+  onOpenShortcuts,
+  onOpenPalette,
+}: {
   draft: string;
   setDraft: (value: string) => void;
   onNavigate: (page: string) => void;
   onHideBot?: () => void;
+  onModelChange?: (name: string) => void;
+  onProviderChange?: (id: string) => void;
+  onEffortChange?: (effort: string) => void;
+  workspaceId?: string | null;
+  onStartSession?: (message: string) => void;
+  onOpenWorkbench?: (tab: WorkbenchTab) => void;
+  onNewSession?: () => void;
+  onClearSession?: () => void;
+  onOpenShortcuts?: () => void;
+  onOpenPalette?: () => void;
 }) {
+  const available = isTauri();
   const file = useRef<HTMLInputElement>(null);
+  const fileResult = useRef<((name?: string) => void) | null>(null);
+  const contents = useRef(new Map<string, string>());
   const speech = useRef<SpeechInput | null>(null);
-  const current = useRef(draft);
-  current.current = draft;
-  const [listening, setListening] = useState(false);
+  const startSeqRef = useRef(0);
+  const runRef = useRef<AgentRunViewState | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [notice, setNotice] = useState('');
-  const [commandsDismissed, setCommandsDismissed] = useState(false);
-  const [commandIndex, setCommandIndex] = useState(0);
-  const query = /^\/[^\s]*$/.test(draft) && !commandsDismissed ? draft.slice(1).toLowerCase() : null;
-  const matches = query === null ? [] : commands.filter(page => page.toLowerCase().replaceAll(' ', '').includes(query));
-  function chooseCommand(page: string) {
-    setDraft('');
-    setCommandsDismissed(false);
-    if (page === 'Hide bot') { onHideBot?.(); return; }
-    onNavigate(page);
-  }
-  useEffect(() => () => { speech.current?.stop(); }, []);
+  const [routes, setRoutes] = useState<AgentRunRoute[]>([]);
+  const [routeLoadError, setRouteLoadError] = useState('');
+  const [run, setRun] = useState<AgentRunViewState | null>(null);
+  const [runPrompt, setRunPrompt] = useState('');
+  const [runRouteName, setRunRouteName] = useState('');
+  const [runError, setRunError] = useState('');
+  const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
 
-  function microphone() {
-    if (speech.current) { speech.current.stop(); return; }
-    const Recognition = (window as SpeechWindow).SpeechRecognition ?? (window as SpeechWindow).webkitSpeechRecognition;
-    if (!Recognition) { setNotice('Voice input is unavailable in this browser.'); return; }
-    const session = new Recognition();
-    session.onresult = event => {
-      const words = Array.from(event.results).filter(result => result.isFinal).map(result => result[0].transcript).join(' ');
-      if (words) setDraft([current.current, words].filter(Boolean).join(' ').slice(0, RELAY_MAX_BODY));
+  const enabledRoutes = routes.filter(route => route.enabled);
+  const directModels = enabledRoutes.map(route => ({
+    key: route.id,
+    name: route.model,
+    tag: `${route.provider} · ${route.tier}`,
+  }));
+  const promptModels = [...models, ...directModels];
+  const activeRunId = run && !run.done ? run.runId : null;
+  const running = Boolean(run && !run.done);
+
+  useEffect(() => {
+    runRef.current = run;
+  }, [run]);
+
+  // In desktop mode, include enabled MCP servers and plugins/skills in the @ menu.
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    void Promise.allSettled([
+      invoke<Array<{ id?: string; name?: string; enabled?: boolean }>>('mcp_server_list'),
+      invoke<Array<{ id?: string; name?: string; kind?: string; enabled?: boolean }>>('plugin_bundle_list'),
+    ]).then(([mcpRes, bundleRes]) => {
+      if (!active) return;
+      const extra: PromptBarSource[] = [];
+      if (mcpRes.status === 'fulfilled' && Array.isArray(mcpRes.value)) {
+        for (const s of mcpRes.value) {
+          if (s.enabled !== false && s.id) {
+            extra.push({ key: `mcp-${s.id}`, name: `mcp:${s.id}`, description: s.name || 'MCP server', icon: PlugSocketIcon });
+          }
+        }
+      }
+      if (bundleRes.status === 'fulfilled' && Array.isArray(bundleRes.value)) {
+        for (const b of bundleRes.value) {
+          if (b.enabled !== false && b.id) {
+            extra.push({
+              key: `bundle-${b.id}`,
+              name: `${b.kind === 'skill' ? 'skill' : 'plugin'}:${b.id}`,
+              description: b.name || (b.kind === 'skill' ? 'Skill' : 'Plugin'),
+              icon: b.kind === 'skill' ? SparklesIcon : Layers01Icon,
+            });
+          }
+        }
+      }
+      setDynamicSources(extra);
+    });
+    return () => { active = false; };
+  }, [available]);
+
+  const sources = useMemo(() => [...BASE_SOURCES, ...dynamicSources], [dynamicSources]);
+
+  useEffect(() => {
+    const input = file.current;
+    const cancel = () => { fileResult.current?.(); fileResult.current = null; };
+    input?.addEventListener('cancel', cancel);
+    return () => {
+      input?.removeEventListener('cancel', cancel);
+      cancel();
+      speech.current?.stop();
     };
-    session.onerror = () => setNotice('Microphone access failed. Check browser permissions.');
-    session.onend = () => { speech.current = null; setListening(false); };
+  }, []);
+
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    setRouteLoadError('');
+    invoke<unknown>('router_config_read')
+      .then(raw => {
+        if (!active) return;
+        try {
+          setRoutes(parseAgentRunRoutes(raw));
+        } catch (reason) {
+          setRoutes([]);
+          setRouteLoadError(errorMessage(reason));
+        }
+      })
+      .catch(reason => {
+        if (!active) return;
+        setRoutes([]);
+        setRouteLoadError(errorMessage(reason));
+      });
+    return () => { active = false; };
+  }, [available]);
+
+  useEffect(() => {
+    if (!activeRunId || !available) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const runId = activeRunId;
+
+    const poll = async () => {
+      try {
+        const raw = await invoke<unknown>('agent_run_poll', agentRunPollPayload(runId));
+        if (stopped) return;
+        const snapshot = parseAgentRunSnapshot(raw);
+        if (snapshot.runId !== runId) return;
+        setRun(previous => (previous && previous.runId === runId ? applyAgentRunSnapshot(previous, snapshot) : previous));
+        if (!snapshot.done) {
+          timer = window.setTimeout(() => { void poll(); }, AGENT_RUN_POLL_MS);
+        }
+      } catch (reason) {
+        if (stopped) return;
+        const message = errorMessage(reason);
+        setRunError(message);
+        setRun(previous => (previous && previous.runId === runId ? terminalAgentRunState(previous, 'failed', message) : previous));
+      }
+    };
+
+    timer = window.setTimeout(() => { void poll(); }, 0);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeRunId, available]);
+
+  useEffect(() => () => {
+    startSeqRef.current += 1;
+    const active = runRef.current;
+    if (active && !active.done) {
+      void invoke('agent_run_cancel', agentRunCancelPayload(active.runId)).catch(() => {});
+    }
+  }, []);
+
+  async function beginRun(route: AgentRunRoute, prompt: string, effort: string | undefined, submittedDraft: string) {
+    const seq = ++startSeqRef.current;
+    setStarting(true);
+    setNotice('');
+    setRunError('');
     try {
-      session.start();
-      speech.current = session;
-      setListening(true);
+      const payload = agentRunStartPayload({
+        workspaceId,
+        routeId: route.id,
+        prompt,
+        effort,
+      });
+      const raw = await invoke<unknown>('agent_run_start', payload);
+      if (seq !== startSeqRef.current) return;
+      const started = parseAgentRunStart(raw);
+      setRun(createAgentRunState(started.runId));
+      setRunPrompt(payload.prompt);
+      setRunRouteName(`${route.provider} · ${route.model}`);
+      if (draftRef.current === submittedDraft) setDraft('');
+    } catch (reason) {
+      if (seq !== startSeqRef.current) return;
+      setNotice(errorMessage(reason));
+    } finally {
+      if (seq === startSeqRef.current) setStarting(false);
+    }
+  }
+
+  async function cancelRun() {
+    const current = runRef.current;
+    if (!available || !current || current.done || cancelling) return;
+    setCancelling(true);
+    setRunError('');
+    try {
+      const raw = await invoke<unknown>('agent_run_cancel', agentRunCancelPayload(current.runId));
+      setRun(previous => {
+        if (!previous || previous.runId !== current.runId) return previous;
+        const snapshot = parseAgentRunCancelResult(raw);
+        return snapshot && snapshot.runId === previous.runId
+          ? applyAgentRunSnapshot(previous, snapshot)
+          : terminalAgentRunState(previous, 'cancelled');
+      });
+    } catch (reason) {
+      setRunError(errorMessage(reason));
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  function attach(): Promise<string | undefined> {
+    return new Promise(resolve => {
+      if (!file.current) { resolve(undefined); return; }
+      fileResult.current?.();
+      fileResult.current = resolve;
+      file.current.click();
+    });
+  }
+
+  async function readFile(selected?: File) {
+    const finish = fileResult.current;
+    fileResult.current = null;
+    if (!selected || !finish) { finish?.(); return; }
+    try {
+      if (selected.size > RELAY_MAX_BODY) throw new Error('Choose a text file smaller than 8 KB.');
+      const text = await selected.text();
+      if (text.includes('\0')) throw new Error('Only text files can be added.');
+      contents.current.set(selected.name, text);
       setNotice('');
-    } catch { setNotice('Could not start voice input.'); }
+      finish(selected.name);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not read the file.');
+      finish();
+    }
   }
 
-  async function addFile(selected?: File) {
-    if (!selected) return;
-    if (selected.size > RELAY_MAX_BODY) { setNotice('Choose a text file smaller than 8 KB.'); return; }
-    try {
-      const content = await selected.text();
-      if (content.includes('\0')) { setNotice('Only text files can be added to this draft.'); return; }
-      const next = [current.current, content].filter(Boolean).join('\n');
-      if (next.length > RELAY_MAX_BODY) { setNotice('The file would exceed the message limit.'); return; }
-      setDraft(next);
-      setNotice('Text added to draft.');
-    } catch { setNotice('Could not read the file.'); }
+  function dictate(): Promise<string | undefined> {
+    const Recognition = (window as SpeechWindow).SpeechRecognition ?? (window as SpeechWindow).webkitSpeechRecognition;
+    if (!Recognition) { setNotice('Voice input is unavailable in this browser.'); return Promise.resolve(undefined); }
+    return new Promise(resolve => {
+      const session = new Recognition();
+      let words = '';
+      speech.current = session;
+      session.onresult = event => {
+        words = Array.from(event.results).filter(result => result.isFinal).map(result => result[0].transcript).join(' ');
+      };
+      session.onerror = () => setNotice('Microphone access failed. Check browser permissions.');
+      session.onend = () => { speech.current = null; resolve(words || undefined); };
+      try { session.start(); setNotice(''); }
+      catch { speech.current = null; setNotice('Could not start voice input.'); resolve(undefined); }
+    });
   }
 
-  function submit() {
-    if (draft.trim()) onNavigate('Relay chat');
+  function send(text: string, attachments: string[], modelKey?: string, effort?: string) {
+    const target = SLASH_MAP.get(text.trim().toLowerCase());
+    if (target && !attachments.length) {
+      setDraft('');
+      setNotice('');
+      if (target.kind === 'nav') {
+        onNavigate(target.page);
+      } else if (target.kind === 'workbench') {
+        onOpenWorkbench?.(target.tab);
+      } else if (target.id === 'hidebot') {
+        onHideBot?.();
+      } else if (target.id === 'new') {
+        onNewSession?.();
+      } else if (target.id === 'clear') {
+        onClearSession?.();
+      } else if (target.id === 'help') {
+        onOpenShortcuts?.();
+      } else if (target.id === 'search') {
+        onOpenPalette?.();
+      }
+      return true;
+    }
+    const message = [text, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
+    if (message.length > RELAY_MAX_BODY) {
+      setNotice('The message and attachments exceed the 8 KB limit. Remove a file or shorten the draft.');
+      return false;
+    }
+    const route = available ? enabledRoutes.find(candidate => candidate.id === modelKey) : undefined;
+    if (route) {
+      if (starting || running) return false;
+      setNotice('');
+      void beginRun(route, message, effort, draft);
+      return true;
+    }
+    setNotice('');
+    if (onStartSession) {
+      onStartSession(message);
+      setDraft('');
+      return true;
+    }
+    setDraft(message);
+    onNavigate('Recent');
+    return true;
   }
 
-  return <form className="home-composer" onSubmit={event => { event.preventDefault(); submit(); }}>
-    <textarea aria-label="Message draft" placeholder="Write a message..." value={draft} maxLength={RELAY_MAX_BODY}
-      onChange={event => { setDraft(event.target.value); setCommandsDismissed(false); setCommandIndex(0); }}
-      onKeyDown={event => {
-        if (event.key === 'Escape') setCommandsDismissed(true);
-        if (matches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-          event.preventDefault();
-          setCommandIndex(index => (index + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
-          return;
-        }
-        if (matches.length && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-          event.preventDefault(); chooseCommand(matches[commandIndex] ?? matches[0]); return;
-        }
-        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); }
-      }} />
-    <div className="home-composer-actions">
-      <div className="composer-tools">
-        <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
-          onChange={event => { void addFile(event.target.files?.[0]); event.target.value = ''; }} />
-        <button type="button" title="Add text file" aria-label="Add text file" onClick={() => file.current?.click()}><Icon name="plus" size={17}/></button>
-      </div>
-      <div className="composer-tools composer-right">
-        <button type="button" title={listening ? 'Stop microphone' : 'Microphone'} aria-label={listening ? 'Stop microphone' : 'Microphone'} aria-pressed={listening} onClick={microphone}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8"/></svg>
-        </button>
-      <button className="composer-send" type="submit" disabled={!draft.trim()} title="Continue to Relay chat" aria-label="Continue to Relay chat"><Icon name="send" size={17}/></button>
-      </div>
-    </div>
-    {!!matches.length && <div className="composer-commands" aria-label="Available commands">
-      {matches.map((page, index) => <button type="button" key={page} className={index === commandIndex ? 'command-active' : ''}
-        onClick={() => chooseCommand(page)}>/{page.toLowerCase().replaceAll(' ', '')}</button>)}
-    </div>}
+  return <div className="kova-prompt">
+    <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
+      onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
+    <PromptBar value={draft} onChange={setDraft} placeholder="Ask anything · @ for context · / for commands"
+      sources={sources} commands={promptCommands} models={promptModels} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+      busy={running || cancelling}
+      onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
+      onStop={() => void cancelRun()}
+      onAttach={attach}
+      onDictate={dictate} onStopDictate={() => speech.current?.stop()}
+      onModelChange={model => { onModelChange?.(model.name); if (models.some(item => item.key === model.key)) onProviderChange?.(model.key); }}
+      onEffortChange={effort => onEffortChange?.(effort)}
+      background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
+      sparkColor="var(--accent)" sparkBoost={1.35} width={540} radius={18} maxRows={5}
+      morphDuration={280} squash={0.18} tilt={10} pressScale={0.93} />
     {notice && <p className="composer-notice" role="status">{notice}</p>}
-  </form>;
+    {starting && <p className="composer-notice" role="status">Starting direct API run…</p>}
+    {available && routeLoadError && !running && (
+      <p className="composer-notice" role="status">Direct API routes unavailable ({routeLoadError}). Prompts open in Recent.</p>
+    )}
+    {available && !routeLoadError && !running && !directModels.length && (
+      <p className="composer-notice" role="status">No enabled model routes. Configure one in Settings → Model router to run direct API completions here.</p>
+    )}
+    {run && (
+      <section className="composer-run" aria-label="Direct API response" aria-live="polite">
+        <div className="composer-run-head">
+          <div>
+            <span className="composer-run-eyebrow">Direct API{runRouteName ? ` · ${runRouteName}` : ''}</span>
+            <strong>{agentRunStatusLabel(run.status)}</strong>
+          </div>
+          {!run.done && (
+            <button type="button" className="composer-run-btn" disabled={cancelling} onClick={() => void cancelRun()}>
+              {cancelling ? 'Cancelling…' : 'Cancel'}
+            </button>
+          )}
+        </div>
+        {run.text
+          ? <pre className="composer-run-text">{run.text}</pre>
+          : !run.done
+            ? <p className="composer-run-placeholder">Waiting for streamed tokens…</p>
+            : null}
+        {(run.error || runError) && <p className="composer-run-error" role="alert">{run.error ?? runError}</p>}
+        <div className="composer-run-foot">
+          {run.usage ? <span>{formatAgentRunUsage(run.usage)}</span> : <span>Token usage will appear when reported.</span>}
+          {run.done && (
+            <div className="composer-run-actions">
+              {runPrompt && (
+                <button type="button" className="composer-run-btn" onClick={() => {
+                  setDraft(runPrompt);
+                  setRun(null);
+                  setRunError('');
+                }}>
+                  Reuse prompt
+                </button>
+              )}
+              <button type="button" className="composer-run-btn" onClick={() => {
+                setRun(null);
+                setRunError('');
+              }}>
+                Dismiss
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    )}
+  </div>;
 }

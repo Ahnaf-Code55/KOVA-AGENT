@@ -1,0 +1,40 @@
+{
+  "issue": 103,
+  "releaseTag": "v0.8.15",
+  "releaseCommit": "fe2f78c26",
+  "verifiedAt": "2026-12-25T17:38:00Z",
+  "launchReadinessScript": {
+    "command": "node automations/launch-readiness-check.mjs",
+    "passed": 5,
+    "total": 5,
+    "checks": [
+      "Release link consistency",
+      "Evals self-check (6/6)",
+      "Usage loop trace parity (2/2)",
+      "BM25 reflection benchmark (10/10)",
+      "Frontend security guards"
+    ]
+  },
+  "liveInstallers": {
+    "command": "npm run check:links -- --live",
+    "status": "6/6 HTTP 200",
+    "releaseUrl": "https://github.com/Ahnaf-Code55/KOVA-AGENT/releases/tag/v0.8.15",
+    "assets": [
+      "KOVA.AGENT_0.8.15_x64-setup.exe",
+      "KOVA.AGENT_0.8.15_x64_en-US.msi",
+      "KOVA.AGENT_0.8.15_amd64.AppImage",
+      "KOVA.AGENT_0.8.15_amd64.deb",
+      "KOVA.AGENT-0.8.15-1.x86_64.rpm",
+      "KOVA.AGENT_0.8.15_aarch64.dmg"
+    ]
+  },
+  "npmAudit": {
+    "root": { "info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0, "total": 0 },
+    "frontend-upgrade": { "info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0, "total": 0 },
+    "relay": { "info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0, "total": 0 }
+  },
+  "pendingManualGates": [
+    "Manual macOS GUI launch/theme/keyboard sweep (no macOS host in CLI pass)",
+    "All 4 teammate GO — <OS> @ <commit> sign-off comments on #103 before tagging v1.0"
+  ]
+}

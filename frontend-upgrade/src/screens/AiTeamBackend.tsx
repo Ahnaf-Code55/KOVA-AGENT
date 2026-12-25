@@ -28,6 +28,15 @@ import type {
 } from '../aiTeam';
 import { extractWorkspaceTasks, taskStatusLabel } from '../tasks';
 import type { TaskRecord } from '../tasks';
+import {
+  HISTORY_LIST_LIMIT,
+  parseHistoryRow,
+  parseHistoryRows,
+  validateHistoryAgentId,
+  validateHistoryText,
+  validateHistoryWorkspaceId,
+} from '../sessionHistory';
+import type { HistoryRow } from '../sessionHistory';
 import { createRequestGate } from '../governorEvals';
 import { AgentMark, Icon, type WorkIconName } from './work-icons';
 import { DemoTag, DemoToast, MenuButton, useTransientNotice, WorkDialog } from './work-ui';
@@ -254,6 +263,143 @@ function AgentFormDialogBackend({
       </form>
     </WorkDialog>
   );
+}
+
+function AgentSessionHistory({
+  workspaceId,
+  agentId,
+  agentName,
+}: {
+  workspaceId: string;
+  agentId: string;
+  agentName: string;
+}) {
+  const [rows, setRows] = useState<HistoryRow[] | null>(null);
+  const [error, setError] = useState('');
+  const [text, setText] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const gate = useRef(createRequestGate());
+
+  useEffect(() => () => { gate.current.invalidate(); }, []);
+
+  useEffect(() => {
+    let cleanWorkspace: string;
+    let cleanAgent: string;
+    try {
+      cleanWorkspace = validateHistoryWorkspaceId(workspaceId);
+      cleanAgent = validateHistoryAgentId(agentId);
+    } catch (reason) {
+      setRows([]);
+      setError(String(reason));
+      return;
+    }
+    const token = gate.current.next();
+    setRows(null);
+    setError('');
+    setNotice('');
+    invoke<unknown>('history_list', {
+      workspaceId: cleanWorkspace,
+      agentId: cleanAgent,
+      limit: HISTORY_LIST_LIMIT,
+    }).then(raw => {
+      if (!gate.current.isCurrent(token)) return;
+      setRows(parseHistoryRows(raw, cleanWorkspace, HISTORY_LIST_LIMIT));
+    }, reason => {
+      if (!gate.current.isCurrent(token)) return;
+      setRows([]);
+      setError(`Could not load session history: ${String(reason)}`);
+    });
+    return () => { gate.current.invalidate(); };
+  }, [workspaceId, agentId, revision]);
+
+  async function addEntry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setError('');
+    setNotice('');
+    let cleanWorkspace: string;
+    let cleanAgent: string;
+    let cleanText: string;
+    try {
+      cleanWorkspace = validateHistoryWorkspaceId(workspaceId);
+      cleanAgent = validateHistoryAgentId(agentId);
+      cleanText = validateHistoryText(text);
+    } catch (reason) {
+      setError(String(reason));
+      return;
+    }
+    const token = gate.current.next();
+    setBusy(true);
+    try {
+      const raw = await invoke<unknown>('history_add', {
+        workspaceId: cleanWorkspace,
+        agentId: cleanAgent,
+        text: cleanText,
+      });
+      const row = parseHistoryRow(raw, cleanWorkspace);
+      if (!gate.current.isCurrent(token)) return;
+      setRows(previous => [row, ...(previous ?? [])].slice(0, HISTORY_LIST_LIMIT));
+      setText('');
+      setNotice(`Saved session history for ${agentName} in workspace ${cleanWorkspace}.`);
+    } catch (reason) {
+      if (gate.current.isCurrent(token)) setError(`Could not save session history: ${String(reason)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section aria-label={`Session history for ${agentName}`}>
+    <div className="ox-tab-head">
+      <div>
+        <h2>Session history</h2>
+        <p>Workspace-scoped command history stored in the local SQLite database for {agentName}.</p>
+      </div>
+      {rows && <span className="ox-badge">{rows.length} {rows.length === 1 ? 'entry' : 'entries'}</span>}
+    </div>
+    <form className="ox-form" onSubmit={addEntry} noValidate>
+      <div className="ox-field ox-field--full">
+        <label htmlFor="ox-backend-history-text">Add session history entry</label>
+        <textarea
+          id="ox-backend-history-text"
+          rows={2}
+          maxLength={8192}
+          value={text}
+          disabled={busy}
+          placeholder="Record a command, prompt or session note for this agent…"
+          onChange={event => { setText(event.target.value); setError(''); setNotice(''); }}
+        />
+      </div>
+      <div className="ox-form-actions">
+        <button type="submit" className="ox-btn ox-btn--primary" disabled={busy || !text.trim()}>
+          <Icon name="plus" size={16} />
+          {busy ? 'Saving…' : 'Save entry'}
+        </button>
+      </div>
+    </form>
+    {notice && <p role="status" className="ox-form-note">{notice}</p>}
+    {error && <div role="alert"><p>{error}</p>
+      <button type="button" className="ox-btn ox-btn--outline" disabled={busy} onClick={() => setRevision(value => value + 1)}>Retry history</button>
+    </div>}
+    {rows === null
+      ? <p role="status">Loading session history…</p>
+      : rows.length
+        ? <ol className="ox-timeline ox-timeline--roomy">
+            {rows.map(row => <li key={row.id} className="ox-timeline-item ox-timeline-item--system">
+              <span className="ox-timeline-dot" aria-hidden="true" />
+              <div>
+                <p className="ox-activity-title"><strong>{row.agentId}</strong> · {row.text}</p>
+                <p className="ox-activity-meta">{formatAgentTime(row.createdAt)} · workspace {row.workspaceId}</p>
+              </div>
+            </li>)}
+          </ol>
+        : <div className="ox-tab-empty">
+            <Icon name="list" size={28} />
+            <h3>No session history yet</h3>
+            <p>Entries saved for {agentName} in this workspace will appear here.</p>
+          </div>}
+  </section>;
 }
 
 /** Tauri-backed AI Team screen. Browser preview uses the demo screen. */
@@ -849,8 +995,13 @@ export default function AiTeamBackend({
 
                     <p className="ox-form-note" style={{ marginTop: 12 }}>
                       Roster, settings and assigned tasks come from the workspace Rust backend.
-                      Agent chat and execution are not connected from this screen.
+                      Session history is connected below; live agent chat and execution are not connected from this screen.
                     </p>
+                    <AgentSessionHistory
+                      workspaceId={workspaceId}
+                      agentId={selected.id}
+                      agentName={selected.name}
+                    />
                   </div>
                 </div>
               )}

@@ -95,6 +95,26 @@ fn build_retry_handoff_packet(
     }
 }
 
+fn evaluate_retry_stop(
+    agent_id: &str,
+    attempt: u32,
+    cap: u32,
+    budget_allowed: bool,
+    budget_reason: &str,
+    open_breakers: &[String],
+) -> Option<String> {
+    if open_breakers.iter().any(|id| id == agent_id) {
+        return Some(format!("circuit breaker open for agent '{agent_id}'"));
+    }
+    if attempt >= cap {
+        return Some(format!("max retry attempts ({cap}) reached"));
+    }
+    if !budget_allowed {
+        return Some(budget_reason.to_string());
+    }
+    None
+}
+
 /// Self-healing retry planner connecting breaker state, budget guard,
 /// BM25-ranked Harness² reflections, parsed compiler errors, and smart
 /// model-router escalation into a structured retry handoff packet.
@@ -136,36 +156,14 @@ pub fn runner_retry_plan(
 
     let budget = crate::governor::harness_budget_check(used_turns, used_minutes, used_cost_usd)?;
     let open = crate::governor::open_breaker_ids();
-    if open.iter().any(|id| id == &agent_id) {
-        let reason = format!("circuit breaker open for agent '{agent_id}'");
-        let handoff_packet =
-            build_retry_handoff_packet(attempt, cap, &reason, None, &reflections, diagnostics);
-        return Ok(RunnerRetryPlan {
-            should_retry: false,
-            attempt,
-            max_attempts: cap,
-            reason,
-            reflections,
-            route: None,
-            handoff_packet,
-        });
-    }
-    if attempt >= cap {
-        let reason = format!("max retry attempts ({cap}) reached");
-        let handoff_packet =
-            build_retry_handoff_packet(attempt, cap, &reason, None, &reflections, diagnostics);
-        return Ok(RunnerRetryPlan {
-            should_retry: false,
-            attempt,
-            max_attempts: cap,
-            reason,
-            reflections,
-            route: None,
-            handoff_packet,
-        });
-    }
-    if !budget.allowed {
-        let reason = budget.reason;
+    if let Some(reason) = evaluate_retry_stop(
+        &agent_id,
+        attempt,
+        cap,
+        budget.allowed,
+        &budget.reason,
+        &open,
+    ) {
         let handoff_packet =
             build_retry_handoff_packet(attempt, cap, &reason, None, &reflections, diagnostics);
         return Ok(RunnerRetryPlan {
@@ -559,5 +557,24 @@ mod tests {
         assert_eq!(v["taskId"], "t-9");
         assert_eq!(v["reflectionsUsed"], 2);
         assert_eq!(v["maxAttempts"], 3);
+    }
+
+    #[test]
+    fn retry_stop_triggers_on_open_breaker_attempt_cap_and_exceeded_budget() {
+        let open = vec!["stuck-agent".to_string()];
+        assert!(evaluate_retry_stop("stuck-agent", 0, 3, true, "ok", &open)
+            .unwrap()
+            .contains("circuit breaker open"));
+        assert!(evaluate_retry_stop("ok-agent", 3, 3, true, "ok", &open)
+            .unwrap()
+            .contains("max retry attempts (3)"));
+        assert_eq!(
+            evaluate_retry_stop("ok-agent", 1, 3, false, "cost exceeded", &open).as_deref(),
+            Some("cost exceeded")
+        );
+        assert_eq!(
+            evaluate_retry_stop("ok-agent", 1, 3, true, "ok", &open),
+            None
+        );
     }
 }

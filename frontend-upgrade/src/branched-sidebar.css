@@ -1,0 +1,233 @@
+/* Elevated layered navigation sidebar with clear hierarchy and cast shadow over the workspace. */
+#kova-sidebar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  background: linear-gradient(180deg, #161a24 0%, #11141c 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset -1px 0 0 rgba(255, 255, 255, 0.04),
+    16px 0 38px -10px rgba(0, 0, 0, 0.78),
+    4px 0 12px -2px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="light"] #kova-sidebar {
+  background: linear-gradient(180deg, #fcfcfd 0%, #f4f6f9 100%);
+  border-right: 1px solid rgba(15, 23, 42, 0.095);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    12px 0 30px -12px rgba(15, 23, 42, 0.14),
+    3px 0 8px -2px rgba(15, 23, 42, 0.06);
+}
+
+#kova-sidebar .sidebar-brand {
+  padding: 10px 10px 8px;
+  gap: 6px;
+  align-items: center;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.01) 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: 0 6px 16px -10px rgba(0, 0, 0, 0.7);
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-brand {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.85) 0%, rgba(15, 23, 42, 0.015) 100%);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 12px -10px rgba(15, 23, 42, 0.16);
+}
+
+#kova-sidebar .sidebar-brand > div {
+  gap: 2px;
+}
+
+#kova-sidebar .sidebar-brand strong {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  color: var(--sp-ink, var(--shell-ink));
+  text-shadow: var(--sp-shadow-text);
+}
+
+#kova-sidebar .sidebar-brand span {
+  font-size: 9px;
+  line-height: 1.25;
+  color: var(--sp-ink-muted, var(--shell-muted));
+}
+
+#kova-sidebar .sidebar-brand .sidebar-toggle {
+  width: 22px;
+  height: 22px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  transition:
+    background-color 140ms var(--ease-standard),
+    border-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard),
+    transform 160ms var(--ease-spring);
+}
+
+#kova-sidebar .sidebar-brand .sidebar-toggle:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+[data-theme="light"] #kova-sidebar .sidebar-brand .sidebar-toggle:hover {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+#kova-sidebar .sidebar-brand .sidebar-toggle svg {
+  width: 13px;
+  height: 13px;
+}
+
+#kova-sidebar .sidebar-scroll {
+  padding: 10px 8px 14px;
+}
+
+#kova-sidebar .branched-menu {
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+  padding-left: 10px;
+  gap: 2px;
+}
+
+#kova-sidebar .branched-menu__section + .branched-menu__section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+[data-theme="light"] #kova-sidebar .branched-menu__section + .branched-menu__section {
+  border-top-color: rgba(15, 23, 42, 0.06);
+}
+
+#kova-sidebar .branched-menu__head {
+  padding: 5px 6px;
+  margin-bottom: 1px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: var(--sp-ink-muted, var(--shell-muted));
+  border-radius: 6px;
+  transition:
+    background-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard);
+}
+
+#kova-sidebar .branched-menu__head:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+[data-theme="light"] #kova-sidebar .branched-menu__head:hover {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+#kova-sidebar .branched-menu__section[data-open] .branched-menu__head {
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  color: var(--sp-ink, var(--shell-ink));
+  text-shadow: var(--sp-shadow-text);
+}
+
+[data-theme="light"] #kova-sidebar .branched-menu__section[data-open] .branched-menu__head {
+  background: rgba(15, 23, 42, 0.045);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+#kova-sidebar .branched-menu__tree {
+  padding: 4px 0 2px;
+}
+
+#kova-sidebar .branched-menu__item {
+  gap: 6px;
+  padding: 0 7px 0 calc(var(--bm-indent) + 4px);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: 0;
+  border-radius: 7px;
+  color: var(--sp-ink-muted, var(--shell-muted));
+}
+
+#kova-sidebar .branched-menu__item > * {
+  position: relative;
+  z-index: 1;
+}
+
+#kova-sidebar .branched-menu__item::before {
+  z-index: 0;
+  inset: 1px 0 1px calc(var(--bm-indent) - 2px);
+  border-radius: 7px;
+  background: transparent;
+  opacity: 1;
+  border: 1px solid transparent;
+  transition:
+    background-color 140ms var(--ease-standard),
+    border-color 140ms var(--ease-standard),
+    box-shadow 180ms var(--ease-enter);
+}
+
+#kova-sidebar .branched-menu__item:hover {
+  color: var(--sp-ink, var(--shell-ink));
+}
+
+#kova-sidebar .branched-menu__item:hover::before {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.06);
+  opacity: 1;
+}
+
+[data-theme="light"] #kova-sidebar .branched-menu__item:hover::before {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.07);
+}
+
+/* Raised tactile active row plate */
+#kova-sidebar .branched-menu__item[data-active] {
+  color: #dbe6ff;
+  font-weight: 500;
+}
+
+[data-theme="light"] #kova-sidebar .branched-menu__item[data-active] {
+  color: var(--sp-accent-fill, var(--shell-mark));
+}
+
+#kova-sidebar .branched-menu__item[data-active]::before {
+  background: linear-gradient(180deg, rgba(91, 140, 255, 0.16) 0%, rgba(91, 140, 255, 0.08) 100%);
+  border-color: rgba(91, 140, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 3px 8px -2px rgba(0, 0, 0, 0.42);
+  opacity: 1;
+}
+
+[data-theme="light"] #kova-sidebar .branched-menu__item[data-active]::before {
+  background: linear-gradient(180deg, #ffffff 0%, #f4f7ff 100%);
+  border-color: rgba(47, 91, 211, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 2px 6px -2px rgba(15, 23, 42, 0.12);
+}
+
+#kova-sidebar .branched-menu__item[data-active] .branched-menu__icon {
+  color: var(--sp-accent-fill, var(--shell-mark));
+}
+
+#kova-sidebar .branched-menu__icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+#kova-sidebar .branched-menu__item:focus-visible,
+#kova-sidebar .branched-menu__head:focus-visible {
+  outline: 2px solid var(--focus);
+}

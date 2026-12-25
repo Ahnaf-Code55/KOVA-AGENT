@@ -12,10 +12,29 @@ import {
 } from '../comms';
 import type { CommsChannel } from '../comms';
 import { createPeopleController, recordKey } from '../peopleController';
+import CommunicationActions from './CommunicationActions';
 import './people.css';
 import './people-v1.css';
 
 type Workspace = 'company' | 'personal';
+
+function SmtpReadiness() {
+  const [status, setStatus] = useState<{ configured: boolean; hostPresent: boolean; userPresent: boolean; passPresent: boolean } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void invoke<NonNullable<typeof status>>('smtp_status').then(
+      result => { if (active) setStatus(result); },
+      reason => { if (active) setError(String(reason)); },
+    );
+    return () => { active = false; };
+  }, []);
+  if (error) return <p role="alert">SMTP status unavailable: {error}</p>;
+  if (!status) return <p role="status">Checking SMTP configuration…</p>;
+  return <p className="people-demo-note" role="status">{status.configured
+    ? 'SMTP configured in Vault.'
+    : 'SMTP needs ' + [!status.hostPresent && 'SMTP_HOST', !status.userPresent && 'SMTP_USER', !status.passPresent && 'SMTP_PASS'].filter(Boolean).join(', ') + ' in Vault.'}</p>;
+}
 
 /** Tauri-backed People & Messages screen. Browser preview uses the demo screen. */
 export default function PeopleBackend({
@@ -209,11 +228,11 @@ export default function PeopleBackend({
               </div>
             </div>
           </div>
-          <div className="people-chat-actions">
-            <button type="button" className="people-btn" onClick={() => void controller.refreshContacts()} disabled={peopleLoading}>Refresh</button>
-            <button type="button" className="people-btn primary" aria-expanded={profileOpen}
-              onClick={() => setProfileKey(profileOpen ? null : recordKey(selected.workspaceId, selected.id))}>View profile</button>
-          </div>
+          <CommunicationActions context="Profile" members={[selected]}
+            contextExpanded={profileOpen} onContext={() => setProfileKey(profileOpen ? null : recordKey(selected.workspaceId, selected.id))}
+            onAdd={() => { if (!adding) controller.toggleAdding(); }}
+            actions={[{ label: 'Refresh contacts', run: () => { if (!peopleLoading) void controller.refreshContacts(); } }]}
+          />
         </header>
 
         <div className="people-thread" role="log" aria-live="polite">
@@ -269,11 +288,9 @@ export default function PeopleBackend({
             </button>
           </form>
           {sendError && <p className="people-empty" role="alert">{sendError}</p>}
-          <p className="people-demo-note">
-            {isCommsChannel(selected.channel) && selected.channel === 'email'
-              ? 'Email is sent through SMTP credentials in the Vault when configured; otherwise queued by the backend.'
-              : 'Messages are stored in the workspace-scoped backend database.'}
-          </p>
+          {isCommsChannel(selected.channel) && selected.channel === 'email'
+            ? <SmtpReadiness />
+            : <p className="people-demo-note">Messages are stored in the workspace-scoped backend database.</p>}
         </div>
       </> : peopleLoading ? (
         <div className="pv-detail-loading" role="status">

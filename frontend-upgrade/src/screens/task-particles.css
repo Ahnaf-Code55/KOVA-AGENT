@@ -1,0 +1,54 @@
+.particle-chart {
+  --sand-0: #c18a36;
+  --sand-1: #d66b3d;
+  --sand-2: #527ed0;
+  --sand-3: #26946b;
+  padding-top: 8px;
+}
+[data-theme="dark"] .particle-chart {
+  --sand-0: #f3bd68;
+  --sand-1: #ff9366;
+  --sand-2: #8eb6ff;
+  --sand-3: #63d6a0;
+}
+.sand-todo { --sand-color: var(--sand-0); color: var(--sand-color); }
+.sand-progress { --sand-color: var(--sand-1); color: var(--sand-color); }
+.sand-review { --sand-color: var(--sand-2); color: var(--sand-color); }
+.sand-done { --sand-color: var(--sand-3); color: var(--sand-color); }
+.particle-plot { display: block; width: 100%; overflow: visible; }
+.plot-grid { stroke: var(--line); stroke-dasharray: 3 5; opacity: .7; }
+.plot-base { stroke: var(--line); }
+.glass-body, .glass-rim { stroke: var(--muted); stroke-opacity: .55; stroke-width: 1; }
+.glass-rim { fill: var(--surface); }
+.sand-fill { animation: sand-pour 850ms var(--ease-out) both; }
+.sand-stream { animation: sand-stream 700ms linear 2 both; }
+.sand-flow { animation: sand-fade 1500ms ease-out both; }
+.sand-flow-trail { animation: sand-stream 700ms linear 2 both; }
+@keyframes sand-pour { from { transform: translateY(-165px); } to { transform: translateY(0); } }
+@keyframes sand-stream { to { stroke-dashoffset: -20; } }
+@keyframes sand-fade { 0%, 75% { opacity: 1; } 100% { opacity: 0; } }
+.particle-labels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.app .particle-label { display: flex; align-items: center; gap: 7px; justify-content: center; padding: 10px 5px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--surface); font-size: 13px; }
+.app .particle-label:hover, .app .particle-label[aria-pressed="true"] { background: var(--hover); border-color: currentColor; }
+.particle-label strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+.particle-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: currentColor; }
+.particle-label.sand-todo .particle-dot { color: var(--sand-0); }
+.particle-label.sand-progress .particle-dot { color: var(--sand-1); }
+.particle-label.sand-review .particle-dot { color: var(--sand-2); }
+.particle-label.sand-done .particle-dot { color: var(--sand-3); }
+@media (max-width: 700px) {
+  .app .particle-label { flex-wrap: wrap; gap: 4px; padding: 7px 3px; font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sand-fill, .sand-stream, .sand-flow, .sand-flow-trail { animation: none; }
+  .sand-flow { display: none; }
+}
+.report-task-section { margin-top: 14px; }
+.report-eyebrow { display: block; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .09em; margin-bottom: 5px; }
+.report-task-section .particle-caption { font-size: 13px; margin: 6px 0 8px; }
+.report-task-section .particle-chart { max-width: 820px; margin: 0 auto; }
+.report-task-groups .particle-dot { background: var(--sand-color); }
+.report-task-groups > div h3 { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.report-task-groups > div h3 small { font-weight: 400; }
+.report-task-groups li { color: var(--text); }
+.report-task-groups li small { text-align: right; }

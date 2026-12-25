@@ -23,7 +23,7 @@ type Props = {
 const PAGE_ICONS: Record<string, WorkIconName> = {
   'KOVA Agent': 'home',
   Report: 'file-text',
-  'Relay chat': 'message',
+  'Recent': 'message',
   Agents: 'users',
   Groups: 'users',
   'Webhook server': 'external',
@@ -40,6 +40,7 @@ const PAGE_ICONS: Record<string, WorkIconName> = {
   'Swarm graph': 'branch',
   Diagnostics: 'database',
   'Workspace settings': 'gear',
+  Extensions: 'cube',
   Checkpoints: 'branch',
   Vault: 'wallet',
 };

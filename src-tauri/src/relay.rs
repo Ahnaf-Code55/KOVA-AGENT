@@ -1,7 +1,13 @@
 use crate::util::now_epoch_ms;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,6 +24,25 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_MESSAGES_PER_ROOM: usize = 200;
 const MAX_ROOMS: usize = 64;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+const ENVELOPE_NONCE_MIN_LEN: usize = 12;
+const ENVELOPE_NONCE_MAX_LEN: usize = 128;
+const ENVELOPE_CIPHERTEXT_MAX_LEN: usize = 65_536;
+const E2E_KEY_BYTES: usize = 32;
+const E2E_NONCE_BYTES: usize = 24;
+const E2E_TAG_BYTES: usize = 16;
+const E2E_MAX_PLAINTEXT_BYTES: usize = 48 * 1024;
+const ENVELOPE_NONCE_CACHE_CAP: usize = 4_096;
+const ENVELOPE_RATE_WINDOW_MS: u64 = 10_000;
+const ENVELOPE_RATE_MAX_REQUESTS: usize = 60;
+const ENVELOPE_RATE_MAX_CLIENTS: usize = 1_024;
+const ENVELOPE_PRIVATE_MARKERS: [&str; 6] = [
+    "BEGIN PRIVATE KEY",
+    "BEGIN OPENSSH",
+    "sk-",
+    "ghp_",
+    "gho_",
+    "AKIA",
+];
 static RELAY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 type RequestParts = (String, String, Option<String>, Option<String>, String);
@@ -44,6 +69,328 @@ pub struct RelayStatus {
     pub auth_enabled: bool,
     pub rooms: usize,
     pub total_messages: usize,
+}
+
+/// Wire type for the E2E federation envelope (#102, delivered by #246).
+///
+/// AEAD is XChaCha20-Poly1305 from the audited `chacha20poly1305` crate (see
+/// `encrypt_envelope_with_key` / `decrypt_envelope_with_key`); this struct is
+/// only the serialized envelope that travels over HTTP/relay — ciphertext and
+/// metadata, never plaintext or key bytes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EncryptedEnvelope {
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub sent_at: u64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvelopeForwardResult {
+    pub accepted: bool,
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub sent_at: u64,
+    pub nonce_cache_size: usize,
+    pub client_requests_in_window: usize,
+}
+
+struct NonceCache {
+    cap: usize,
+    seen: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl Default for NonceCache {
+    fn default() -> Self {
+        Self::new(ENVELOPE_NONCE_CACHE_CAP)
+    }
+}
+
+impl NonceCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            seen: HashSet::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn check_and_insert(&mut self, key: String) -> Result<usize, String> {
+        if self.seen.contains(&key) {
+            return Err("replayed envelope nonce".to_string());
+        }
+        while self.order.len() >= self.cap {
+            if let Some(evicted) = self.order.pop_front() {
+                self.seen.remove(&evicted);
+            }
+        }
+        self.seen.insert(key.clone());
+        self.order.push_back(key);
+        Ok(self.seen.len())
+    }
+}
+
+struct ClientRateLimiter {
+    window_ms: u64,
+    max_requests: usize,
+    max_clients: usize,
+    buckets: HashMap<String, VecDeque<u64>>,
+}
+
+impl Default for ClientRateLimiter {
+    fn default() -> Self {
+        Self::new(
+            ENVELOPE_RATE_WINDOW_MS,
+            ENVELOPE_RATE_MAX_REQUESTS,
+            ENVELOPE_RATE_MAX_CLIENTS,
+        )
+    }
+}
+
+impl ClientRateLimiter {
+    fn new(window_ms: u64, max_requests: usize, max_clients: usize) -> Self {
+        Self {
+            window_ms: window_ms.max(1),
+            max_requests: max_requests.max(1),
+            max_clients: max_clients.max(1),
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn allow(&mut self, client_id: &str, now_ms: u64) -> Result<usize, String> {
+        let cutoff = now_ms.saturating_sub(self.window_ms);
+        if !self.buckets.contains_key(client_id) && self.buckets.len() >= self.max_clients {
+            self.buckets.retain(|_, hits| {
+                while matches!(hits.front(), Some(&ts) if ts <= cutoff) {
+                    hits.pop_front();
+                }
+                !hits.is_empty()
+            });
+            if self.buckets.len() >= self.max_clients {
+                return Err("envelope rate limit client table full".to_string());
+            }
+        }
+        let hits = self.buckets.entry(client_id.to_string()).or_default();
+        while matches!(hits.front(), Some(&ts) if ts <= cutoff) {
+            hits.pop_front();
+        }
+        if hits.len() >= self.max_requests {
+            return Err("envelope rate limit exceeded".to_string());
+        }
+        hits.push_back(now_ms);
+        Ok(hits.len())
+    }
+}
+
+#[derive(Default)]
+struct EnvelopeGate {
+    nonces: NonceCache,
+    limiter: ClientRateLimiter,
+}
+
+impl EnvelopeGate {
+    fn admit(
+        &mut self,
+        client_id: &str,
+        envelope: &EncryptedEnvelope,
+        now_ms: u64,
+    ) -> Result<EnvelopeForwardResult, String> {
+        let client = normalize_client_id(client_id)?;
+        let client_requests_in_window = self.limiter.allow(client, now_ms)?;
+        validate_encrypted_envelope(envelope)?;
+        let nonce_key = format!(
+            "{}|{}|{}|{}",
+            envelope.workspace_id,
+            envelope.room_id,
+            envelope.key_id,
+            envelope.nonce.trim()
+        );
+        let nonce_cache_size = self.nonces.check_and_insert(nonce_key)?;
+        Ok(EnvelopeForwardResult {
+            accepted: true,
+            workspace_id: envelope.workspace_id.clone(),
+            room_id: envelope.room_id.clone(),
+            key_id: envelope.key_id.clone(),
+            sent_at: envelope.sent_at,
+            nonce_cache_size,
+            client_requests_in_window,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct EnvelopeGateState(Arc<Mutex<EnvelopeGate>>);
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyNumberInfo {
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub safety_number: String,
+    pub key_stored: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DecryptedEnvelope {
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub sent_at: u64,
+    pub plaintext: String,
+    pub nonce_cache_size: usize,
+    pub client_requests_in_window: usize,
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Formats a SHA-256 digest of key material into 16 uppercase 4-char blocks,
+/// matching `frontend-upgrade/src/relayFederation.ts:formatSafetyNumber`.
+fn safety_number_from_key_material(key_bytes: &[u8]) -> String {
+    let digest = Sha256::digest(key_bytes);
+    let upper = hex_lower(&digest).to_ascii_uppercase();
+    upper
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Deterministic, collision-resistant vault key name (always 34 ASCII chars)
+/// derived from `(workspace_id, room_id, key_id)`.
+fn e2e_vault_key_name(workspace_id: &str, room_id: &str, key_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    for field in [workspace_id, room_id, key_id] {
+        hasher.update((field.len() as u32).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    let hex = hex_lower(&hasher.finalize());
+    format!("relay_e2e_{}", &hex[..24])
+}
+
+/// Canonical length-prefixed AEAD associated data binding `(workspaceId, roomId, keyId, sentAt)`.
+fn compute_envelope_aad(workspace_id: &str, room_id: &str, key_id: &str, sent_at: u64) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(workspace_id.len() + room_id.len() + key_id.len() + 20);
+    for field in [workspace_id, room_id, key_id] {
+        aad.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        aad.extend_from_slice(field.as_bytes());
+    }
+    aad.extend_from_slice(&sent_at.to_be_bytes());
+    aad
+}
+
+fn encrypt_envelope_with_key(
+    key: &[u8; E2E_KEY_BYTES],
+    workspace_id: &str,
+    room_id: &str,
+    key_id: &str,
+    plaintext: &str,
+    sent_at: u64,
+) -> Result<EncryptedEnvelope, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace id".to_string());
+    }
+    if !valid_room_id(room_id) {
+        return Err("invalid room id".to_string());
+    }
+    if !valid_room_id(key_id) {
+        return Err("invalid key id".to_string());
+    }
+    if plaintext.is_empty() || plaintext.len() > E2E_MAX_PLAINTEXT_BYTES {
+        return Err("plaintext must be 1..=49152 bytes".to_string());
+    }
+    let mut nonce = [0u8; E2E_NONCE_BYTES];
+    getrandom::getrandom(&mut nonce).map_err(|e| format!("csprng failed: {e}"))?;
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let aad = compute_envelope_aad(workspace_id, room_id, key_id, sent_at);
+    let ct = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "envelope encryption failed".to_string())?;
+    let env = EncryptedEnvelope {
+        workspace_id: workspace_id.to_string(),
+        room_id: room_id.to_string(),
+        key_id: key_id.to_string(),
+        nonce: BASE64_STD.encode(nonce),
+        ciphertext: BASE64_STD.encode(ct),
+        sent_at,
+    };
+    validate_encrypted_envelope(&env)?;
+    Ok(env)
+}
+
+fn decrypt_envelope_with_key(
+    key: &[u8; E2E_KEY_BYTES],
+    envelope: &EncryptedEnvelope,
+) -> Result<String, String> {
+    validate_encrypted_envelope(envelope)?;
+    let nonce_bytes = BASE64_STD
+        .decode(envelope.nonce.trim())
+        .map_err(|_| "invalid base64 nonce".to_string())?;
+    if nonce_bytes.len() != E2E_NONCE_BYTES {
+        return Err("envelope nonce must decode to 24 bytes".to_string());
+    }
+    let ct_bytes = BASE64_STD
+        .decode(envelope.ciphertext.trim())
+        .map_err(|_| "invalid base64 ciphertext".to_string())?;
+    if ct_bytes.len() <= E2E_TAG_BYTES {
+        return Err("envelope ciphertext too short".to_string());
+    }
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let aad = compute_envelope_aad(
+        &envelope.workspace_id,
+        &envelope.room_id,
+        &envelope.key_id,
+        envelope.sent_at,
+    );
+    let plain = cipher
+        .decrypt(
+            XNonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &ct_bytes,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "envelope decryption failed: authentication tag or AAD mismatch".to_string())?;
+    String::from_utf8(plain).map_err(|_| "decrypted plaintext is not valid UTF-8".to_string())
+}
+
+fn load_room_key_from_vault(
+    workspace_id: &str,
+    room_id: &str,
+    key_id: &str,
+) -> Result<[u8; E2E_KEY_BYTES], String> {
+    if !valid_workspace_id(workspace_id) || !valid_room_id(room_id) || !valid_room_id(key_id) {
+        return Err("invalid workspace, room, or key id".to_string());
+    }
+    let name = e2e_vault_key_name(workspace_id, room_id, key_id);
+    let raw = crate::secrets::read_secret_internal(&name)
+        .ok_or_else(|| "room encryption key not found in vault".to_string())?;
+    let bytes = BASE64_STD
+        .decode(raw.trim())
+        .map_err(|_| "stored room key is corrupt".to_string())?;
+    bytes
+        .try_into()
+        .map_err(|_| "stored room key must be 32 bytes".to_string())
 }
 
 struct RelayThread {
@@ -75,7 +422,7 @@ impl RelayState {
         let db_path: PathBuf = dir.join("relay.db");
         let conn = Connection::open(db_path).map_err(|e| format!("relay db open failed: {e}"))?;
         let _ = conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
         );
         init_schema(&conn).map_err(|e| format!("relay schema init failed: {e}"))?;
         Ok(Self {
@@ -102,8 +449,8 @@ impl RelayState {
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA busy_timeout = 5000;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
 
          CREATE TABLE IF NOT EXISTS relay_rooms (
            workspace_id TEXT NOT NULL,
@@ -124,6 +471,20 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
 
          CREATE INDEX IF NOT EXISTS idx_relay_room_seq
            ON relay_messages (workspace_id, room_id, seq DESC);
+
+         CREATE TABLE IF NOT EXISTS relay_envelopes (
+           seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+           workspace_id TEXT NOT NULL,
+           room_id      TEXT NOT NULL,
+           key_id       TEXT NOT NULL,
+           nonce        TEXT NOT NULL,
+           ciphertext   TEXT NOT NULL,
+           sent_at      INTEGER NOT NULL,
+           UNIQUE (workspace_id, room_id, key_id, nonce)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_relay_envelopes_room_seq
+           ON relay_envelopes (workspace_id, room_id, seq DESC);
 
          INSERT OR IGNORE INTO relay_rooms (workspace_id, room_id, created_at)
            SELECT workspace_id, room_id, MIN(sent_at)
@@ -153,6 +514,47 @@ fn valid_workspace_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn normalize_client_id(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("local");
+    }
+    if trimmed.len() > 128 || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("invalid client id".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn validate_encrypted_envelope(envelope: &EncryptedEnvelope) -> Result<(), String> {
+    if !valid_workspace_id(&envelope.workspace_id) {
+        return Err("invalid workspace id".to_string());
+    }
+    if !valid_room_id(&envelope.room_id) {
+        return Err("invalid room id".to_string());
+    }
+    if !valid_room_id(&envelope.key_id) {
+        return Err("invalid key id".to_string());
+    }
+    let nonce_trimmed_len = envelope.nonce.trim().len();
+    if nonce_trimmed_len < ENVELOPE_NONCE_MIN_LEN || envelope.nonce.len() > ENVELOPE_NONCE_MAX_LEN {
+        return Err("invalid envelope nonce length".to_string());
+    }
+    if envelope.ciphertext.trim().is_empty()
+        || envelope.ciphertext.len() > ENVELOPE_CIPHERTEXT_MAX_LEN
+    {
+        return Err("invalid envelope ciphertext length".to_string());
+    }
+    for field in [&envelope.key_id, &envelope.nonce, &envelope.ciphertext] {
+        if ENVELOPE_PRIVATE_MARKERS
+            .iter()
+            .any(|marker| field.contains(marker))
+        {
+            return Err("envelope contains forbidden key material marker".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn db_err(e: impl std::fmt::Display) -> String {
@@ -315,6 +717,101 @@ fn list_workspace_rooms(db: &Mutex<Connection>, workspace_id: &str) -> Result<Ve
     rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
 }
 
+fn push_room_envelope(
+    db: &Mutex<Connection>,
+    gate: &Mutex<EnvelopeGate>,
+    client_id: &str,
+    expected_workspace: &str,
+    expected_room: &str,
+    envelope: &EncryptedEnvelope,
+    now_ms: u64,
+) -> Result<EnvelopeForwardResult, String> {
+    if envelope.workspace_id != expected_workspace || envelope.room_id != expected_room {
+        return Err("envelope workspace or room does not match route".to_string());
+    }
+    let admitted = {
+        let mut guard = gate
+            .lock()
+            .map_err(|_| "envelope gate lock poisoned".to_string())?;
+        guard.admit(client_id, envelope, now_ms)?
+    };
+    let conn = db
+        .lock()
+        .map_err(|_| "relay db lock poisoned".to_string())?;
+    ensure_room(&conn, expected_workspace, expected_room)?;
+    let inserted = conn.execute(
+        "INSERT INTO relay_envelopes (workspace_id, room_id, key_id, nonce, ciphertext, sent_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            envelope.workspace_id,
+            envelope.room_id,
+            envelope.key_id,
+            envelope.nonce.trim(),
+            envelope.ciphertext.trim(),
+            envelope.sent_at as i64
+        ],
+    );
+    if let Err(e) = inserted {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE constraint") {
+            return Err("replayed envelope nonce".to_string());
+        }
+        return Err(db_err(e));
+    }
+    conn.execute(
+        "DELETE FROM relay_envelopes
+         WHERE workspace_id = ?1 AND room_id = ?2 AND seq NOT IN (
+           SELECT seq FROM relay_envelopes
+           WHERE workspace_id = ?1 AND room_id = ?2
+           ORDER BY seq DESC LIMIT ?3
+         )",
+        params![expected_workspace, expected_room, MAX_MESSAGES_PER_ROOM as i64],
+    )
+    .map_err(db_err)?;
+    Ok(admitted)
+}
+
+fn read_room_envelopes(
+    db: &Mutex<Connection>,
+    workspace_id: &str,
+    room_id: &str,
+    limit: usize,
+) -> Result<Vec<EncryptedEnvelope>, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace id".to_string());
+    }
+    if !valid_room_id(room_id) {
+        return Err("invalid room id".to_string());
+    }
+    let take = limit.clamp(1, MAX_MESSAGES_PER_ROOM);
+    let conn = db
+        .lock()
+        .map_err(|_| "relay db lock poisoned".to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT workspace_id, room_id, key_id, nonce, ciphertext, sent_at
+             FROM relay_envelopes
+             WHERE workspace_id = ?1 AND room_id = ?2
+             ORDER BY seq DESC LIMIT ?3",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![workspace_id, room_id, take as i64], |r| {
+            Ok(EncryptedEnvelope {
+                workspace_id: r.get(0)?,
+                room_id: r.get(1)?,
+                key_id: r.get(2)?,
+                nonce: r.get(3)?,
+                ciphertext: r.get(4)?,
+                sent_at: r.get::<_, i64>(5)? as u64,
+            })
+        })
+        .map_err(db_err)?;
+    let mut out = rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+    out.reverse();
+    Ok(out)
+}
+
 fn status_counts(conn: &Connection) -> Result<(usize, usize), rusqlite::Error> {
     let rooms: i64 = conn.query_row("SELECT COUNT(*) FROM relay_rooms", [], |r| r.get(0))?;
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))?;
@@ -346,7 +843,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    matches!(host.trim(), "127.0.0.1" | "localhost" | "::1")
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
 }
 
 fn bearer_matches(auth_header: Option<&str>, expected: &str) -> bool {
@@ -578,10 +1078,164 @@ pub fn relay_send_message(
     Ok(msg)
 }
 
+/// Non-crypto admission gate for opaque federation envelopes (#102).
+/// Validates envelope shape, rejects secret markers, enforces per-client rate
+/// limits, and rejects replayed nonces within `(workspaceId, roomId, keyId)`.
+#[tauri::command]
+pub fn relay_forward_envelope(
+    gate: State<'_, EnvelopeGateState>,
+    client_id: Option<String>,
+    envelope: EncryptedEnvelope,
+) -> Result<EnvelopeForwardResult, String> {
+    let mut guard = gate
+        .0
+        .lock()
+        .map_err(|_| "envelope gate lock poisoned".to_string())?;
+    guard.admit(client_id.as_deref().unwrap_or("local"), &envelope, now_epoch_ms())
+}
+
+/// Generates a 32-byte CSPRNG XChaCha20-Poly1305 room key and stores it only
+/// inside the OS keychain / `0o600` vault (#102). Never returns raw key bytes.
+#[tauri::command]
+pub fn relay_e2e_generate_key(
+    vault_lock: State<'_, crate::secrets::SecretVaultLock>,
+    workspace_id: String,
+    room_id: String,
+    key_id: String,
+) -> Result<SafetyNumberInfo, String> {
+    if !valid_workspace_id(&workspace_id) || !valid_room_id(&room_id) || !valid_room_id(&key_id) {
+        return Err("invalid workspace, room, or key id".to_string());
+    }
+    let mut key = [0u8; E2E_KEY_BYTES];
+    getrandom::getrandom(&mut key).map_err(|e| format!("csprng failed: {e}"))?;
+    let name = e2e_vault_key_name(&workspace_id, &room_id, &key_id);
+    let encoded = BASE64_STD.encode(key);
+    {
+        let _g = vault_lock
+            .0
+            .lock()
+            .map_err(|_| "vault lock poisoned".to_string())?;
+        crate::secrets::write_new_secret_internal(&name, &encoded)?;
+    }
+    let safety_number = safety_number_from_key_material(&key);
+    Ok(SafetyNumberInfo {
+        workspace_id,
+        room_id,
+        key_id,
+        safety_number,
+        key_stored: true,
+    })
+}
+
+/// Returns the 16-block SHA-256 safety number for an existing vault-stored room key.
+#[tauri::command]
+pub fn relay_e2e_safety_number(
+    workspace_id: String,
+    room_id: String,
+    key_id: String,
+) -> Result<SafetyNumberInfo, String> {
+    let key = load_room_key_from_vault(&workspace_id, &room_id, &key_id)?;
+    Ok(SafetyNumberInfo {
+        workspace_id,
+        room_id,
+        key_id,
+        safety_number: safety_number_from_key_material(&key),
+        key_stored: true,
+    })
+}
+
+/// Encrypts plaintext into an AAD-bound XChaCha20-Poly1305 envelope using the vault key.
+#[tauri::command]
+pub fn relay_e2e_encrypt(
+    workspace_id: String,
+    room_id: String,
+    key_id: String,
+    plaintext: String,
+) -> Result<EncryptedEnvelope, String> {
+    let key = load_room_key_from_vault(&workspace_id, &room_id, &key_id)?;
+    encrypt_envelope_with_key(
+        &key,
+        &workspace_id,
+        &room_id,
+        &key_id,
+        &plaintext,
+        now_epoch_ms(),
+    )
+}
+
+/// Admits an envelope through the replay-nonce cache and rate limiter, then
+/// decrypts it with XChaCha20-Poly1305 + canonical AAD verification (#102).
+#[tauri::command]
+pub fn relay_e2e_decrypt(
+    gate: State<'_, EnvelopeGateState>,
+    client_id: Option<String>,
+    envelope: EncryptedEnvelope,
+) -> Result<DecryptedEnvelope, String> {
+    let admitted = {
+        let mut guard = gate
+            .0
+            .lock()
+            .map_err(|_| "envelope gate lock poisoned".to_string())?;
+        guard.admit(client_id.as_deref().unwrap_or("local"), &envelope, now_epoch_ms())?
+    };
+    let key = load_room_key_from_vault(&envelope.workspace_id, &envelope.room_id, &envelope.key_id)?;
+    let plaintext = decrypt_envelope_with_key(&key, &envelope)?;
+    Ok(DecryptedEnvelope {
+        workspace_id: admitted.workspace_id,
+        room_id: admitted.room_id,
+        key_id: admitted.key_id,
+        sent_at: admitted.sent_at,
+        plaintext,
+        nonce_cache_size: admitted.nonce_cache_size,
+        client_requests_in_window: admitted.client_requests_in_window,
+    })
+}
+
+#[tauri::command]
+pub fn relay_list_envelopes(
+    state: State<'_, RelayState>,
+    workspace_id: String,
+    room_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<EncryptedEnvelope>, String> {
+    read_room_envelopes(
+        &state.db,
+        &workspace_id,
+        &room_id,
+        limit.unwrap_or(MAX_MESSAGES_PER_ROOM),
+    )
+}
+
+#[tauri::command]
+pub fn relay_send_envelope(
+    app: AppHandle,
+    state: State<'_, RelayState>,
+    gate: State<'_, EnvelopeGateState>,
+    client_id: Option<String>,
+    envelope: EncryptedEnvelope,
+) -> Result<EnvelopeForwardResult, String> {
+    let res = push_room_envelope(
+        &state.db,
+        &gate.0,
+        client_id.as_deref().unwrap_or("local"),
+        &envelope.workspace_id,
+        &envelope.room_id,
+        &envelope,
+        now_epoch_ms(),
+    )?;
+    let _ = app.emit(
+        format!("relay:envelope:{}", envelope.workspace_id).as_str(),
+        envelope.clone(),
+    );
+    let _ = app.emit("relay:envelope", envelope);
+    Ok(res)
+}
+
 #[tauri::command]
 pub fn relay_start(
     app: AppHandle,
     state: State<'_, RelayState>,
+    gate: State<'_, EnvelopeGateState>,
     port: Option<u16>,
     bind_host: Option<String>,
 ) -> Result<RelayStatus, String> {
@@ -626,6 +1280,7 @@ pub fn relay_start(
     let stop_flag = stop.clone();
     let running_flag = state.running.clone();
     let db = state.db.clone();
+    let gate_arc = gate.0.clone();
 
     let handle = std::thread::spawn(move || {
         let _guard = RunningGuard(running_flag);
@@ -665,6 +1320,78 @@ pub fn relay_start(
                         }
                     }
                     if let Some(rest) = path.strip_prefix("/rooms/") {
+                        if let Some(env_room) = rest.strip_suffix("/envelopes") {
+                            let room_id = env_room.trim_matches('/');
+                            let peer_id = stream
+                                .peer_addr()
+                                .map(|a| a.ip().to_string())
+                                .unwrap_or_else(|_| "http-peer".to_string());
+                            if !valid_workspace_id(workspace) || !valid_room_id(room_id) {
+                                send_json(
+                                    &mut stream,
+                                    "400 Bad Request",
+                                    r#"{"ok":false,"error":"invalid workspace or room id"}"#,
+                                );
+                            } else if method == "GET" {
+                                let envs =
+                                    read_room_envelopes(&db, workspace, room_id, MAX_MESSAGES_PER_ROOM)
+                                        .unwrap_or_default();
+                                let out = json!({ "ok": true, "roomId": room_id, "envelopes": envs })
+                                    .to_string();
+                                send_json(&mut stream, "200 OK", &out);
+                            } else if method == "POST" {
+                                let parsed: Result<EncryptedEnvelope, _> =
+                                    serde_json::from_str(&body);
+                                match parsed {
+                                    Ok(env) => match push_room_envelope(
+                                        &db,
+                                        &gate_arc,
+                                        &peer_id,
+                                        workspace,
+                                        room_id,
+                                        &env,
+                                        now_epoch_ms(),
+                                    ) {
+                                        Ok(res) => {
+                                            let _ = app.emit(
+                                                format!("relay:envelope:{workspace}").as_str(),
+                                                env.clone(),
+                                            );
+                                            let _ = app.emit("relay:envelope", env);
+                                            send_json(
+                                                &mut stream,
+                                                "202 Accepted",
+                                                &json!({ "ok": true, "result": res }).to_string(),
+                                            );
+                                        }
+                                        Err(err) => {
+                                            let status = if err == "replayed envelope nonce" {
+                                                "409 Conflict"
+                                            } else if err == "room limit"
+                                                || err.starts_with("envelope rate limit")
+                                            {
+                                                "429 Too Many Requests"
+                                            } else {
+                                                "400 Bad Request"
+                                            };
+                                            send_json(
+                                                &mut stream,
+                                                status,
+                                                &json!({ "ok": false, "error": err }).to_string(),
+                                            );
+                                        }
+                                    },
+                                    Err(e) => send_json(
+                                        &mut stream,
+                                        "400 Bad Request",
+                                        &json!({ "ok": false, "error": format!("invalid envelope JSON: {e}") }).to_string(),
+                                    ),
+                                }
+                            } else {
+                                send_json(&mut stream, "405 Method Not Allowed", r#"{"ok":false}"#);
+                            }
+                            continue;
+                        }
                         let room_id = rest.trim_end_matches("/messages").trim_matches('/');
                         if !valid_workspace_id(workspace) || !valid_room_id(room_id) {
                             send_json(
@@ -1316,13 +2043,53 @@ mod fuzz_and_concurrency_tests {
         assert!(valid_workspace_id("CON") && valid_room_id("CON"));
     }
 
+    fn execute_with_busy_retry<F>(mut op: F) -> Result<(), rusqlite::Error>
+    where
+        F: FnMut() -> Result<usize, rusqlite::Error>,
+    {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut backoff = Duration::from_millis(5);
+        loop {
+            match op() {
+                Ok(_) => return Ok(()),
+                Err(rusqlite::Error::SqliteFailure(err, msg))
+                    if matches!(
+                        err.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) && Instant::now() < deadline =>
+                {
+                    let _ = msg;
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    #[test]
+    fn busy_retry_never_swallows_real_sqlite_errors() {
+        let mut attempts = 0usize;
+        let err = execute_with_busy_retry(|| {
+            attempts += 1;
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("unique constraint failed".to_string()),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1, "non-busy error must fail immediately");
+        assert!(err.to_string().contains("unique constraint failed"), "{err}");
+    }
+
     #[test]
     fn concurrent_writers_no_drops_or_duplicates() {
         let path = tmp_db_path();
-        {
-            let conn = Connection::open(&path).unwrap();
-            init_schema(&conn).unwrap();
-        }
+        // Keep the WAL-initializing connection open while worker threads run so
+        // Windows does not tear down/recreate `-wal`/`-shm` mid-burst (which can
+        // bypass SQLite's busy_timeout with SQLITE_BUSY/ERROR_SHARING_VIOLATION).
+        let setup_conn = Connection::open(&path).unwrap();
+        init_schema(&setup_conn).unwrap();
 
         const THREADS: usize = 8;
         const PER: usize = 50;
@@ -1332,25 +2099,21 @@ mod fuzz_and_concurrency_tests {
             let ws = if t % 2 == 0 { "company" } else { "personal" };
             handles.push(std::thread::spawn(move || {
                 let conn = Connection::open(&p).unwrap();
-                // Schema already exists (created before spawning). Re-running
-                // init_schema here raced on `PRAGMA journal_mode` and returned
-                // SQLITE_BUSY on Windows; only the per-connection busy timeout
-                // and the inserts are needed.
-                conn.busy_timeout(std::time::Duration::from_secs(10))
+                // Schema already exists (created before spawning). Keep
+                // busy_timeout set per connection and retry only transient
+                // SQLITE_BUSY / SQLITE_LOCKED while propagating real errors.
+                conn.busy_timeout(Duration::from_secs(10))
                     .expect("busy timeout");
                 for i in 0..PER {
-                    conn.execute(
-                        "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            format!("rel-{t}-{i}"),
-                            ws,
-                            "room-a",
-                            "alice",
-                            "hello",
-                            now_epoch_ms()
-                        ],
-                    )
+                    let id = format!("rel-{t}-{i}");
+                    let ts = now_epoch_ms();
+                    execute_with_busy_retry(|| {
+                        conn.execute(
+                            "INSERT INTO relay_messages (id, workspace_id, room_id, sender, body, sent_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![id, ws, "room-a", "alice", "hello", ts],
+                        )
+                    })
                     .unwrap();
                 }
             }));
@@ -1359,11 +2122,10 @@ mod fuzz_and_concurrency_tests {
             h.join().unwrap();
         }
 
-        let conn = Connection::open(&path).unwrap();
-        let total: i64 = conn
+        let total: i64 = setup_conn
             .query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))
             .unwrap();
-        let unique: i64 = conn
+        let unique: i64 = setup_conn
             .query_row("SELECT COUNT(DISTINCT id) FROM relay_messages", [], |r| {
                 r.get(0)
             })
@@ -1371,14 +2133,14 @@ mod fuzz_and_concurrency_tests {
         assert_eq!(total, (THREADS * PER) as i64, "message dropped");
         assert_eq!(unique, total, "duplicate message ids");
 
-        let comp: i64 = conn
+        let comp: i64 = setup_conn
             .query_row(
                 "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'company'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        let pers: i64 = conn
+        let pers: i64 = setup_conn
             .query_row(
                 "SELECT COUNT(*) FROM relay_messages WHERE workspace_id = 'personal'",
                 [],
@@ -1387,6 +2149,328 @@ mod fuzz_and_concurrency_tests {
             .unwrap();
         assert_eq!(comp, (THREADS / 2 * PER) as i64);
         assert_eq!(pers, (THREADS / 2 * PER) as i64);
+        drop(setup_conn);
+        tmp_cleanup(&path);
+    }
+
+    fn sample_envelope(workspace_id: &str, room_id: &str, nonce: &str) -> EncryptedEnvelope {
+        EncryptedEnvelope {
+            workspace_id: workspace_id.to_string(),
+            room_id: room_id.to_string(),
+            key_id: "k-2026-12".to_string(),
+            nonce: nonce.to_string(),
+            ciphertext: "b3BhcXVlLWNpcGhlcnRleHQ=".to_string(),
+            sent_at: 1_735_000_000_000,
+        }
+    }
+
+    #[test]
+    fn envelope_gate_accepts_valid_and_rejects_replay_and_bad_shapes() {
+        let mut gate = EnvelopeGate::default();
+        let env = sample_envelope("company", "general", "nonce-1234567890");
+        let ok = gate.admit("peer-a", &env, 1_000).unwrap();
+        assert!(ok.accepted);
+        assert_eq!(ok.workspace_id, "company");
+        assert_eq!(ok.room_id, "general");
+        assert_eq!(ok.key_id, "k-2026-12");
+        assert_eq!(ok.nonce_cache_size, 1);
+        assert_eq!(ok.client_requests_in_window, 1);
+
+        // Exact replay and whitespace-padded replay are rejected.
+        assert_eq!(
+            gate.admit("peer-a", &env, 1_001).unwrap_err(),
+            "replayed envelope nonce"
+        );
+        let padded = sample_envelope("company", "general", "  nonce-1234567890  ");
+        assert_eq!(
+            gate.admit("peer-b", &padded, 1_002).unwrap_err(),
+            "replayed envelope nonce"
+        );
+
+        // Same nonce in a different workspace is accepted because scope is part of the key.
+        let other_ws = sample_envelope("personal", "general", "nonce-1234567890");
+        let ok_other = gate.admit("peer-a", &other_ws, 1_003).unwrap();
+        assert_eq!(ok_other.nonce_cache_size, 2);
+
+        // Forbidden secret markers rejected.
+        let mut with_sk = sample_envelope("company", "general", "nonce-secret-01");
+        with_sk.ciphertext = "sk-live-not-ciphertext".to_string();
+        assert_eq!(
+            gate.admit("peer-a", &with_sk, 1_004).unwrap_err(),
+            "envelope contains forbidden key material marker"
+        );
+        let mut with_pem = sample_envelope("company", "general", "nonce-secret-02");
+        with_pem.ciphertext = "-----BEGIN PRIVATE KEY-----".to_string();
+        assert_eq!(
+            gate.admit("peer-a", &with_pem, 1_005).unwrap_err(),
+            "envelope contains forbidden key material marker"
+        );
+
+        // Short nonce and oversized ciphertext rejected.
+        let short_nonce = sample_envelope("company", "general", "too-short");
+        assert_eq!(
+            gate.admit("peer-a", &short_nonce, 1_006).unwrap_err(),
+            "invalid envelope nonce length"
+        );
+        let mut huge_ct = sample_envelope("company", "general", "nonce-huge-0001");
+        huge_ct.ciphertext = "A".repeat(ENVELOPE_CIPHERTEXT_MAX_LEN + 1);
+        assert_eq!(
+            gate.admit("peer-a", &huge_ct, 1_007).unwrap_err(),
+            "invalid envelope ciphertext length"
+        );
+    }
+
+    #[test]
+    fn envelope_nonce_cache_evicts_fifo_and_rate_limiter_resets_after_window() {
+        let mut cache = NonceCache::new(2);
+        assert_eq!(cache.check_and_insert("a".into()).unwrap(), 1);
+        assert_eq!(cache.check_and_insert("b".into()).unwrap(), 2);
+        assert!(cache.check_and_insert("a".into()).is_err());
+        assert_eq!(cache.check_and_insert("c".into()).unwrap(), 2);
+        // "a" was evicted FIFO, so it can enter again once displaced.
+        assert_eq!(cache.check_and_insert("a".into()).unwrap(), 2);
+
+        let mut limiter = ClientRateLimiter::new(10_000, 2, 2);
+        assert_eq!(limiter.allow("peer-1", 1_000).unwrap(), 1);
+        assert_eq!(limiter.allow("peer-1", 2_000).unwrap(), 2);
+        assert_eq!(
+            limiter.allow("peer-1", 3_000).unwrap_err(),
+            "envelope rate limit exceeded"
+        );
+        // Other client still allowed within its own bucket.
+        assert_eq!(limiter.allow("peer-2", 3_000).unwrap(), 1);
+        // Table full fails closed until a bucket expires.
+        assert_eq!(
+            limiter.allow("peer-3", 3_500).unwrap_err(),
+            "envelope rate limit client table full"
+        );
+        // After the 10s window elapses, peer-1 is allowed again and expired buckets evict.
+        assert_eq!(limiter.allow("peer-1", 12_001).unwrap(), 1);
+        assert_eq!(limiter.allow("peer-3", 13_501).unwrap(), 1);
+    }
+
+    #[test]
+    fn e2e_encrypt_decrypt_round_trip_and_two_workspace_isolation() {
+        let key_a = [0x11u8; E2E_KEY_BYTES];
+        let key_b = [0x22u8; E2E_KEY_BYTES];
+        let env_a = encrypt_envelope_with_key(
+            &key_a,
+            "company",
+            "general",
+            "k-2026-12",
+            "secret company standup",
+            1_735_000_000_123,
+        )
+        .unwrap();
+        let env_b = encrypt_envelope_with_key(
+            &key_b,
+            "personal",
+            "general",
+            "k-2026-12",
+            "private personal note",
+            1_735_000_000_456,
+        )
+        .unwrap();
+        assert!(!env_a.ciphertext.contains("secret company standup"));
+        assert_eq!(
+            decrypt_envelope_with_key(&key_a, &env_a).unwrap(),
+            "secret company standup"
+        );
+        assert_eq!(
+            decrypt_envelope_with_key(&key_b, &env_b).unwrap(),
+            "private personal note"
+        );
+        // Cross-workspace key fails loudly.
+        assert!(decrypt_envelope_with_key(&key_b, &env_a).is_err());
+        assert!(decrypt_envelope_with_key(&key_a, &env_b).is_err());
+    }
+
+    #[test]
+    fn e2e_decrypt_rejects_wrong_key_tampered_ciphertext_and_aad_swap() {
+        let key = [0x33u8; E2E_KEY_BYTES];
+        let wrong_key = [0x44u8; E2E_KEY_BYTES];
+        let env = encrypt_envelope_with_key(
+            &key,
+            "company",
+            "room-a",
+            "k-1",
+            "launch check",
+            1_735_000_000_999,
+        )
+        .unwrap();
+
+        assert!(decrypt_envelope_with_key(&wrong_key, &env).is_err());
+
+        // Flip one byte in decoded ciphertext.
+        let mut raw_ct = BASE64_STD.decode(&env.ciphertext).unwrap();
+        raw_ct[0] ^= 0x01;
+        let mut tampered = env.clone();
+        tampered.ciphertext = BASE64_STD.encode(raw_ct);
+        assert!(decrypt_envelope_with_key(&key, &tampered).is_err());
+
+        // Any AAD field mutation fails authentication tag check.
+        let mut ws_swap = env.clone();
+        ws_swap.workspace_id = "personal".to_string();
+        assert!(decrypt_envelope_with_key(&key, &ws_swap).is_err());
+
+        let mut room_swap = env.clone();
+        room_swap.room_id = "room-b".to_string();
+        assert!(decrypt_envelope_with_key(&key, &room_swap).is_err());
+
+        let mut key_swap = env.clone();
+        key_swap.key_id = "k-2".to_string();
+        assert!(decrypt_envelope_with_key(&key, &key_swap).is_err());
+
+        let mut ts_swap = env;
+        ts_swap.sent_at += 1;
+        assert!(decrypt_envelope_with_key(&key, &ts_swap).is_err());
+    }
+
+    #[test]
+    fn e2e_gate_plus_decrypt_rejects_replayed_nonce_and_bad_inputs() {
+        let key = [0x55u8; E2E_KEY_BYTES];
+        let env = encrypt_envelope_with_key(&key, "company", "general", "k-1", "hi", 1000).unwrap();
+        let mut gate = EnvelopeGate::default();
+        assert!(gate.admit("peer-a", &env, 1001).is_ok());
+        assert_eq!(decrypt_envelope_with_key(&key, &env).unwrap(), "hi");
+        assert_eq!(
+            gate.admit("peer-a", &env, 1002).unwrap_err(),
+            "replayed envelope nonce"
+        );
+
+        assert!(encrypt_envelope_with_key(&key, "company", "general", "k-1", "", 1000).is_err());
+        let huge = "x".repeat(E2E_MAX_PLAINTEXT_BYTES + 1);
+        assert!(encrypt_envelope_with_key(&key, "company", "general", "k-1", &huge, 1000).is_err());
+
+        let mut short_nonce = env;
+        short_nonce.nonce = BASE64_STD.encode([1u8; 12]);
+        assert_eq!(
+            decrypt_envelope_with_key(&key, &short_nonce).unwrap_err(),
+            "envelope nonce must decode to 24 bytes"
+        );
+    }
+
+    #[test]
+    fn e2e_safety_number_matches_16_block_uppercase_format() {
+        let fp = safety_number_from_key_material(&[0xab; E2E_KEY_BYTES]);
+        let parts: Vec<&str> = fp.split(' ').collect();
+        assert_eq!(parts.len(), 16);
+        assert!(parts
+            .iter()
+            .all(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())));
+        assert_eq!(e2e_vault_key_name("company", "general", "k-1").len(), 34);
+        assert_ne!(
+            e2e_vault_key_name("a|b", "c", "k"),
+            e2e_vault_key_name("a", "b|c", "k")
+        );
+    }
+
+    #[test]
+    fn e2e_envelopes_persist_isolate_workspaces_and_reject_replay_across_reopen() {
+        let path = tmp_db_path();
+        let key_company = [0x61u8; E2E_KEY_BYTES];
+        let key_personal = [0x72u8; E2E_KEY_BYTES];
+        let secret_company = "COMPANY-ONLY-SUPERSECRET-MSG";
+        let secret_personal = "PERSONAL-ONLY-PRIVATE-MSG";
+
+        let env_company = encrypt_envelope_with_key(
+            &key_company,
+            "company",
+            "general",
+            "k-2026-12",
+            secret_company,
+            1_735_100_000_001,
+        )
+        .unwrap();
+        let env_personal = encrypt_envelope_with_key(
+            &key_personal,
+            "personal",
+            "general",
+            "k-2026-12",
+            secret_personal,
+            1_735_100_000_002,
+        )
+        .unwrap();
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            let gate = Mutex::new(EnvelopeGate::default());
+
+            // Normal sends into two isolated workspaces with identical room_id.
+            assert!(
+                push_room_envelope(&db, &gate, "peer-a", "company", "general", &env_company, 1000)
+                    .unwrap()
+                    .accepted
+            );
+            assert!(
+                push_room_envelope(&db, &gate, "peer-b", "personal", "general", &env_personal, 1001)
+                    .unwrap()
+                    .accepted
+            );
+
+            // Replay fails immediately in gate.
+            assert_eq!(
+                push_room_envelope(&db, &gate, "peer-a", "company", "general", &env_company, 1002)
+                    .unwrap_err(),
+                "replayed envelope nonce"
+            );
+
+            // Route / envelope workspace mismatch fails loudly.
+            assert_eq!(
+                push_room_envelope(&db, &gate, "peer-a", "personal", "general", &env_company, 1003)
+                    .unwrap_err(),
+                "envelope workspace or room does not match route"
+            );
+        }
+
+        // Simulate restart/reconnect with a brand-new DB handle and empty in-memory gate:
+        // SQLite UNIQUE constraint still rejects replay, and raw DB bytes hold zero plaintext.
+        {
+            let conn = Connection::open(&path).unwrap();
+            init_schema(&conn).unwrap();
+            let db = Mutex::new(conn);
+            let fresh_gate = Mutex::new(EnvelopeGate::default());
+
+            assert_eq!(
+                push_room_envelope(
+                    &db,
+                    &fresh_gate,
+                    "peer-a",
+                    "company",
+                    "general",
+                    &env_company,
+                    2000
+                )
+                .unwrap_err(),
+                "replayed envelope nonce"
+            );
+
+            let company_envs = read_room_envelopes(&db, "company", "general", 50).unwrap();
+            assert_eq!(company_envs.len(), 1);
+            assert_eq!(
+                decrypt_envelope_with_key(&key_company, &company_envs[0]).unwrap(),
+                secret_company
+            );
+            assert!(decrypt_envelope_with_key(&key_personal, &company_envs[0]).is_err());
+
+            let personal_envs = read_room_envelopes(&db, "personal", "general", 50).unwrap();
+            assert_eq!(personal_envs.len(), 1);
+            assert_eq!(
+                decrypt_envelope_with_key(&key_personal, &personal_envs[0]).unwrap(),
+                secret_personal
+            );
+        }
+
+        let raw_db = fs::read(&path).unwrap();
+        assert!(!raw_db
+            .windows(secret_company.len())
+            .any(|w| w == secret_company.as_bytes()));
+        assert!(!raw_db
+            .windows(secret_personal.len())
+            .any(|w| w == secret_personal.as_bytes()));
+
         tmp_cleanup(&path);
     }
 }

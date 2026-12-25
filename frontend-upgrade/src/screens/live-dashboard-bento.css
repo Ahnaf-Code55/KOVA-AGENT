@@ -1,0 +1,24 @@
+.live-dashboard.kova-diagnostics.ops-v1 { max-width: 1240px; gap: 16px; padding: 26px 28px 44px; }
+.live-dashboard.kova-diagnostics.ops-v1 > header h1 { font-size: 22px; letter-spacing: -0.02em; font-weight: 600; }
+.live-preview-note { display: flex; align-items: center; gap: 8px; margin: 0; padding: 10px 13px; border: 1px solid var(--sp-hairline, var(--line)); border-radius: 10px; background: var(--sp-recessed-bg, var(--hover)); color: var(--sp-ink-muted, var(--muted)); font-size: 12px; }
+.live-preview-note svg { flex: none; }
+.live-dashboard .magic-bento__card { --mb-surface: var(--sp-card-bg, var(--surface)); --mb-ink: var(--sp-ink, var(--text)); --mb-muted: var(--sp-ink-muted, var(--muted)); --mb-edge: var(--sp-hairline, var(--line)); box-shadow: var(--sp-specular), var(--sp-shadow-card, var(--shadow-xs)); }
+.live-dashboard .live-metric-bento .magic-bento__content { padding: 0; }
+.live-metric { display: grid; grid-template-rows: auto minmax(44px, 1fr) auto auto; gap: 4px; padding: 14px 16px; min-width: 0; height: 100%; box-sizing: border-box; }
+.live-metric-head { display: flex; align-items: center; gap: 8px; color: var(--sp-ink-muted, var(--muted)); }
+.live-metric-head > span { display: grid; place-items: center; color: var(--sp-accent-fill, var(--accent)); }
+.live-metric .operations-art { justify-self: center; }
+.live-metric h2 { font-size: 12px; font-weight: 500; margin: 0; }
+.live-metric strong { font-size: clamp(20px, 2vw, 25px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.live-metric strong[data-tone=good] { color: var(--success); }
+.live-metric strong[data-tone=bad] { color: var(--danger); }
+.live-metric small { color: var(--sp-ink-muted, var(--muted)); font-size: 11px; overflow-wrap: anywhere; }
+.live-bento-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 12px; }
+.live-dashboard.kova-diagnostics.ops-v1 .live-bento-panels > .kova-ops-panel { border-radius: 14px; padding: 16px 18px; background: var(--sp-card-bg, var(--surface)); box-shadow: var(--sp-specular), var(--sp-shadow-card, var(--shadow-sm)); }
+.live-bento-panels > .ops-alert { grid-column: 1 / -1; }
+.live-dashboard .live-bento-panels .kova-ops-head h2 { font-size: 14px; font-weight: 600; }
+.live-dashboard.kova-diagnostics.ops-v1 .live-bento-panels .kova-ops-grid { grid-template-columns: minmax(0, 1fr); }
+.live-bento-panels .ops-event-list { max-height: 320px; overflow-y: auto; }
+@media (max-width: 900px) {
+  .live-bento-panels { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,0 +1,267 @@
+.connected-page {
+  padding: clamp(18px, 2.6vw, 30px);
+  color: var(--text);
+}
+.connected-page > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.connected-page h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
+.connected-page p { color: var(--muted); }
+.connected-page header p { margin: 2px 0 0; font-size: 11px; }
+.connected-page button, .connected-form input, .connected-form select {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  padding: 6px 12px;
+}
+.connected-page button { cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease; }
+.connected-page button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.connected-page button:focus-visible, .connected-form input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.connected-page button:disabled { opacity: .55; cursor: not-allowed; }
+.connected-note { font-size: 9.5px; margin: 6px 0 0; }
+.connected-form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  margin-top: 14px;
+  animation: lanyard-form-in 220ms cubic-bezier(.16, 1, .3, 1) both;
+}
+.connected-form label { display: grid; gap: 4px; font-size: 10px; color: var(--muted); }
+.connected-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 198px), 1fr));
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.connected-lanyard {
+  overflow: hidden;
+  min-height: 318px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background:
+    radial-gradient(140px 100px at 50% 0%, rgba(91, 140, 255, 0.08), transparent 72%),
+    var(--surface);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 12px 28px -18px rgba(0, 0, 0, 0.78);
+  animation: lanyard-drop 540ms cubic-bezier(.34, 1.32, .64, 1) both;
+  transition: border-color 180ms ease, box-shadow 220ms ease;
+}
+[data-theme="light"] .connected-lanyard {
+  border-color: rgba(15, 23, 42, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 10px 24px -16px rgba(15, 23, 42, 0.16);
+}
+.connected-lanyard:hover {
+  border-color: rgba(91, 140, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 16px 34px -18px rgba(0, 0, 0, 0.85);
+}
+
+.lanyard-hanger {
+  width: min(168px, 86%);
+  transform-origin: top center;
+  transition: transform 520ms cubic-bezier(.22, 1.4, .36, 1);
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: grab;
+  animation: lanyard-sway 7.5s ease-in-out infinite;
+}
+.lanyard-hanger:active,
+.lanyard-hanger.is-dragging {
+  cursor: grabbing;
+  animation-play-state: paused;
+  transition: none;
+}
+.connected-lanyard:hover .lanyard-hanger:not(.is-dragging),
+.connected-lanyard:focus-within .lanyard-hanger:not(.is-dragging),
+.lanyard-hanger:has(.is-flipped) {
+  animation-play-state: paused;
+}
+
+.lanyard-strap { height: 74px; width: 54px; position: relative; display: flex; justify-content: space-between; }
+.lanyard-strap i {
+  position: absolute;
+  top: -10px;
+  width: 12px;
+  height: 86px;
+  background: repeating-linear-gradient(90deg, #1b2942 0 2px, #2a3e60 2px 4px);
+  border: 1px solid rgba(114, 144, 194, 0.38);
+  border-radius: 2px;
+}
+.lanyard-strap i:first-child { left: 6px; transform: rotate(-13deg); transform-origin: bottom; }
+.lanyard-strap i:last-child { right: 6px; transform: rotate(13deg); transform-origin: bottom; }
+.lanyard-clip {
+  width: 18px;
+  height: 24px;
+  margin-top: -8px;
+  z-index: 2;
+  border: 3px solid #96a2b4;
+  border-radius: 6px 6px 4px 4px;
+  background: linear-gradient(100deg, #8f9cad 0%, #eef2f7 46%, #7d899a 100%);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.42);
+}
+
+/* 3D card flip stage */
+.lanyard-card-stage {
+  position: relative;
+  width: 100%;
+  min-height: 204px;
+  perspective: 900px;
+  transform-style: preserve-3d;
+  transition: transform 480ms cubic-bezier(.2, .9, .25, 1);
+}
+.lanyard-card-stage.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.lanyard-card {
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 13px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.045) 0%, var(--surface) 38%, var(--soft) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 10px 22px -10px rgba(0, 0, 0, 0.65);
+  padding: 11px 10px 38px;
+  text-align: center;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+[data-theme="light"] .lanyard-card {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: linear-gradient(155deg, #ffffff 0%, var(--soft) 100%);
+  box-shadow: inset 0 1px 0 #ffffff, 0 8px 18px -10px rgba(15, 23, 42, 0.18);
+}
+.lanyard-face-back {
+  transform: rotateY(180deg);
+}
+
+/* Subtle specular sheen on hover */
+.lanyard-sheen {
+  position: absolute;
+  inset: -40% -60%;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, 0.08) 50%, transparent 58%);
+  transform: translateX(-60%) rotate(8deg);
+  transition: transform 640ms cubic-bezier(.16, 1, .3, 1);
+}
+.connected-lanyard:hover .lanyard-sheen {
+  transform: translateX(55%) rotate(8deg);
+}
+
+.lanyard-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.lanyard-avatar {
+  width: 54px;
+  height: 54px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  margin: 14px auto 7px;
+  background: var(--blue-300);
+  color: var(--blue-ink);
+  border: 2.5px solid var(--surface);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  font-size: 18px;
+  font-weight: 700;
+  transition: transform 240ms cubic-bezier(.34, 1.5, .64, 1);
+}
+.connected-lanyard:hover .lanyard-avatar {
+  transform: scale(1.05);
+}
+.lanyard-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.lanyard-card h2 { font-size: 12.5px; font-weight: 600; margin: 0; }
+.lanyard-card p { font-size: 9.5px; margin: 2px 0 0; line-height: 1.3; }
+.lanyard-channel-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(91, 140, 255, 0.25);
+  background: rgba(91, 140, 255, 0.08);
+  color: var(--accent);
+  font-size: 8.5px;
+  font-weight: 500;
+}
+.lanyard-details {
+  display: grid;
+  gap: 5px;
+  padding-top: 16px;
+  font-size: 10px;
+}
+.lanyard-details strong { font-size: 12px; color: var(--text); }
+.lanyard-details span { color: var(--muted); }
+.lanyard-email { font-size: 9px; word-break: break-all; }
+
+.connected-page .lanyard-info {
+  position: absolute;
+  bottom: 7px;
+  right: 7px;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+}
+.connected-page .lanyard-info:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+@keyframes lanyard-drop {
+  from { opacity: 0; transform: translateY(-16px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes lanyard-sway {
+  0%, 100% { transform: rotate(-0.8deg); }
+  50% { transform: rotate(0.8deg); }
+}
+@keyframes lanyard-form-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connected-lanyard,
+  .lanyard-hanger,
+  .lanyard-card-stage,
+  .lanyard-sheen,
+  .lanyard-avatar,
+  .connected-form {
+    animation: none !important;
+    transition: none !important;
+  }
+}

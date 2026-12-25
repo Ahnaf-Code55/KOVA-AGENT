@@ -191,7 +191,8 @@ fn tools_schema() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "minWins": { "type": "integer" }
+                    "minWins": { "type": "integer" },
+                    "domain": { "type": "string", "description": "Optional task domain filter" }
                 }
             }
         },
@@ -415,7 +416,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         }
         "ox_suggest_skills" => {
             let min_wins = args.get("minWins").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
-            let drafts = suggest_skills_internal(min_wins)?;
+            let domain = args.get("domain").and_then(|v| v.as_str());
+            let drafts = suggest_skills_internal(min_wins, domain)?;
             serde_json::to_value(drafts).map_err(|e| e.to_string())
         }
         "ox_tool_groups" => {

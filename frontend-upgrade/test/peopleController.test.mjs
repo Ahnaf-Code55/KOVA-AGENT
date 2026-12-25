@@ -74,6 +74,20 @@ test('failed people_list shows an error state and Retry contacts reloads and sel
   assert.equal(listCalls, 2);
 });
 
+test('refreshing contacts keeps the selected conversation when it still exists', async () => {
+  const controller = createPeopleController({ invoke: async (command, args) => {
+    if (command === 'people_list') return [person('company', 'maya', 'Maya', 2000), person('company', 'leo', 'Leo', 1000)];
+    if (command === 'messages_list') return [message('company', args.personId, 'm1', args.personId)];
+    throw new Error('unexpected command ' + command);
+  } });
+  await controller.setWorkspace('company');
+  await controller.selectPerson('leo');
+  await controller.refreshContacts();
+  await flush();
+  assert.equal(controller.getState().selectedId, 'leo');
+  assert.equal(controller.getState().messageState.key, 'company:leo');
+});
+
 test('pending people_list response cannot overwrite a successful people_upsert', async () => {
   const initialList = deferred();
   let listCalls = 0;

@@ -101,4 +101,68 @@ Ran `automations/qa-wave-verification.mjs` against the debug app via CDP (Issues
 | ox_outline cache + benchmarks (#199) | PASS (2nd call cached 5/5; 91.9-97.7% byte savings; evals_benchmark_context ~151ms cold / ~79-97ms warm, trim 90.54%) |
 | Offline -> reconnect (#112 Saif slice) | PASS no-stuck-UI + reconnect; FAIL explicit alert/retry UI (Rahat slice) |
 | Palette keyboard-only (#115 Saif slice) | PASS Ctrl+K/type/Enter; FAIL quick-actions feature (Turjo/Rahat/Ahnaf slices, not yet built) |
-| Linux / macOS | NOT RUN \u2014 no host available (tracked in #103) |
+| Linux / macOS | NOT RUN — no host available (tracked in #103) |
+
+## Epic completion verification — Linux (`v0.8.14`, base `626f61c86`, 2026-12-25)
+
+Automated/CLI pass for `#100`–`#104` and `#110` on branch `feat/epics-completion-100-110`. Live desktop GUI interaction checks, Windows packaged installer rerun, and macOS checks remain honestly marked `NOT RUN` (Windows Wave 2/3 live CDP QA `52/54` was recorded above by `@hsaif2208-a11y` in PRs `#210`, `#218`, and `#221`).
+
+| Area | Check | Linux | Windows | macOS | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Release consistency | `npm run check:links` + `npm audit` (root, `frontend-upgrade`, `relay`) | **PASS** | NOT RUN | NOT RUN | `✓ release links consistent at v0.8.14`; `0/0/0` npm vulnerabilities across all 3 packages. |
+| Rust test & lint | `cargo test` + `cargo clippy --all-targets --no-deps -- -D warnings` | **PASS** | NOT RUN | NOT RUN | `156 passed; 0 failed` (lib) + `3 passed; 0 failed` (`ox-ctx`); `0` clippy warnings. |
+| Frontend tests & build | `npm --prefix frontend-upgrade test` + `npm --prefix frontend-upgrade run build` | **PASS** | NOT RUN | NOT RUN | `183/183` passing (`0` fail); `tsc --noEmit && vite build` built in `5.24s`. |
+| Swarm replay & zoom (#100) | Deterministic `seq` sorting + zoom clamp (`SWARM_ZOOM_LEVELS`) | **PASS** (tests) | NOT RUN | NOT RUN | Covered by `swarmGraph.test.mjs` and `events::origin_matrix_tests`. Live GUI click-through pending. |
+| Cost flamegraph & runaway traces (#101) | Clickable drill-down + Rust/Python trace parity (`normal_session`, `runaway_loop`) | **PASS** (tests/CLI) | NOT RUN | NOT RUN | `verify_usage_traces.py`: `2/2 PASS`; Rust `committed_eval_traces_match_rust_runaway_detector` passed. |
+| Relay envelope gate (#102) | Shape/marker checks, FIFO nonce replay cache, sliding-window rate limiter | **PASS** (tests) | NOT RUN | NOT RUN | Non-crypto admission gate (`relay_forward_envelope`); wire AEAD crypto remains pending standard-crate integration. |
+| Self-healing BM25 parity (#104) | Python + Rust parity against `evals/reflection_cases.json` | **PASS** (tests/CLI) | NOT RUN | NOT RUN | `run_reflection_benchmark.py`: `10/10` (`100.0%` vs `0/10` baseline); Rust `bm25_hits_10_of_10_committed_reflection_benchmark_cases` passed. |
+| Evals self-check | `python3 evals/run_evals.py self-check` | **PASS** | NOT RUN | NOT RUN | `6/6 task(s) valid`. |
+| Live HTTP smoke | `node automations/smoke-check.mjs` | **NOT RUN** (app stopped) | PASS (earlier wave, see above) | NOT RUN | `0 pass, 0 fail, 6 skip` (app and `ox-ctx` not running on default worktree paths during CLI pass). |
+| Packaged GUI launch | Clean installer launch, theme/keyboard manual sweep | **NOT RUN** | NOT RUN | NOT RUN | Pending packaged release QA host (do not tag `v0.9.0` — held). |
+
+### Command log (Linux, `feat/epics-completion-100-110`, 2026-12-25)
+
+```text
+$ npm --prefix frontend-upgrade test
+tests 183 / pass 183 / fail 0 / skipped 0
+
+$ npm --prefix frontend-upgrade run build
+✓ built in 5.24s
+
+$ python3 evals/run_evals.py self-check
+self-check: 6/6 task(s) valid
+
+$ python3 evals/traces/verify_usage_traces.py
+Result: PASS (2/2 traces matched expected alerts).
+
+$ python3 evals/run_reflection_benchmark.py
+- No-reflection baseline recall@1: 0/10 (0.0%)
+- BM25 reflection recall@1: 10/10 (100.0%)
+
+$ npm run check:links
+✓ release links consistent at v0.8.14
+
+$ npm audit (root / frontend-upgrade / relay)
+{'info': 0, 'low': 0, 'moderate': 0, 'high': 0, 'critical': 0, 'total': 0}  (all 3 packages)
+
+$ cargo test --manifest-path src-tauri/Cargo.toml
+test result: ok. 156 passed; 0 failed (lib) + 3 passed; 0 failed (ox-ctx)
+
+$ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
+Finished (0 warnings)
+
+$ node automations/smoke-check.mjs
+summary: 0 pass, 0 fail, 6 skip
+```
+
+## v0.8.15 Release Candidate & Launch Readiness (`#103`, 2026-12-26)
+
+Evidence: `automations/evidence/v0.8.15-launch-readiness.json`, GitHub Release [`v0.8.15`](https://github.com/Ahnaf-Code55/KOVA-AGENT/releases/tag/v0.8.15) (tagged `fe2f78c26`).
+
+| Area | Check | Linux | Windows | macOS | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Release installers | `.github/workflows/release.yml` (`51819893153`) + `check:links -- --live` | **PASS** (`.AppImage`, `.deb`, `.rpm`) | **PASS** (`x64-setup.exe`, `.msi`) | **PASS** (`aarch64.dmg` build + HTTP 200) | **6/6 live installers `HTTP 200`** (unsigned; Apple Silicon only). |
+| Launch-readiness gates | `node automations/launch-readiness-check.mjs` | **PASS** (`5/5`) | NOT RUN | NOT RUN | Links, evals `6/6`, usage traces `2/2`, BM25 `10/10`, frontend security guards. |
+| Dependency audit | `npm audit` (root, `frontend-upgrade`, `relay`) | **PASS** (`0/0/0`) | — | — | Zero info/low/moderate/high/critical advisories across all 3 lockfiles. |
+| Rust & Windows CI | PRs `#241`, `#242`, `#244`, `#245` | **PASS** | **PASS** | NOT RUN | Both `cargo-check (ubuntu-latest)` and `cargo-check (windows-latest)` green on `main`. |
+| Manual GUI sweep & `v1.0` sign-off | Packaged desktop launch/theme/keyboard + 4 teammate `GO` comments | **PENDING** | **PASS** (prior Saif wave `52/54`, `GO` posted) | **PENDING** | `v1.0` tag remains held until all 4 teammates sign `GO — <OS> @ <commit>`. |

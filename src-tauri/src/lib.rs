@@ -1,3 +1,6 @@
+pub mod agent_engine;
+pub mod agent_exec;
+pub mod agent_store;
 mod audit;
 mod bundle;
 mod checkpoint;
@@ -8,6 +11,7 @@ mod db;
 mod desktop;
 mod evals;
 mod events;
+pub mod extensions;
 mod features;
 mod fs_ops;
 pub mod governor;
@@ -17,6 +21,7 @@ pub mod job_queue;
 pub mod lsp_diag;
 mod pty;
 pub mod pipeline;
+pub mod providers;
 mod relay;
 pub mod router;
 mod runner;
@@ -62,6 +67,8 @@ pub fn run() {
         relay::RelayState::init().expect("failed to initialize KOVA AGENT relay database");
     let job_queue_state =
         job_queue::JobQueueState::init().expect("failed to initialize KOVA AGENT job queue");
+    let agent_store_state =
+        agent_store::AgentStoreState::init().expect("failed to initialize KOVA AGENT engine store");
 
     tauri::Builder::default()
         .manage(config::ConfigLock::default())
@@ -70,6 +77,10 @@ pub fn run() {
         .manage(harness::HarnessLock::default())
         .manage(governor::GovernorLock::default())
         .manage(router::RouterLock::default())
+        .manage(providers::ProvidersLock::default())
+        .manage(agent_exec::AgentExecState::default())
+        .manage(agent_engine::AgentEngineState::default())
+        .manage(extensions::ExtensionsLock::default())
         .manage(scheduler::SchedulerLock::default())
         .manage(evals::EvalsLock::default())
         .manage(events::EventStreamState::default())
@@ -80,7 +91,9 @@ pub fn run() {
         .manage(comms_state)
         .manage(usage_state)
         .manage(relay_state)
+        .manage(relay::EnvelopeGateState::default())
         .manage(job_queue_state)
+        .manage(agent_store_state)
         .invoke_handler(tauri::generate_handler![
             app_info,
             hive::hive_health,
@@ -92,6 +105,10 @@ pub fn run() {
             hive::hive_write_tasks,
             config::config_read,
             config::config_write,
+            config::settings_get,
+            config::settings_update,
+            config::settings_reset,
+            config::settings_meta,
             fs_ops::fs_list_dir,
             fs_ops::fs_read_text,
             fs_ops::fs_write_text,
@@ -104,6 +121,10 @@ pub fn run() {
             db::history_add,
             db::history_list,
             db::team_list_members,
+            db::team_member_add,
+            db::team_member_remove,
+            db::team_activity_list,
+            db::team_presence_list,
             db::ai_team_list,
             db::ai_team_upsert,
             desktop::desktop_control_status,
@@ -123,6 +144,7 @@ pub fn run() {
             checkpoint::checkpoint_save,
             checkpoint::checkpoint_list,
             checkpoint::checkpoint_restore,
+            checkpoint::checkpoint_diff,
             runner::runner_start_task,
             runner::runner_finish_task,
             harness::harness_verify,
@@ -181,6 +203,36 @@ pub fn run() {
             router::router_estimate_cost,
             router::router_record_outcome,
             router::router_health_stats,
+            providers::providers_list,
+            providers::providers_set_api_key,
+            providers::providers_toggle,
+            providers::providers_upsert_custom,
+            providers::providers_remove_custom,
+            providers::providers_test,
+            agent_exec::agent_run_start,
+            agent_exec::agent_run_poll,
+            agent_exec::agent_run_cancel,
+            agent_engine::engine_run_start,
+            agent_engine::engine_run_poll,
+            agent_engine::engine_run_cancel,
+            agent_store::engine_session_list,
+            agent_store::engine_session_events,
+            agent_store::engine_session_verify,
+            agent_store::engine_session_fork,
+            agent_store::engine_session_revert,
+            agent_store::engine_memory_save,
+            agent_store::engine_memory_search,
+            agent_store::engine_memory_delete,
+            extensions::mcp_server_list,
+            extensions::mcp_server_add,
+            extensions::mcp_server_set_enabled,
+            extensions::mcp_server_remove,
+            extensions::mcp_server_tools,
+            extensions::plugin_bundle_list,
+            extensions::plugin_bundle_inspect,
+            extensions::plugin_bundle_add,
+            extensions::plugin_bundle_set_enabled,
+            extensions::plugin_bundle_remove,
             bundle::workspace_bundle_export,
             bundle::workspace_bundle_import,
             lsp_diag::harness_lsp_diagnostics,
@@ -225,6 +277,13 @@ pub fn run() {
             relay::relay_create_room,
             relay::relay_list_messages,
             relay::relay_send_message,
+            relay::relay_forward_envelope,
+            relay::relay_list_envelopes,
+            relay::relay_send_envelope,
+            relay::relay_e2e_generate_key,
+            relay::relay_e2e_safety_number,
+            relay::relay_e2e_encrypt,
+            relay::relay_e2e_decrypt,
         ])
         .setup(|app| {
             harness::spawn_routine_scheduler(app.handle().clone());
@@ -236,6 +295,12 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(pty_mgr) = app_handle.try_state::<pty::PtyManager>() {
                     pty_mgr.kill_all();
+                }
+                if let Some(exec_mgr) = app_handle.try_state::<agent_exec::AgentExecState>() {
+                    exec_mgr.kill_all();
+                }
+                if let Some(eng_mgr) = app_handle.try_state::<agent_engine::AgentEngineState>() {
+                    eng_mgr.cancel_all();
                 }
                 if let Some(wh) = app_handle.try_state::<webhooks::WebhookServerState>() {
                     wh.stop();

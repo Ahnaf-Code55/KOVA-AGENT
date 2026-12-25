@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import AiTeamBackend from './AiTeamBackend';
+import ThoughtLine from '../components/ThoughtLine';
+import { demoThought, type DemoThought } from '../demoThought';
 import './work.css';
 import './work-v1.css';
 import { AgentMark, Icon, type WorkIconName } from './work-icons';
@@ -29,6 +31,7 @@ type ChatMessage = {
   sender: 'user' | 'agent';
   text: string;
   time: string;
+  thought?: DemoThought;
 };
 
 type DelegationStatus = 'Planned' | 'In queue' | 'Ready' | 'Done';
@@ -804,9 +807,24 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
   const [agentDialog, setAgentDialog] = useState<'create' | 'edit' | null>(null);
   const [notice, setNotice] = useTransientNotice();
   const threadEndRef = useRef<HTMLDivElement>(null);
+  const replyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const replyAgent = useRef<string | null>(null);
+  const [pendingAgent, setPendingAgent] = useState<string | null>(null);
+
+  function cancelReply() {
+    if (replyTimer.current) clearTimeout(replyTimer.current);
+    replyTimer.current = null;
+    replyAgent.current = null;
+    setPendingAgent(null);
+  }
+
+  useEffect(() => () => {
+    if (replyTimer.current) clearTimeout(replyTimer.current);
+  }, []);
   const tabListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    cancelReply();
     const next = makeDirectory(workspace);
     setDirectory(next);
     setDepartment(workspace === 'company' ? 'Engineering' : 'Personal');
@@ -885,37 +903,43 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
 
   function sendMessage(event: FormEvent) {
     event.preventDefault();
-    if (!agent || !draft.trim()) return;
-    const text = draft.trim();
+    if (!agent || !draft.trim() || replyAgent.current) return;
+    const id = agent.id;
+    const started = performance.now();
     const nowId = Date.now();
-    const userMessage: ChatMessage = {
-      id: `local-user-${nowId}`,
-      sender: 'user',
-      text,
-      time: 'Just now',
-    };
+    const userMessage: ChatMessage = { id: `local-user-${nowId}`, sender: 'user', text: draft.trim(), time: 'Just now' };
+    const replyId = `local-reply-${nowId}`;
     const replyMessage: ChatMessage = {
-      id: `local-reply-${nowId}`,
-      sender: 'agent',
-      text: agent.cannedReply,
-      time: 'Just now',
+      id: replyId, sender: 'agent', text: '', time: 'Just now', thought: demoThought('prepare'),
     };
-    setConversations((current) => ({
-      ...current,
-      [agent.id]: [...(current[agent.id] ?? agent.seedMessages), userMessage, replyMessage],
+    const updateReply = (patch: Partial<ChatMessage>) => setConversations(current => ({
+      ...current, [id]: (current[id] ?? []).map(message => message.id === replyId ? { ...message, ...patch } : message),
     }));
+    replyAgent.current = id;
+    setPendingAgent(id);
+    setConversations(current => ({ ...current, [id]: [...(current[id] ?? agent.seedMessages), userMessage, replyMessage] }));
     setDraft('');
-    setNotice('Demo message added locally. Nothing was sent to a real agent or service.');
+    replyTimer.current = setTimeout(() => {
+      updateReply({ thought: demoThought('format') });
+      replyTimer.current = setTimeout(() => {
+        updateReply({ text: agent.cannedReply, thought: demoThought('done', (performance.now() - started) / 1000) });
+        replyTimer.current = null;
+        replyAgent.current = null;
+        setPendingAgent(null);
+      }, 1100);
+    }, 650);
   }
 
   function resetConversation() {
     if (!agent) return;
+    if (replyAgent.current === agent.id) cancelReply();
     setConversations((current) => ({ ...current, [agent.id]: cloneMessages(agent.seedMessages) }));
     setDraft('');
     setNotice(`Reset ${agent.name}'s local demo conversation.`);
   }
 
   function resetWorkspace() {
+    cancelReply();
     const next = makeDirectory(workspace);
     setDirectory(next);
     setDepartment(isCompany ? 'Engineering' : 'Personal');
@@ -1185,7 +1209,13 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
                               {!isUser && <span className="ox-badge">AI</span>}
                               <time>{message.time}</time>
                             </div>
-                            <p className="ox-msg-text">{message.text}</p>
+                            {message.thought && <ThoughtLine
+                              working={message.thought.working} steps={message.thought.steps}
+                              elapsed={message.thought.seconds} label="Preparing demo reply…" doneLabel="Thought for"
+                              glyph="sparkle" fontSize={16} breathPeriod={1.6} breathDepth={0.45}
+                              settleDuration={350} settleBlur={2} collapsible collapseOnSettle showTimer
+                              color="var(--muted)" glyphColor="var(--accent)" />}
+                            {message.text && <p className="ox-msg-text">{message.text}</p>}
                           </div>
                         </div>
                       );
@@ -1290,7 +1320,7 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
                       type="submit"
                       className="ox-composer-send"
                       aria-label={`Send demo message to ${agent.name}`}
-                      disabled={!draft.trim()}
+                      disabled={!draft.trim() || !!pendingAgent}
                     >
                       <Icon name="send" size={20} />
                     </button>

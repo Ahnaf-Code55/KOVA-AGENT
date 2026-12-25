@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import PeopleBackend from './PeopleBackend';
-import AiTeam from './AiTeam';
 import './people.css';
 import './people-v1.css';
 
@@ -10,7 +9,6 @@ export type Workspace = 'company' | 'personal';
 export interface PeopleProps {
   workspace: Workspace;
   workspaceId?: string | null;
-  mode?: 'people' | 'agents';
 }
 
 interface TaskCard {
@@ -337,7 +335,7 @@ function formatNow(): string {
   return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
+function PeopleDemo({ workspace }: PeopleProps) {
   const [data, setData] = useState(INITIAL_CONVERSATIONS);
   const [activeIds, setActiveIds] = useState<Record<Workspace, string>>({
     company: 'maya',
@@ -352,7 +350,7 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
   const profileHeadingRef = useRef<HTMLHeadingElement>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
 
-  const list = data[workspace].filter(item => !!item.isAgent === (mode === 'agents'));
+  const list = data[workspace].filter(item => !item.isAgent);
   const activeId = activeIds[workspace];
   const active = list.find((c) => c.id === activeId) ?? list[0];
   const profileOpen = !!active && profileId === workspace + ':' + active.id;
@@ -420,7 +418,7 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
     setDraft('');
   }
 
-  if (!active) return <main className="kova-diagnostics"><p>No {mode === 'agents' ? 'agent' : 'people'} conversations yet.</p></main>;
+  if (!active) return <main className="kova-diagnostics"><p>No people conversations yet.</p></main>;
 
   const directoryItems =
     tab === 'directory' ? filtered.filter((c) => !c.isGroup || c.isAgent) : filtered;
@@ -429,9 +427,9 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
     <div className={`people-screen people-v1 people-people ${profileOpen ? 'profile-open' : ''}`} data-screen="people">
       <aside className="people-side" aria-label="Conversations and contacts">
         <div>
-          <h2 className="people-side-title">{mode === 'agents' ? 'Agent conversations' : 'People & messages'}</h2>
+          <h2 className="people-side-title">People &amp; messages</h2>
           <p className="people-side-sub">
-            {mode === 'agents' ? 'AI agent conversations' : workspace === 'company'
+            {workspace === 'company'
               ? 'Company conversations and contacts'
               : 'Personal contacts & drafts'}
           </p>
@@ -461,7 +459,7 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
               <circle cx="9" cy="7" r="4" />
             </svg>
-            {mode === 'agents' ? 'Agents' : 'Connected'}
+            Connected
           </button>
         </div>
 
@@ -474,8 +472,8 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={mode === 'agents' ? 'Search agents…' : 'Search people, teams, or messages...'}
-            aria-label={mode === 'agents' ? 'Search agents' : 'Search people, teams, or messages'}
+            placeholder={'Search people, teams, or messages...'}
+            aria-label={'Search people, teams, or messages'}
           />
         </label>
 
@@ -586,40 +584,8 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
               </div>
             </div>
           </div>
-          <div className="people-chat-actions">
-            <button
-              type="button"
-              className="people-btn"
-              onClick={() =>
-                setNotice('Voice calling is a visual demo only — no external call is placed.')
-              }
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
-              </svg>
-              Call
-            </button>
-            <button
-              type="button"
-              className="people-btn primary"
-              aria-expanded={profileOpen}
-              onClick={() => {
-                setProfileId(profileOpen ? null : workspace + ':' + active.id);
-              }}
-            >
-              View profile
-            </button>
-            <button
-              type="button"
-              className="people-btn icon-only"
-              aria-label="More conversation options"
-              onClick={() =>
-                setNotice('More conversation options are not connected in this local demo.')
-              }
-            >
-              •••
-            </button>
-          </div>
+          <button type="button" className="people-btn" aria-expanded={profileOpen}
+            onClick={() => setProfileId(profileOpen ? null : workspace + ':' + active.id)}>View profile</button>
         </header>
 
         <div className="people-thread" role="log" aria-live="polite">
@@ -820,12 +786,27 @@ function PeopleDemo({ workspace, mode = 'people' }: PeopleProps) {
 }
 
 export default function People(props: PeopleProps) {
-  if (isTauri() && props.mode === 'agents') return <AiTeam workspace={props.workspace} workspaceId={props.workspaceId} conversationsOnly />;
   return isTauri() ? <PeopleBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} /> : <PeopleDemo {...props} />;
 }
 
 export function demoGroupMembers(workspace: Workspace) {
   return INITIAL_CONVERSATIONS[workspace].filter(person => !person.isGroup && !person.isAgent).map(person => ({
     id: person.id, name: person.name, kind: person.isAgent ? 'agent' as const : 'person' as const,
+  }));
+}
+
+export function demoConnectedPeople(workspace: Workspace) {
+  return INITIAL_CONVERSATIONS[workspace].filter(person => !person.isGroup && !person.isAgent).map(person => ({
+    workspaceId: workspace, id: person.id, name: person.name, role: person.role,
+    email: '', channel: 'internal', updatedAt: 0,
+  }));
+}
+
+export function demoRecentMessages(workspace: Workspace, personId: string): import('../comms').MessageRecord[] {
+  const person = INITIAL_CONVERSATIONS[workspace].find(item => item.id === personId);
+  return (person?.messages ?? []).map((message, index) => ({
+    id: `preview-${personId}-${index}`, workspaceId: workspace, personId,
+    channel: 'internal', direction: message.self ? 'outbound' : 'inbound',
+    body: message.text, deliveryStatus: 'sent', createdAt: Date.now() - (person!.messages.length - index) * 60000,
   }));
 }

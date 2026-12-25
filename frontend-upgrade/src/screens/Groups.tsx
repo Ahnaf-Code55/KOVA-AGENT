@@ -8,9 +8,27 @@ import { safeGetItem, safeSetItem } from '../storage';
 import { demoGroupMembers, type Workspace } from './People';
 import { demoGroupAgents } from './AiTeam';
 import RelayChat from './RelayChat';
+import CommunicationActions from './CommunicationActions';
+import { Icon } from './work-icons';
 import './groups.css';
 
 const memberKey = (member: GroupMember) => member.kind + ':' + member.id;
+const GROUP_TEMPLATES = ['Release squad', 'Bug triage', 'Design review'] as const;
+
+function MemberAvatars({ members }: { members: GroupMember[] }) {
+  const shown = members.slice(0, 3);
+  const extra = Math.max(0, members.length - shown.length);
+  return (
+    <span className="group-avatar-stack" aria-hidden="true">
+      {shown.map(m => (
+        <span key={memberKey(m)} className="group-avatar-dot" data-kind={m.kind}>
+          {m.name.trim().slice(0, 1).toUpperCase()}
+        </span>
+      ))}
+      {extra > 0 && <span className="group-avatar-dot group-avatar-more">+{extra}</span>}
+    </span>
+  );
+}
 
 export default function Groups({ workspaceId, workspace }: { workspaceId: string | null; workspace: Workspace }) {
   const desktop = isTauri();
@@ -20,6 +38,7 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
   const [members, setMembers] = useState<GroupMember[]>(() => desktop ? [] : [...demoGroupMembers(workspace), ...demoGroupAgents(workspace)]);
   const [selected, setSelected] = useState('');
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
@@ -63,7 +82,19 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
     try {
       const selectedMembers = members.filter(member => chosen.includes(memberKey(member)));
       let group: Group;
-      if (desktop && workspaceId) {
+      if (editing && current) {
+        if (desktop && workspaceId) {
+          const record = await invoke('groups_update', {
+            workspaceId, id: current.id, name: name.trim(),
+            members: selectedMembers.map(({ kind, id }) => ({ kind, id })),
+          });
+          group = parseSharedGroup(record, workspaceId, members);
+        } else {
+          group = { ...current, name: name.trim(), members: selectedMembers };
+        }
+        const next = groups.map(item => item.id === group.id ? group : item);
+        if (desktop) setGroups(next); else save(next);
+      } else if (desktop && workspaceId) {
         const roomId = pendingRoom.current ??= GROUP_PREFIX + crypto.randomUUID();
         await invoke('relay_create_room', { workspaceId, roomId });
         const record = await invoke('groups_create', {
@@ -79,10 +110,11 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
       }
       setSelected(group.id);
       setCreating(false);
+      setEditing(false);
       setName('');
       setChosen([]);
       setMessage('');
-    } catch (reason) { setNotice('Could not create group. ' + String(reason)); }
+    } catch (reason) { setNotice('Could not save group. ' + String(reason)); }
     finally { setBusy(false); }
   }
 
@@ -97,8 +129,8 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
 
   return <main className="groups-screen">
     <header className="groups-heading"><div><h1>Groups</h1><p>Conversations with people and AI agents.</p></div>
-      <button type="button" onClick={() => { setCreating(!creating); setNotice(''); }} disabled={!scope || !ready || busy}>
-        {creating ? 'Cancel' : 'Create group'}
+      <button type="button" onClick={() => { setCreating(!creating); setEditing(false); setName(''); setChosen([]); setNotice(''); }} disabled={!scope || !ready || busy}>
+        {creating ? 'Cancel' : <><Icon name="plus" size={12} strokeWidth={2.2} /> Create group</>}
       </button>
     </header>
     {!scope && <p role="status">Connect a workspace in Workspace settings to create groups.</p>}
@@ -119,31 +151,105 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
         </div>)}
       </fieldset>
       {chosen.length > 64 && <p role="alert">Choose up to 64 members.</p>}
-      <button type="submit" disabled={busy || !name.trim() || !chosen.length || chosen.length > 64}>{busy ? 'Creating…' : 'Create group'}</button>
+      <button type="submit" disabled={busy || !name.trim() || !chosen.length || chosen.length > 64}>{busy ? 'Saving…' : editing ? 'Save group' : 'Create group'}</button>
     </form>}
     <div className="groups-layout">
       <aside className="groups-list" aria-label="Groups">
-        {groups.map(group => <button key={group.id} aria-current={selected === group.id ? 'true' : undefined}
-          onClick={() => { setSelected(group.id); setMessage(''); }}>{group.name}</button>)}
-        {!groups.length && <p>No groups yet.</p>}
+        <div className="groups-list-head">
+          <span>Channels</span>
+          <span className="groups-count-pill">{groups.length}</span>
+        </div>
+        {groups.map((group, idx) => (
+          <button
+            key={group.id}
+            type="button"
+            className="groups-list-item"
+            style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
+            aria-current={selected === group.id ? 'true' : undefined}
+            onClick={() => { setSelected(group.id); setMessage(''); setCreating(false); setEditing(false); }}
+          >
+            <MemberAvatars members={group.members} />
+            <span className="groups-list-meta">
+              <strong>{group.name}</strong>
+              <small>{group.members.length} member{group.members.length === 1 ? '' : 's'}</small>
+            </span>
+          </button>
+        ))}
+        {!groups.length && (
+          <div className="groups-list-empty">
+            <span className="groups-empty-glyph" aria-hidden="true"><Icon name="users" size={15} strokeWidth={1.7} /></span>
+            <p>No groups yet</p>
+            <button
+              type="button"
+              className="groups-ghost-btn"
+              disabled={!scope || !ready || busy}
+              onClick={() => { setCreating(true); setEditing(false); setName(''); setChosen([]); setNotice(''); }}
+            >
+              New group
+            </button>
+          </div>
+        )}
       </aside>
       <section className="group-conversation">
         {current ? <>
-          <header><h2>{current.name}</h2><p>{current.members.length
-            ? current.members.map(member => member.name + (member.kind === 'agent' ? ' · Agent' : '')).join(', ')
-            : 'No listed members.'}</p></header>
+          <header className="group-conversation-head">
+            <div className="group-head-identity">
+              <MemberAvatars members={current.members} />
+              <div>
+                <h2>{current.name}</h2>
+                <p>{current.members.length} participant{current.members.length === 1 ? '' : 's'} · {current.members.filter(m => m.kind === 'agent').length} AI</p>
+              </div>
+            </div>
+            <CommunicationActions context="Members" members={current.members.map(member => ({ name: member.name, isAgent: member.kind === 'agent' }))}
+              actions={[{ label: 'Edit group', run: () => {
+                setName(current.name); setChosen(current.members.map(memberKey));
+                setEditing(true); setCreating(true); setNotice('');
+              } }]} />
+          </header>
           {desktop ? <RelayChat key={current.id} workspaceId={workspaceId} fixedRoom={current.roomId} /> : <>
             <div className="group-messages" role="log" aria-label="Preview messages">
-              {current.messages.map((text, index) => <p key={index}><strong>You</strong> {text}</p>)}
-              {!current.messages.length && <p>No messages yet.</p>}
+              {current.messages.map((text, index) => (
+                <div key={index} className="group-msg-bubble">
+                  <span className="group-msg-author">You</span>
+                  <p>{text}</p>
+                </div>
+              ))}
+              {!current.messages.length && (
+                <div className="group-empty-thread">
+                  <span className="groups-empty-ring" aria-hidden="true"><Icon name="message" size={16} strokeWidth={1.65} /></span>
+                  <strong>Start the conversation</strong>
+                  <p>Send a message to {current.name}.</p>
+                </div>
+              )}
             </div>
             <form className="group-compose" onSubmit={sendPreview}>
-              <input aria-label="Group message" placeholder="Write a message…" value={message}
+              <input aria-label="Group message" placeholder={`Message ${current.name}…`} value={message}
                 onChange={event => setMessage(event.target.value)} maxLength={8192} />
-              <button disabled={!message.trim()} type="submit">Send</button>
+              <button disabled={!message.trim()} type="submit" aria-label="Send message">Send</button>
             </form>
           </>}
-        </> : <p>Select a group to open its conversation.</p>}
+        </> : (
+          <div className="groups-empty-stage">
+            <span className="groups-empty-ring" aria-hidden="true">
+              <Icon name="users" size={20} strokeWidth={1.6} />
+            </span>
+            <h2>Start a group conversation</h2>
+            <p>Bring teammates and AI agents into one shared thread.</p>
+            <div className="groups-template-row">
+              {GROUP_TEMPLATES.map(label => (
+                <button
+                  key={label}
+                  type="button"
+                  className="groups-chip"
+                  disabled={!scope || !ready || busy}
+                  onClick={() => { setCreating(true); setEditing(false); setName(label); setChosen([]); setNotice(''); }}
+                >
+                  + {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
     </div>
     <p className="groups-note">{desktop

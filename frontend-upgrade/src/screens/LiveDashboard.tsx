@@ -5,9 +5,6 @@ import {
   parseConflictList,
   parseHandoffList,
   parseLeaseList,
-  filterEventsByKind,
-  uniqueEventKinds,
-  mergeBufferedEvents,
 } from '../liveDashboard';
 import type { Conflict, Handoff, Lease } from '../liveDashboard';
 import type { HarnessEvent } from '../liveEvents';
@@ -22,10 +19,13 @@ import {
   mergeLiveEvents,
 } from '../liveEvents';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
+import { Icon, type WorkIconName } from './work-icons';
+import MagicBento from '../components/MagicBento';
+import { OperationsArt } from './Operations';
 import { formatUsdCost } from '../formatUsdCost';
 import { buildFlamegraphSegments } from '../costFlamegraph';
 import type { FlameSegment } from '../costFlamegraph';
-import { Icon } from './work-icons';
+import './live-dashboard-bento.css';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -34,11 +34,31 @@ import './page2.css';
 type StreamStatus = EventStreamStatus;
 const kinds = LIVE_EVENT_KINDS;
 
+function previewEvents(): HarnessEvent[] {
+  const now = Date.now();
+  return [
+    { id: 4, kind: 'task_started', actor: 'Atlas', ts: now - 15000, payload: { taskId: 'API validation' } },
+    { id: 3, kind: 'verify_finished', actor: 'Forge', ts: now - 45000, payload: { ok: true } },
+    { id: 2, kind: 'lease_claimed', actor: 'Atlas', ts: now - 60000, payload: { taskId: 'API validation' } },
+    { id: 1, kind: 'handoff_write', actor: 'Forge', ts: now - 90000, payload: { taskId: 'Release review' } },
+  ];
+}
+
+function MetricCard({ icon, label, value, detail, tone }: {
+  icon: WorkIconName; label: string; value: string | number; detail: string; tone?: string;
+}) {
+  return <div className="live-metric">
+    <div className="live-metric-head"><span><Icon name={icon} size={18} /></span><h2>{label}</h2></div>
+    <OperationsArt icon={icon} />
+    <strong data-tone={tone}>{value}</strong><small>{detail}</small>
+  </div>;
+}
+
 export default function LiveDashboard() {
   const available = isTauri();
-  const [connection, setConnection] = useState('Connecting');
+  const [connection, setConnection] = useState(available ? 'Connecting' : 'Preview');
   const [streamError, setStreamError] = useState('');
-  const [events, setEvents] = useState<HarnessEvent[]>([]);
+  const [events, setEvents] = useState<HarnessEvent[]>(() => available ? [] : previewEvents());
   const [paused, setPaused] = useState(false);
   const [bufferedCount, setBufferedCount] = useState(0);
   const [droppedEvents, setDroppedEvents] = useState(0);
@@ -46,8 +66,8 @@ export default function LiveDashboard() {
   const [kindFilter, setKindFilter] = useState('all');
   const eventBuffer = useRef(createLiveEventBuffer());
   const pausedRef = useRef(false);
-  const [leases, setLeases] = useState<Lease[]>([]);
-  const [handoffs, setHandoffs] = useState<Handoff[]>([]);
+  const [leases, setLeases] = useState<Lease[]>(() => available ? [] : [{ taskId: 'API validation', agentId: 'Atlas', patterns: ['src/api/**'] }]);
+  const [handoffs, setHandoffs] = useState<Handoff[]>(() => available ? [] : [{ taskId: 'Release review', fromAgent: 'Forge', toAgent: 'Atlas', verifyStatus: 'passed' }]);
   const [dataError, setDataError] = useState('');
   const [dataLoading, setDataLoading] = useState(false);
   const [patterns, setPatterns] = useState('');
@@ -59,6 +79,7 @@ export default function LiveDashboard() {
   const [revision, setRevision] = useState(0);
   const [streamRevision, setStreamRevision] = useState(0);
   const [flameSegments, setFlameSegments] = useState<FlameSegment[]>([]);
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [alertsMuted, setAlertsMuted] = useState(false);
   const [streamStoppedAlert, setStreamStoppedAlert] = useState(false);
 
@@ -218,10 +239,12 @@ export default function LiveDashboard() {
     setBufferedCount(0);
   }
 
-  const visibleEvents = filterLiveEvents(events, kindFilter);
+  const visibleEvents = filterLiveEvents(events, kindFilter)
+    .filter(event => !selectedAgent || event.actor === selectedAgent);
 
   async function checkLeases(event: React.FormEvent) {
     event.preventDefault();
+    if (!available) return;
     const requested = patterns.split('\n').map(value => value.trim()).filter(Boolean);
     if (!requested.length) return;
     setCheckError('');
@@ -250,7 +273,6 @@ export default function LiveDashboard() {
   const activeTasks = [...tasks.values()].filter(event => event.kind === 'task_started');
   const verify = events.find(event => event.kind === 'verify_finished');
   const verifyOk = verify?.payload.ok === true;
-  const streamTone = connection === 'Connected' ? 'available' : connection === 'Disconnected' ? 'missing' : 'half_open';
   const loading = dataLoading && leases.length === 0 && handoffs.length === 0;
 
   return <main className="kova-diagnostics kova-ops ops-v1 live-dashboard">
@@ -265,54 +287,25 @@ export default function LiveDashboard() {
         Refresh data
       </button>
     </header>
-    {!available ? <p role="status" className="ops-notice">Open the Tauri desktop app to connect to the harness.</p> : <>
-      <div className="ops-status-strip">
-        <div className="ops-stat">
-          <span className="ops-stat-label">Event stream</span>
-          <span className="ops-sr-only" role="status" aria-live="polite">Event stream · {connection}</span>
-          <div className="ops-stat-row">
-            <span className="kova-ops-badge" data-state={streamTone}>{connection}</span>
-            <span className="ops-stat-value">127.0.0.1:48125</span>
-          </div>
-          <small>Server-sent harness events · {events.length} received</small>
-        </div>
-        <div className="ops-stat">
-          <span className="ops-stat-label">Stream telemetry</span>
-          <div className="ops-stat-row">
-            <span className="kova-ops-badge" data-state="available">{subscribers} subscribers</span>
-            <span className="kova-ops-badge" data-state={bufferedCount > 0 ? 'half_open' : 'available'}>{bufferedCount} buffered</span>
-            {droppedEvents > 0
-              ? <span className="kova-ops-badge" data-state="open">{droppedEvents} dropped</span>
-              : <span className="kova-ops-badge" data-state="available">{droppedEvents} dropped</span>}
-          </div>
-          <small>{droppedEvents > 0
-            ? 'A slow client dropped frames without stalling producers.'
-            : 'All events delivered.'}</small>
-        </div>
-        <div className="ops-stat">
-          <span className="ops-stat-label">Latest verification</span>
-          <div className="ops-stat-row">
-            <span className={`kova-ops-badge`} data-state={verify ? (verifyOk ? 'available' : 'open') : 'missing'}>
-              {verify ? (verifyOk ? 'Passed' : 'Failed') : 'No recent result'}
-            </span>
-          </div>
-          <small>{verify ? `${verify.actor} · ${new Date(verify.ts).toLocaleString()}` : 'Waiting for a verify_finished event'}</small>
-        </div>
-        <div className="ops-stat">
-          <span className="ops-stat-label">Active tasks</span>
-          <strong>{activeTasks.length}</strong>
-          <small>Started tasks in the recent event buffer</small>
-        </div>
-        <div className="ops-stat">
-          <span className="ops-stat-label">File leases</span>
-          <strong>{leases.length}</strong>
-          <small>{handoffs.length} handoff{handoffs.length === 1 ? '' : 's'} recorded</small>
-        </div>
-      </div>
-
+    {!available && <p role="status" className="live-preview-note"><Icon name="board" size={16} />
+      Browser preview · Sample data. Open the desktop app for live harness activity.</p>}
+    <MagicBento className="live-metric-bento" columns={4} rowHeight={164} gap={12} radius={14}
+      theme="dark" glowColor="#5b8cff" enableBorderGlow enableSpotlight spotlightRadius={260}
+      enableStars={false} enableTilt={false} enableMagnetism={false} clickEffect textAutoHide intro
+      items={[
+        { content: <MetricCard icon="activity" label="Event stream" value={connection} tone={connection === 'Connected' ? 'good' : undefined}
+          detail={available ? `${subscribers} subscribers · ${bufferedCount} buffered · ${droppedEvents} dropped` : `${events.length} sample events`}/> },
+        { content: <MetricCard icon="check-circle" label="Latest verification" value={verify ? (verifyOk ? 'Passed' : 'Failed') : 'No result'}
+          tone={verify ? (verifyOk ? 'good' : 'bad') : undefined}
+          detail={verify ? `${verify.actor} · ${new Date(verify.ts).toLocaleString()}` : 'Waiting for a verification event'}/> },
+        { content: <MetricCard icon="board" label="Active tasks" value={activeTasks.length} detail="In the recent event buffer" /> },
+        { content: <MetricCard icon="shield" label="File leases" value={leases.length}
+          detail={`${handoffs.length} handoff${handoffs.length === 1 ? '' : 's'} recorded`} /> },
+      ]} />
+    <div className="live-bento-panels">
       {(streamError || streamStoppedAlert) && <div className="ops-alert" role="alert">
         <span>{streamError || 'The event stream is offline.'} {connection === 'Disconnected' ? '' : `(${connection})`}</span>
-        <button type="button" className="ops-btn ops-btn--sm" onClick={() => { setStreamStoppedAlert(false); setStreamRevision(value => value + 1); }}>Retry connection</button>
+        {connection === 'Disconnected' && <button type="button" className="ops-btn ops-btn--sm" onClick={() => { setStreamStoppedAlert(false); setStreamRevision(value => value + 1); }}>Retry connection</button>}
       </div>}
       {!alertsMuted && events.some(e => e.kind === 'usage_alert') && (
         <div className="ops-alert" role="alert">
@@ -344,6 +337,22 @@ export default function LiveDashboard() {
           />}
       </section>
 
+      <section className="kova-ops-panel" aria-labelledby="live-handoffs-heading">
+        <div className="kova-ops-head">
+          <h2 id="live-handoffs-heading">Handoffs</h2>
+          <span className="kova-ops-meta">{handoffs.length} recorded</span>
+        </div>
+        {loading ? <LoadingSkeleton label="Loading handoffs…" count={2} variant="card" />
+          : handoffs.length ? <div className="kova-ops-grid">{handoffs.map((handoff, index) => <article className="kova-ops-card" key={index}>
+            <div className="kova-ops-card-head">
+              <strong>{handoff.taskId}</strong>
+              <span className="kova-ops-badge" data-state={handoff.verifyStatus === 'passed' ? 'available' : 'half_open'}>{handoff.verifyStatus}</span>
+            </div>
+            <p className="kova-ops-meta">{handoff.fromAgent} → {handoff.toAgent}</p>
+          </article>)}</div>
+            : <EmptyState title="No handoffs" description="Completed agent handoffs will show up here." />}
+      </section>
+
       <section className="kova-ops-panel" aria-labelledby="live-leases-heading">
         <div className="kova-ops-head">
           <h2 id="live-leases-heading">File leases</h2>
@@ -371,11 +380,11 @@ export default function LiveDashboard() {
               }} required />
           </div>
           <div className="kova-ops-row">
-            <button type="submit" className="kova-ops-primary" disabled={!patterns.trim() || checkingLeases}>
+            <button type="submit" className="kova-ops-primary" disabled={!available || !patterns.trim() || checkingLeases}>
               <Icon name="shield" size={14} />
               {checkingLeases ? 'Checking…' : 'Check leases'}
             </button>
-            <span className="ops-hint">Checks active lease conflicts without claiming files.</span>
+            <span className="ops-hint">{available ? 'Checks active lease conflicts without claiming files.' : 'Connect the desktop app to check live leases.'}</span>
           </div>
         </form>
         {checkError && <div className="ops-alert" role="alert"><span>{checkError}</span></div>}
@@ -388,33 +397,31 @@ export default function LiveDashboard() {
         </li>)}</ul> : <p className="ops-success" role="status">No conflicts found.</p>)}
       </section>
 
-      <section className="kova-ops-panel" aria-labelledby="live-handoffs-heading">
-        <div className="kova-ops-head">
-          <h2 id="live-handoffs-heading">Handoffs</h2>
-          <span className="kova-ops-meta">{handoffs.length} recorded</span>
-        </div>
-        {loading ? <LoadingSkeleton label="Loading handoffs…" count={2} variant="card" />
-          : handoffs.length ? <div className="kova-ops-grid">{handoffs.map((handoff, index) => <article className="kova-ops-card" key={index}>
-            <div className="kova-ops-card-head">
-              <strong>{handoff.taskId}</strong>
-              <span className="kova-ops-badge" data-state={handoff.verifyStatus === 'passed' ? 'available' : 'half_open'}>{handoff.verifyStatus}</span>
-            </div>
-            <p className="kova-ops-meta">{handoff.fromAgent} → {handoff.toAgent}</p>
-          </article>)}</div>
-            : <EmptyState title="No handoffs" description="Completed agent handoffs will show up here." />}
-      </section>
-
       <section className="kova-ops-panel" aria-labelledby="live-flamegraph-heading">
         <div className="kova-ops-head">
           <h2 id="live-flamegraph-heading">Token &amp; cost flamegraph</h2>
-          <span className="kova-ops-meta">{flameSegments.length} agent{flameSegments.length === 1 ? '' : 's'}</span>
+          <div className="p2-header-actions">
+            {selectedAgent && (
+              <button type="button" className="ops-btn ops-btn--sm" onClick={() => setSelectedAgent(null)}>
+                Clear drill-down ({selectedAgent})
+              </button>
+            )}
+            <span className="kova-ops-meta">{flameSegments.length} agent{flameSegments.length === 1 ? '' : 's'}</span>
+          </div>
         </div>
         {!flameSegments.length ? (
           <EmptyState title="No usage spend recorded yet" description="Ingest session logs or run agents to populate the per-agent cost breakdown." />
         ) : (
           <div className="p2-flame-list">
             {flameSegments.map(seg => (
-              <div key={seg.key} className="p2-flame-row">
+              <button
+                key={seg.key}
+                type="button"
+                className="p2-flame-row"
+                aria-pressed={selectedAgent === seg.key}
+                style={{ textAlign: 'left', background: 'none', border: 0, padding: 0, cursor: 'pointer' }}
+                onClick={() => setSelectedAgent(cur => cur === seg.key ? null : seg.key)}
+              >
                 <div className="p2-flame-meta">
                   <strong>{seg.label}</strong>
                   <span>{seg.tokens.toLocaleString()} tok · {formatUsdCost(seg.costUsd)} ({seg.sharePct.toFixed(1)}%)</span>
@@ -422,7 +429,7 @@ export default function LiveDashboard() {
                 <div className="p2-flame-track" role="img" aria-label={`${seg.label} ${seg.sharePct.toFixed(1)}% of spend`}>
                   <div className="p2-flame-bar" style={{ width: `${Math.max(2, seg.sharePct)}%` }} />
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         )}
@@ -459,6 +466,6 @@ export default function LiveDashboard() {
             : 'The live SSE stream populates this list as harness activity arrives.'}
         />}
       </section>
-    </>}
+    </div>
   </main>;
 }

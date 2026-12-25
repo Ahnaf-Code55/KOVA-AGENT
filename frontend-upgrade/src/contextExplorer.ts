@@ -236,9 +236,6 @@ export function sanitizeContextError(error: unknown): string {
   ) {
     return 'The requested file could not be found inside the repository.';
   }
-  if (lower.includes('malformed')) {
-    return message.slice(0, 240);
-  }
   const scrubbed = message
     .replace(/\b[A-Za-z]:\\[^\s)"'`,;]+/g, '[path]')
     .replace(/(^|[\s("'`])\/(?!\/)[^\s)"'`,;]+/g, '$1[path]');

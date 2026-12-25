@@ -81,7 +81,7 @@ Run `npm audit` and `npm audit --omit=dev` in the root, `frontend-upgrade/`, and
 
 ## Router, job queue and context review (#173)
 
-Status · Pending owner verification. This checklist records the requested acceptance criteria and does not certify the endpoints.
+Reviewed against `74e5d4a2` and the follow-up frontend changes. The existing Rust guards cover strict vault-name validation, workspace-scoped jobs and repository path confinement. The frontend now redacts host paths even in malformed context responses.
 
 | Area | Acceptance criteria | Owner |
 | --- | --- | --- |
@@ -89,9 +89,18 @@ Status · Pending owner verification. This checklist records the requested accep
 | Job queue | Enqueue and list stay scoped to the requested workspace. Payload sizes are bounded. | @Ahnaf-Code55 |
 | Context | Related files and outlines reject parent traversal, absolute paths and paths outside the repository, including symlinks. UI errors do not disclose host paths. | @Ahnaf-Code55 and @TRahman2414 |
 
-Record verification results and the tested commit on #173 before closing it. Report any sensitive findings privately through the channel above and track remediation with the appropriate owner.
+The base commit passed CI and Rust Check. Frontend tests and build are recorded on the follow-up PR. Packaged cross-platform behavior remains a separate verification. Report sensitive findings privately through the channel above.
 
 ## Workspace bundle review (#185)
 
-Status · Pending backend owner security sign-off for `bundle.rs`.
-The required review covers the bundle allowlist and secret-value scanning on both import and export, including relay tokens and API keys. Record the reviewed commit and sign-off on #185. Report sensitive findings privately using the channel above.
+Verified against `main` (`d50fca997`):
+- **Allowlist & caps:** `ALLOWED_TOP_KEYS` (`schemaVersion`, `exportedAt`, `budgets`, `reflections`, `routerConfig`), `#[serde(deny_unknown_fields)]`, `MAX_BUNDLE_BYTES = 2 MB` (`bundle.rs`).
+- **Secret scanning (import & export):** `workspace_bundle_export` self-verifies via `validate_bundle_json(&json_text)?`. `contains_secret_like_value` rejects forbidden keys (`relay_token`, `apikey`, `api_key`, `access_key`, `secret_key`, `private_key`, `client_secret`, `authorization`, `token`, `password`, `secret`) and case-insensitive credential prefixes (`sk-`, `ghp_`, `gho_`, `ghs_`, `github_pat_`, `glpat-`, `akia`, `aiza`, `xox`, `nvapi-`, `eyj`, `bearer `, `kova_canary_`, `-----begin`, `npm_`, `pypi-`) across keys and values (#209).
+- **High-entropy & strict write boundary:** `budgets` values are scanned with Shannon entropy `>= 4.6` (#215); `workspace_bundle_import` enforces `validate_router_config_strict` (#189) so raw keys cannot reach `router.json`.
+- **Covered tests:** `validate_bundle_accepts_clean_and_rejects_secrets_and_unknown_keys`, `validate_bundle_rejects_missed_credential_shapes_case_insensitively`, `budgets_high_entropy_heuristic_blocks_bare_secrets_without_false_positives`, `import_enforces_strict_secret_name_on_the_write_boundary`.
+
+## LSP subprocess trust review (#198)
+
+Finding fixed on this branch (`src-tauri/src/lsp_diag.rs` + `harness.rs`):
+- `harness_lsp_diagnostics` previously spawned `cargo check`, `node tsc`, `ruff`, and `pyright` inside arbitrary caller-supplied `repo_cwd` paths without consulting `trusted-repos.json`.
+- Hardened to call `harness::resolve_trusted_repo_with_list` + `strip_windows_verbatim`, matching `harness_verify` and worktree operations (#230). Untrusted repositories fail closed before any subprocess runs (`lsp_diagnostics_rejects_untrusted_repo_before_spawning_toolchains`).

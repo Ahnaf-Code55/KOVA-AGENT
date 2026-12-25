@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import MeetingRoomBackend from './MeetingRoomBackend';
+import CommunicationActions from './CommunicationActions';
 import './people.css';
 import './people-v1.css';
 
@@ -237,31 +238,12 @@ function MeetingRoomDemo({ workspace }: MeetingRoomProps) {
             </div>
             <p className="people-meet-sub">{room.subtitle}</p>
           </div>
-          <div className="people-chat-actions">
-            <span className="people-btn" aria-label={`${room.participants.length} participants`}>
-              {room.participants.length}
-            </span>
-            <button
-              type="button"
-              className="people-btn icon-only"
-              aria-label="Meeting information"
-              onClick={() =>
-                setNotice('This is a visual/demo meeting room. No microphones or cameras are captured.')
-              }
-            >
-              i
-            </button>
-            <button
-              type="button"
-              className="people-btn icon-only"
-              aria-label="More meeting options"
-              onClick={() =>
-                setNotice('Recording and external invites are disabled in this frontend-only demo.')
-              }
-            >
-              •••
-            </button>
-          </div>
+          <CommunicationActions context="Participants" members={room.participants}
+            actions={[
+              { label: 'Meeting information', run: () => setNotice('This is a visual/demo meeting room. No microphones or cameras are captured.') },
+              { label: 'Recording and invites', run: () => setNotice('Recording and external invites are disabled in this frontend-only demo.') },
+            ]}
+          />
         </header>
 
         {notice && (

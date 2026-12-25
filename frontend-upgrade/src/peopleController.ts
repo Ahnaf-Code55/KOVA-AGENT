@@ -259,6 +259,8 @@ export function createPeopleController({ invoke }: { invoke: PeopleInvoker }): P
   }
 
   async function refreshContacts(): Promise<void> {
+    const selected = activePersonFor(state);
+    if (state.workspaceId && selected) selectAfterLoad = { workspaceId: state.workspaceId, id: selected.id };
     update({ notice: '' });
     revisions = bumpContactsRevision(revisions);
     return loadPeople();

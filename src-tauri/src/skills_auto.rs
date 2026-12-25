@@ -22,7 +22,7 @@ pub struct SkillDraft {
     pub relative_path: String,
     pub markdown: String,
     /// Provenance of the lessons behind this draft. Reflections are currently
-    /// drawn from the *global* reflection store (up to 200 entries) with no
+    /// drawn from the *global* reflection store (up to 50 entries) with no
     /// workspace/repository filter, so users must review before exporting into a
     /// trusted repository. See issue #231.
     pub provenance: String,
@@ -132,7 +132,7 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
 }
 
 /// Skill suggestions are intentionally **global**: `search_reflections_internal`
-/// reads the shared reflection store (up to 200 entries) with no workspace or
+/// reads the shared reflection store (up to 50 entries) with no workspace or
 /// repository filter, so a draft may mix lessons from unrelated projects. Each
 /// `SkillDraft` carries a `provenance` string stating this; callers must surface
 /// it (and the markdown's lesson list) for user review before writing into a

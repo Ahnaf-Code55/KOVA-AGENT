@@ -765,6 +765,16 @@ mod tests {
                 created_at: 2,
             },
         ];
+        let mut entries = entries;
+        entries.push(ReflectionEntry {
+            id: "3".into(),
+            task_id: "t3".into(),
+            agent_id: "a".into(),
+            domain: "git".into(),
+            outcome: "win".into(),
+            lesson: "Check git stash create exit status before falling back".into(),
+            created_at: 3,
+        });
         let hits = filter_reflections(entries, Some("stash exit"), Some("rust"), 5);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "1");
@@ -947,5 +957,34 @@ mod spam_tests {
             b = next;
         }
         assert_ne!(b.state, BreakerState::Open, "stuck open after cooldown + success");
+    }
+
+    #[test]
+    fn bm25_hits_10_of_10_committed_reflection_benchmark_cases() {
+        // Issue #104: end-to-end Rust parity against evals/reflection_cases.json.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../evals/reflection_cases.json");
+        let raw = std::fs::read_to_string(&path).expect("read reflection_cases.json");
+        let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse reflection_cases.json");
+        let cases = doc
+            .get("cases")
+            .and_then(|v| v.as_array())
+            .expect("cases array");
+        assert_eq!(cases.len(), 10, "expected 10 benchmark cases");
+
+        let mut hits = 0usize;
+        for case in cases {
+            let cid = case["id"].as_str().unwrap_or("?");
+            let domain = case["domain"].as_str().unwrap();
+            let query = case["query"].as_str().unwrap();
+            let expected = case["expectedLessonId"].as_str().unwrap();
+            let corpus: Vec<ReflectionEntry> =
+                serde_json::from_value(case["reflections"].clone()).expect("parse reflections");
+            let ranked = filter_reflections(corpus, Some(query), Some(domain), 5);
+            let top_id = ranked.first().map(|r| r.id.as_str());
+            assert_eq!(top_id, Some(expected), "case {cid} top-1 mismatch");
+            hits += 1;
+        }
+        assert_eq!(hits, 10);
     }
 }

@@ -1,0 +1,1365 @@
+//! In-app MCP Client Registry and Plugins/Skills Manager (Issue #261).
+//!
+//! Security invariants:
+//! - Stores Vault secret key *references* only; raw API keys/tokens are rejected
+//!   in `secretName`, URLs, and redacted in manifest previews.
+//! - `stdio` MCP commands allow binary names only (no paths, whitespace, or shell
+//!   metacharacters); spawned via `Command::new` directly without a shell.
+//! - Remote MCP URLs require `https://`; plain `http://` is restricted strictly
+//!   to loopback hosts (`localhost`, `127.0.0.1`, `::1`).
+//! - Local plugin/skill bundles are canonicalized and checked so manifest reads
+//!   (`plugin.json` / `SKILL.md`) cannot escape the bundle root via `..` or
+//!   symlinks. Zero install scripts are executed.
+
+use crate::providers::validate_base_url;
+use crate::secrets::read_secret_internal;
+use crate::util::{hive_root, read_json_capped, write_json_atomic};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::State;
+
+const MAX_STORE_BYTES: u64 = 256 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
+const MAX_SERVERS: usize = 64;
+const MAX_BUNDLES: usize = 128;
+const MAX_NAME_CHARS: usize = 80;
+const MAX_DESC_CHARS: usize = 500;
+const MAX_COMMAND_CHARS: usize = 64;
+const MAX_ARGS: usize = 32;
+const MAX_ARG_CHARS: usize = 512;
+const MAX_URL_CHARS: usize = 2048;
+const MAX_SECRET_NAME_CHARS: usize = 96;
+const MAX_BUNDLE_PATH_CHARS: usize = 1024;
+const MAX_TOOLS: usize = 200;
+const MAX_TOOL_NAME_CHARS: usize = 96;
+const MAX_TOOL_DESC_CHARS: usize = 500;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+
+const RAW_SECRET_MARKERS: &[&str] = &[
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "nvapi-",
+    "xox",
+    "aiza",
+    "akia",
+    "sk-live-",
+    "sk_live_",
+    "sk_test_",
+    "pypi-",
+    "-----begin",
+];
+
+const SENSITIVE_KEY_SUBSTRINGS: &[&str] = &[
+    "token",
+    "secret",
+    "password",
+    "apikey",
+    "api_key",
+    "authorization",
+    "credential",
+    "privatekey",
+    "private_key",
+];
+
+#[derive(Default)]
+pub struct ExtensionsLock(Mutex<()>);
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTransport {
+    Stdio,
+    Https,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServer {
+    pub id: String,
+    pub name: String,
+    pub transport: McpTransport,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub secret_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolMeta {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BundleKind {
+    Plugin,
+    Skill,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginBundle {
+    pub id: String,
+    pub name: String,
+    pub kind: BundleKind,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub path: String,
+    pub manifest_file: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInspection {
+    pub id: String,
+    pub kind: BundleKind,
+    pub manifest_file: String,
+    pub manifest: Map<String, Value>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionsStore {
+    #[serde(default)]
+    servers: Vec<McpServer>,
+    #[serde(default)]
+    bundles: Vec<PluginBundle>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct RemoveResult {
+    pub removed: bool,
+}
+
+fn has_control_chars(value: &str) -> bool {
+    value.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{0080}'..='\u{009f}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+            )
+    })
+}
+
+fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                )
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+pub fn looks_like_raw_secret(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let compact: String = lower
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}'))
+        .collect();
+    if lower.contains("bearer ") || lower.contains("bearer\t") {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if prev_ok && bytes[i] == b's' && bytes[i + 1] == b'k' && matches!(bytes[i + 2], b'-' | b'_')
+        {
+            return true;
+        }
+    }
+    RAW_SECRET_MARKERS.iter().any(|m| compact.contains(m))
+}
+
+pub fn validate_extension_id(raw: &str, label: &str) -> Result<String, String> {
+    let id = raw.trim();
+    if id.is_empty() || id.len() > 64 {
+        return Err(format!("{label} must be 1-64 characters"));
+    }
+    let mut bytes = id.bytes();
+    let first = bytes.next().unwrap_or(0);
+    if !first.is_ascii_alphanumeric() {
+        return Err(format!("{label} must start with a letter or number"));
+    }
+    if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+        return Err(format!(
+            "{label} may only contain letters, numbers, '.', '_', and '-'"
+        ));
+    }
+    Ok(id.to_string())
+}
+
+fn validate_text(raw: &str, label: &str, max_chars: usize) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("Enter {label}"));
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(format!("{label} must be {max_chars} characters or fewer"));
+    }
+    if has_control_chars(trimmed) {
+        return Err(format!("{label} must not contain control characters"));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_mcp_command(raw: &str) -> Result<String, String> {
+    let cmd = validate_text(raw, "a command binary name", MAX_COMMAND_CHARS)?;
+    let mut bytes = cmd.bytes();
+    let first = bytes.next().unwrap_or(0);
+    if !first.is_ascii_alphanumeric()
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return Err(
+            "Command must be a binary name only (no paths, whitespace, or shell characters)".into(),
+        );
+    }
+    Ok(cmd)
+}
+
+pub fn validate_mcp_args(args: Vec<String>) -> Result<Vec<String>, String> {
+    if args.len() > MAX_ARGS {
+        return Err(format!("Use {MAX_ARGS} arguments or fewer"));
+    }
+    for arg in &args {
+        if arg.chars().count() > MAX_ARG_CHARS {
+            return Err(format!(
+                "Each argument must be {MAX_ARG_CHARS} characters or fewer"
+            ));
+        }
+        if has_control_chars(arg) {
+            return Err("Arguments must not contain control characters".into());
+        }
+    }
+    Ok(args)
+}
+
+pub fn validate_mcp_url(raw: &str) -> Result<String, String> {
+    let trimmed = validate_text(raw, "a server URL", MAX_URL_CHARS)?;
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("Server URL must not contain spaces".into());
+    }
+    if looks_like_raw_secret(&trimmed) {
+        return Err(
+            "Do not put raw API keys or tokens in the server URL; reference a Vault key instead"
+                .into(),
+        );
+    }
+    validate_base_url(&trimmed)
+}
+
+pub fn validate_secret_name(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(s) = raw else { return Ok(None) };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_SECRET_NAME_CHARS {
+        return Err(format!(
+            "Secret reference must be {MAX_SECRET_NAME_CHARS} characters or fewer"
+        ));
+    }
+    let mut bytes = trimmed.bytes();
+    let first = bytes.next().unwrap_or(0);
+    if !first.is_ascii_alphanumeric()
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("Secret reference must be a Vault key name (letters, numbers, ., _, -)".into());
+    }
+    if looks_like_raw_secret(trimmed) {
+        return Err(
+            "Do not paste a raw API key or token; save it in Vault and reference the key name"
+                .into(),
+        );
+    }
+    if !trimmed.contains('_') && !trimmed.contains('.') {
+        return Err("Vault key names must contain '_' or '.' (e.g. mcp_github_token)".into());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn store_path() -> Result<PathBuf, String> {
+    Ok(hive_root()?.join("extensions.json"))
+}
+
+pub(crate) fn format_session_context_from_store(
+    servers: &[McpServer],
+    bundles: &[PluginBundle],
+    max_bytes: usize,
+) -> Option<String> {
+    if max_bytes == 0 {
+        return None;
+    }
+    let active_servers: Vec<&McpServer> = servers.iter().filter(|s| s.enabled).collect();
+    let active_bundles: Vec<&PluginBundle> = bundles.iter().filter(|b| b.enabled).collect();
+    if active_servers.is_empty() && active_bundles.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("[Active KOVA extensions]".to_string());
+    if !active_servers.is_empty() {
+        lines.push("MCP servers:".to_string());
+        for s in active_servers {
+            let transport = match s.transport {
+                McpTransport::Stdio => "stdio",
+                McpTransport::Https => "https",
+            };
+            let safe_name = if looks_like_raw_secret(&s.name) {
+                "[REDACTED]".to_string()
+            } else {
+                sanitize_single_line(&s.name, 64)
+            };
+            // Intentionally omits args, URLs, and secret_name references.
+            lines.push(format!("- {} ({}, {})", s.id, safe_name, transport));
+        }
+    }
+    if !active_bundles.is_empty() {
+        lines.push("Plugins & skills:".to_string());
+        for b in active_bundles {
+            let kind = match b.kind {
+                BundleKind::Plugin => "plugin",
+                BundleKind::Skill => "skill",
+            };
+            let safe_name = if looks_like_raw_secret(&b.name) {
+                "[REDACTED]".to_string()
+            } else {
+                sanitize_single_line(&b.name, 64)
+            };
+            let ver = b
+                .version
+                .as_deref()
+                .map(|v| format!(" v{}", sanitize_single_line(v, 24)))
+                .unwrap_or_default();
+            let desc = if b.description.is_empty() {
+                String::new()
+            } else if looks_like_raw_secret(&b.description) {
+                " — [REDACTED]".to_string()
+            } else {
+                format!(" — {}", sanitize_single_line(&b.description, 120))
+            };
+            lines.push(format!("- {} ({}{}): {}{}", b.id, kind, ver, safe_name, desc));
+        }
+    }
+    let joined = lines.join("\n");
+    if joined.len() <= max_bytes {
+        return Some(joined);
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !joined.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Some(joined[..cut].to_string())
+}
+
+/// Builds a bounded, redacted summary of enabled MCP servers, plugins, and skills
+/// for binding into active Kova Work prompts.
+pub(crate) fn build_session_extensions_context(max_bytes: usize) -> Option<String> {
+    let path = store_path().ok()?;
+    let store = read_store_at(&path).ok()?;
+    format_session_context_from_store(&store.servers, &store.bundles, max_bytes)
+}
+
+fn read_store_at(path: &Path) -> Result<ExtensionsStore, String> {
+    let val = read_json_capped(path, MAX_STORE_BYTES, json!({ "servers": [], "bundles": [] }))?;
+    serde_json::from_value(val).map_err(|e| format!("Invalid extensions store: {e}"))
+}
+
+fn write_store_at(path: &Path, store: &ExtensionsStore) -> Result<(), String> {
+    let val = serde_json::to_value(store).map_err(|e| format!("Serialize error: {e}"))?;
+    write_json_atomic(path, &val, MAX_STORE_BYTES)
+}
+
+fn redact_value(key: &str, value: Value) -> Value {
+    let lower_key = key.to_ascii_lowercase();
+    if SENSITIVE_KEY_SUBSTRINGS
+        .iter()
+        .any(|sub| lower_key.contains(sub))
+    {
+        return Value::String("[REDACTED]".into());
+    }
+    match value {
+        Value::String(s) if looks_like_raw_secret(&s) => Value::String("[REDACTED]".into()),
+        Value::Array(arr) => Value::Array(arr.into_iter().map(|v| redact_value("", v)).collect()),
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                let redacted = redact_value(&k, v);
+                out.insert(k, redacted);
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+fn slug_from_text(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "extension".into()
+    } else {
+        out
+    }
+}
+
+fn parse_skill_frontmatter(md: &str) -> (String, String, Option<String>) {
+    let mut name = String::new();
+    let mut desc = String::new();
+    let mut version = None;
+    let body = md.trim_start();
+    if let Some(rest) = body.strip_prefix("---") {
+        if let Some(end) = rest.find("\n---") {
+            for line in rest[..end].lines() {
+                let trimmed = line.trim();
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim().trim_matches('"').trim_matches('\'');
+                    match key.as_str() {
+                        "name" if !val.is_empty() => name = sanitize_single_line(val, MAX_NAME_CHARS),
+                        "description" if !val.is_empty() => {
+                            desc = sanitize_single_line(val, MAX_DESC_CHARS)
+                        }
+                        "version" if !val.is_empty() => {
+                            version = Some(sanitize_single_line(val, 64))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if name.is_empty() {
+        for line in md.lines() {
+            if let Some(h) = line.trim().strip_prefix("# ") {
+                name = sanitize_single_line(h, MAX_NAME_CHARS);
+                break;
+            }
+        }
+    }
+    (name, desc, version)
+}
+
+fn read_bounded_file(path: &Path) -> Result<String, String> {
+    let file = File::open(path).map_err(|e| format!("Failed opening manifest: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed stating manifest: {e}"))?;
+    if !meta.is_file() {
+        return Err("Manifest must be a regular file".into());
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading manifest: {e}"))?;
+    if buf.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("Manifest exceeds 128 KB size limit".into());
+    }
+    String::from_utf8(buf).map_err(|_| "Manifest must be valid UTF-8".into())
+}
+
+/// Canonicalizes a local bundle path and validates that `plugin.json` or `SKILL.md`
+/// resolves strictly inside the bundle directory (blocking `..` and symlink escapes).
+pub fn inspect_bundle_path(raw: &str) -> Result<(PluginBundle, PluginInspection), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_BUNDLE_PATH_CHARS {
+        return Err("Enter a valid local bundle path (1-1024 chars)".into());
+    }
+    if has_control_chars(trimmed) {
+        return Err("Bundle path must not contain control characters".into());
+    }
+    let candidate = Path::new(trimmed);
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Parent-directory traversal ('..') is not allowed in bundle paths".into());
+    }
+    let canonical_dir = fs::canonicalize(candidate)
+        .map_err(|e| format!("Bundle directory not accessible: {e}"))?;
+    if !canonical_dir.is_dir() {
+        return Err("Bundle path must point to a directory".into());
+    }
+
+    let plugin_path = canonical_dir.join("plugin.json");
+    let skill_path = canonical_dir.join("SKILL.md");
+    let (kind, manifest_name, raw_manifest_path) = if plugin_path.exists() {
+        (BundleKind::Plugin, "plugin.json", plugin_path)
+    } else if skill_path.exists() {
+        (BundleKind::Skill, "SKILL.md", skill_path)
+    } else {
+        return Err("Bundle directory must contain plugin.json or SKILL.md".into());
+    };
+
+    // Symlink-escape check: canonical manifest file MUST remain inside canonical_dir.
+    let canonical_manifest = fs::canonicalize(&raw_manifest_path)
+        .map_err(|e| format!("Manifest path not accessible: {e}"))?;
+    if !canonical_manifest.starts_with(&canonical_dir) {
+        return Err("Manifest symlink escapes the bundle directory".into());
+    }
+
+    let content = read_bounded_file(&canonical_manifest)?;
+    let dir_name = canonical_dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "extension".into());
+
+    let (id, name, version, description, manifest_map) = match kind {
+        BundleKind::Plugin => {
+            let parsed: Value = serde_json::from_str(&content)
+                .map_err(|e| format!("Invalid plugin.json: {e}"))?;
+            let Some(obj) = parsed.as_object() else {
+                return Err("plugin.json must be a JSON object".into());
+            };
+            let raw_name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&dir_name);
+            let name = sanitize_single_line(raw_name, MAX_NAME_CHARS);
+            let name = if name.is_empty() {
+                sanitize_single_line(&dir_name, MAX_NAME_CHARS)
+            } else {
+                name
+            };
+            let raw_id = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| slug_from_text(&name));
+            let id = validate_extension_id(&raw_id, "Plugin ID")?;
+            let version = obj
+                .get("version")
+                .and_then(Value::as_str)
+                .map(|s| sanitize_single_line(s, 64))
+                .filter(|s| !s.is_empty());
+            let description = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(|s| sanitize_single_line(s, MAX_DESC_CHARS))
+                .unwrap_or_default();
+            let mut redacted = Map::new();
+            for (k, v) in obj {
+                redacted.insert(k.clone(), redact_value(k, v.clone()));
+            }
+            (id, name, version, description, redacted)
+        }
+        BundleKind::Skill => {
+            let (parsed_name, desc, version) = parse_skill_frontmatter(&content);
+            let name = if parsed_name.is_empty() {
+                sanitize_single_line(&dir_name, MAX_NAME_CHARS)
+            } else {
+                parsed_name
+            };
+            let id = validate_extension_id(&slug_from_text(&name), "Skill ID")?;
+            let preview: String = content.chars().take(1200).collect();
+            let safe_preview = if looks_like_raw_secret(&preview) {
+                "[REDACTED — manifest contains secret-like text]".to_string()
+            } else {
+                preview
+            };
+            let mut map = Map::new();
+            map.insert("name".into(), Value::String(name.clone()));
+            if let Some(ref v) = version {
+                map.insert("version".into(), Value::String(v.clone()));
+            }
+            if !desc.is_empty() {
+                map.insert("description".into(), Value::String(desc.clone()));
+            }
+            map.insert("preview".into(), Value::String(safe_preview));
+            (id, name, version, desc, map)
+        }
+    };
+
+    let bundle = PluginBundle {
+        id: id.clone(),
+        name,
+        kind,
+        version,
+        description,
+        enabled: true,
+        path: canonical_dir.to_string_lossy().to_string(),
+        manifest_file: manifest_name.into(),
+    };
+    let inspection = PluginInspection {
+        id,
+        kind,
+        manifest_file: manifest_name.into(),
+        manifest: manifest_map,
+    };
+    Ok((bundle, inspection))
+}
+
+fn parse_tools_json(val: &Value) -> Vec<McpToolMeta> {
+    let items = val
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .or_else(|| val.get("tools"))
+        .and_then(Value::as_array);
+    let Some(arr) = items else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(name_raw) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = sanitize_single_line(name_raw, MAX_TOOL_NAME_CHARS);
+        if name.is_empty() {
+            continue;
+        }
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|d| sanitize_single_line(d, MAX_TOOL_DESC_CHARS))
+            .unwrap_or_default();
+        out.push(McpToolMeta { name, description });
+        if out.len() >= MAX_TOOLS {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
+    let cmd = server
+        .command
+        .as_deref()
+        .ok_or_else(|| "stdio server is missing a command".to_string())?;
+    let cmd = validate_mcp_command(cmd)?;
+    let args = validate_mcp_args(server.args.clone())?;
+    let mut command = Command::new(&cmd);
+    command
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(ref secret_name) = server.secret_name {
+        if let Some(val) = read_secret_internal(secret_name) {
+            // Pass Vault secret via environment only, never in argv.
+            command.env("KOVA_MCP_SECRET", val);
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Failed spawning MCP server '{cmd}': {e}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed opening MCP stdin".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed opening MCP stdout".to_string())?;
+
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
+        }
+    });
+    let list_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    });
+    let _ = writeln!(stdin, "{init_req}");
+    let _ = writeln!(stdin, "{list_req}");
+    let _ = stdin.flush();
+    drop(stdin);
+
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let mut tools = Vec::new();
+    while Instant::now() < deadline {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                    if val.get("id").and_then(Value::as_i64) == Some(2) {
+                        tools = parse_tools_json(&val);
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(tools)
+}
+
+fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
+    let url = server
+        .url
+        .as_deref()
+        .ok_or_else(|| "https server is missing a URL".to_string())?;
+    let url = validate_mcp_url(url)?;
+    let is_http = url.starts_with("http://");
+    let mut cfg = String::new();
+    cfg.push_str("silent\nshow-error\n");
+    cfg.push_str(&format!("max-time = {}\n", PROBE_TIMEOUT.as_secs()));
+    cfg.push_str("max-redirs = 0\n");
+    if is_http {
+        cfg.push_str("proto = \"=http\"\n");
+        cfg.push_str("noproxy = \"127.0.0.1,localhost,::1\"\n");
+    } else {
+        cfg.push_str("proto = \"=https\"\n");
+        cfg.push_str("tlsv1.2\n");
+    }
+    cfg.push_str("request = \"POST\"\n");
+    cfg.push_str("header = \"Content-Type: application/json\"\n");
+    cfg.push_str("header = \"Accept: application/json\"\n");
+    if let Some(ref secret_name) = server.secret_name {
+        if let Some(val) = read_secret_internal(secret_name) {
+            if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+                return Err("Vault secret contains invalid header characters".into());
+            }
+            let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
+            cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
+        }
+    }
+    let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
+    cfg.push_str(&format!("url = \"{safe_url}\"\n"));
+
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {}
+    })
+    .to_string();
+
+    let mut child = Command::new("curl")
+        .args(["--config", "-", "--data-binary", &payload])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed invoking curl for MCP probe: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(cfg.as_bytes())
+            .map_err(|e| format!("Failed writing curl config: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("MCP probe failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "MCP HTTPS endpoint returned an error".into()
+        } else {
+            err.chars().take(240).collect()
+        });
+    }
+    let val: Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid MCP JSON: {e}"))?;
+    Ok(parse_tools_json(&val))
+}
+
+fn format_mcp_call_result(val: &Value) -> Result<String, String> {
+    if let Some(err) = val.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("MCP tool call error");
+        return Err(msg.to_string());
+    }
+    let result = val.get("result").unwrap_or(val);
+    if let Some(parts) = result.get("content").and_then(Value::as_array) {
+        let mut texts = Vec::new();
+        for p in parts {
+            if let Some(t) = p.get("text").and_then(Value::as_str) {
+                texts.push(t.to_string());
+            }
+        }
+        if !texts.is_empty() {
+            return Ok(texts.join("\n"));
+        }
+    }
+    serde_json::to_string_pretty(result).map_err(|e| format!("Format error: {e}"))
+}
+
+/// Calls a tool on an enabled MCP server (stdio or HTTPS/loopback HTTP).
+/// Secret values are resolved strictly in-process and passed via env / stdin header config.
+pub(crate) fn call_enabled_mcp_tool(
+    server_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<String, String> {
+    let sid = validate_extension_id(server_id, "Server ID")?;
+    let tname = validate_text(tool_name, "a tool name", MAX_TOOL_NAME_CHARS)?;
+    let store = read_store_at(&store_path()?)?;
+    let server = store
+        .servers
+        .into_iter()
+        .find(|s| s.id == sid)
+        .ok_or_else(|| format!("Unknown MCP server: {sid}"))?;
+    if !server.enabled {
+        return Err(format!("MCP server '{sid}' is disabled"));
+    }
+    let secret = server.secret_name.as_deref().and_then(read_secret_internal);
+    let raw_out = match server.transport {
+        McpTransport::Stdio => {
+            let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
+            let args = validate_mcp_args(server.args.clone())?;
+            let mut command = Command::new(&cmd);
+            command
+                .args(&args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            if let Some(ref s) = secret {
+                command.env("KOVA_MCP_SECRET", s);
+            }
+            let mut child = command
+                .spawn()
+                .map_err(|e| format!("Failed spawning MCP server '{cmd}': {e}"))?;
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "Failed opening MCP stdin".to_string())?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Failed opening MCP stdout".to_string())?;
+            let init_req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
+                }
+            });
+            let call_req = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": tname, "arguments": arguments }
+            });
+            let _ = writeln!(stdin, "{init_req}");
+            let _ = writeln!(stdin, "{call_req}");
+            let _ = stdin.flush();
+            drop(stdin);
+
+            let deadline = Instant::now() + PROBE_TIMEOUT;
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let mut matched: Option<Value> = None;
+            while Instant::now() < deadline {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                            if val.get("id").and_then(Value::as_i64) == Some(2) {
+                                matched = Some(val);
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            let val = matched.ok_or_else(|| format!("MCP server '{sid}' timed out calling '{tname}'"))?;
+            format_mcp_call_result(&val)?
+        }
+        McpTransport::Https => {
+            let url = validate_mcp_url(server.url.as_deref().unwrap_or(""))?;
+            let is_http = url.starts_with("http://");
+            let mut cfg = String::new();
+            cfg.push_str("silent\nshow-error\n");
+            cfg.push_str(&format!("max-time = {}\n", PROBE_TIMEOUT.as_secs()));
+            cfg.push_str("max-redirs = 0\n");
+            if is_http {
+                cfg.push_str("proto = \"=http\"\nnoproxy = \"127.0.0.1,localhost,::1\"\n");
+            } else {
+                cfg.push_str("proto = \"=https\"\ntlsv1.2\n");
+            }
+            cfg.push_str("request = \"POST\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n");
+            if let Some(ref val) = secret {
+                if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+                    return Err("Vault secret contains invalid header characters".into());
+                }
+                let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
+                cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
+            }
+            let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
+            cfg.push_str(&format!("url = \"{safe_url}\"\n"));
+            let payload = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tname, "arguments": arguments }
+            })
+            .to_string();
+            let mut child = Command::new("curl")
+                .args(["--config", "-", "--data-binary", &payload])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed invoking curl for MCP call: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(cfg.as_bytes())
+                    .map_err(|e| format!("Failed writing curl config: {e}"))?;
+            }
+            let out = child
+                .wait_with_output()
+                .map_err(|e| format!("MCP call failed: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let scrubbed = secret
+                    .as_deref()
+                    .map(|s| err.replace(s, "[REDACTED]"))
+                    .unwrap_or(err);
+                return Err(if scrubbed.is_empty() {
+                    "MCP HTTPS call failed".into()
+                } else {
+                    scrubbed
+                });
+            }
+            let val: Value =
+                serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid MCP JSON: {e}"))?;
+            format_mcp_call_result(&val)?
+        }
+    };
+    Ok(secret
+        .as_deref()
+        .map(|s| raw_out.replace(s, "[REDACTED]"))
+        .unwrap_or(raw_out))
+}
+
+// ---------------------------------------------------------------------------
+// Tauri IPC commands (exact camelCase payloads matching PR #266)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn mcp_server_list(lock: State<'_, ExtensionsLock>) -> Result<Vec<McpServer>, String> {
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    Ok(read_store_at(&store_path()?)?.servers)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn mcp_server_add(
+    lock: State<'_, ExtensionsLock>,
+    id: String,
+    name: String,
+    transport: McpTransport,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    url: Option<String>,
+    secret_name: Option<String>,
+) -> Result<McpServer, String> {
+    let id = validate_extension_id(&id, "Server ID")?;
+    let name = validate_text(&name, "a server name", MAX_NAME_CHARS)?;
+    let secret_name = validate_secret_name(secret_name)?;
+    let server = match transport {
+        McpTransport::Stdio => {
+            let cmd = validate_mcp_command(command.as_deref().unwrap_or(""))?;
+            let clean_args = validate_mcp_args(args.unwrap_or_default())?;
+            McpServer {
+                id,
+                name,
+                transport,
+                command: Some(cmd),
+                args: clean_args,
+                url: None,
+                secret_name,
+                enabled: true,
+            }
+        }
+        McpTransport::Https => {
+            if command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+                return Err("HTTPS servers use a URL, not a command".into());
+            }
+            let clean_url = validate_mcp_url(url.as_deref().unwrap_or(""))?;
+            McpServer {
+                id,
+                name,
+                transport,
+                command: None,
+                args: Vec::new(),
+                url: Some(clean_url),
+                secret_name,
+                enabled: true,
+            }
+        }
+    };
+
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    let path = store_path()?;
+    let mut store = read_store_at(&path)?;
+    if let Some(pos) = store.servers.iter().position(|s| s.id == server.id) {
+        store.servers[pos] = server.clone();
+    } else {
+        if store.servers.len() >= MAX_SERVERS {
+            return Err(format!("Maximum of {MAX_SERVERS} MCP servers reached"));
+        }
+        store.servers.push(server.clone());
+    }
+    write_store_at(&path, &store)?;
+    Ok(server)
+}
+
+#[tauri::command]
+pub fn mcp_server_set_enabled(
+    lock: State<'_, ExtensionsLock>,
+    id: String,
+    enabled: bool,
+) -> Result<McpServer, String> {
+    let id = validate_extension_id(&id, "Server ID")?;
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    let path = store_path()?;
+    let mut store = read_store_at(&path)?;
+    let Some(server) = store.servers.iter_mut().find(|s| s.id == id) else {
+        return Err(format!("Unknown MCP server: {id}"));
+    };
+    server.enabled = enabled;
+    let updated = server.clone();
+    write_store_at(&path, &store)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn mcp_server_remove(
+    lock: State<'_, ExtensionsLock>,
+    id: String,
+) -> Result<RemoveResult, String> {
+    let id = validate_extension_id(&id, "Server ID")?;
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    let path = store_path()?;
+    let mut store = read_store_at(&path)?;
+    let before = store.servers.len();
+    store.servers.retain(|s| s.id != id);
+    let removed = store.servers.len() != before;
+    if removed {
+        write_store_at(&path, &store)?;
+    }
+    Ok(RemoveResult { removed })
+}
+
+#[tauri::command]
+pub fn mcp_server_tools(
+    lock: State<'_, ExtensionsLock>,
+    id: String,
+) -> Result<Vec<McpToolMeta>, String> {
+    let id = validate_extension_id(&id, "Server ID")?;
+    let server = {
+        let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+        let store = read_store_at(&store_path()?)?;
+        store
+            .servers
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| format!("Unknown MCP server: {id}"))?
+    };
+    if !server.enabled {
+        return Ok(Vec::new());
+    }
+    match server.transport {
+        McpTransport::Stdio => probe_stdio_tools(&server),
+        McpTransport::Https => probe_https_tools(&server),
+    }
+}
+
+#[tauri::command]
+pub fn plugin_bundle_list(lock: State<'_, ExtensionsLock>) -> Result<Vec<PluginBundle>, String> {
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    Ok(read_store_at(&store_path()?)?.bundles)
+}
+
+#[tauri::command]
+pub fn plugin_bundle_inspect(path: String) -> Result<PluginInspection, String> {
+    let (_bundle, inspection) = inspect_bundle_path(&path)?;
+    Ok(inspection)
+}
+
+#[tauri::command]
+pub fn plugin_bundle_add(
+    lock: State<'_, ExtensionsLock>,
+    path: String,
+) -> Result<PluginBundle, String> {
+    let (bundle, _inspection) = inspect_bundle_path(&path)?;
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    let store_file = store_path()?;
+    let mut store = read_store_at(&store_file)?;
+    if let Some(pos) = store.bundles.iter().position(|b| b.id == bundle.id) {
+        store.bundles[pos] = bundle.clone();
+    } else {
+        if store.bundles.len() >= MAX_BUNDLES {
+            return Err(format!("Maximum of {MAX_BUNDLES} bundles reached"));
+        }
+        store.bundles.push(bundle.clone());
+    }
+    write_store_at(&store_file, &store)?;
+    Ok(bundle)
+}
+
+#[tauri::command]
+pub fn plugin_bundle_set_enabled(
+    lock: State<'_, ExtensionsLock>,
+    id: String,
+    enabled: bool,
+) -> Result<PluginBundle, String> {
+    let id = validate_extension_id(&id, "Bundle ID")?;
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    let store_file = store_path()?;
+    let mut store = read_store_at(&store_file)?;
+    let Some(bundle) = store.bundles.iter_mut().find(|b| b.id == id) else {
+        return Err(format!("Unknown bundle: {id}"));
+    };
+    bundle.enabled = enabled;
+    let updated = bundle.clone();
+    write_store_at(&store_file, &store)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn plugin_bundle_remove(
+    lock: State<'_, ExtensionsLock>,
+    id: String,
+) -> Result<RemoveResult, String> {
+    let id = validate_extension_id(&id, "Bundle ID")?;
+    let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
+    let store_file = store_path()?;
+    let mut store = read_store_at(&store_file)?;
+    let before = store.bundles.len();
+    store.bundles.retain(|b| b.id != id);
+    let removed = store.bundles.len() != before;
+    if removed {
+        write_store_at(&store_file, &store)?;
+    }
+    Ok(RemoveResult { removed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kova-ext-test-{tag}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn command_validation_blocks_paths_and_shell_chars() {
+        assert_eq!(validate_mcp_command("npx").unwrap(), "npx");
+        assert_eq!(validate_mcp_command("ox-ctx").unwrap(), "ox-ctx");
+        for bad in ["../bin/sh", "/usr/bin/node", "node;id", "npx && whoami", "cmd|cat", ""] {
+            assert!(validate_mcp_command(bad).is_err(), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn url_and_secret_validation_reject_raw_secrets_and_remote_http() {
+        assert!(validate_mcp_url("https://mcp.example.com/rpc").is_ok());
+        assert!(validate_mcp_url("http://127.0.0.1:8787/mcp").is_ok());
+        assert!(validate_mcp_url("http://evil.example.com/mcp").is_err());
+        assert!(validate_mcp_url("https://user:pass@mcp.example.com").is_err());
+        assert!(validate_mcp_url("https://mcp.example.com/?key=sk-123456").is_err());
+
+        assert_eq!(validate_secret_name(Some("mcp_github_token".into())).unwrap(), Some("mcp_github_token".into()));
+        assert!(validate_secret_name(Some("sk-ant-api03-secret".into())).is_err());
+        assert!(validate_secret_name(Some("ghp_1234567890".into())).is_err());
+        assert!(validate_secret_name(Some("noseparator".into())).is_err());
+    }
+
+    #[test]
+    fn bundle_inspection_blocks_traversal_and_redacts_manifest_secrets() {
+        let dir = temp_dir("plugin");
+        let manifest = json!({
+            "id": "demo-plugin",
+            "name": "Demo Plugin",
+            "version": "1.0.0",
+            "description": "Safe read-only helper",
+            "apiKey": "should-not-leak",
+            "note": "contains ghp_secretvalue123"
+        });
+        fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+
+        let (bundle, insp) = inspect_bundle_path(&dir.to_string_lossy()).unwrap();
+        assert_eq!(bundle.id, "demo-plugin");
+        assert_eq!(bundle.kind, BundleKind::Plugin);
+        assert_eq!(insp.manifest.get("apiKey").and_then(Value::as_str), Some("[REDACTED]"));
+        assert_eq!(insp.manifest.get("note").and_then(Value::as_str), Some("[REDACTED]"));
+
+        assert!(inspect_bundle_path(&format!("{}/../other", dir.display())).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skill_bundle_parses_frontmatter_and_rejects_missing_manifest() {
+        let dir = temp_dir("skill");
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: Clean Diff\nversion: 0.2.0\ndescription: Reviews git diffs cleanly\n---\n# Clean Diff\n",
+        )
+        .unwrap();
+        let (bundle, insp) = inspect_bundle_path(&dir.to_string_lossy()).unwrap();
+        assert_eq!(bundle.kind, BundleKind::Skill);
+        assert_eq!(bundle.id, "clean-diff");
+        assert_eq!(bundle.version.as_deref(), Some("0.2.0"));
+        assert_eq!(insp.manifest_file, "SKILL.md");
+
+        let empty = temp_dir("empty");
+        assert!(inspect_bundle_path(&empty.to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_inspection_blocks_symlink_escape() {
+        use std::os::unix::fs::symlink;
+        let bundle_dir = temp_dir("sym-bundle");
+        let outside = temp_dir("sym-outside");
+        fs::write(outside.join("plugin.json"), r#"{"name":"escaped"}"#).unwrap();
+        symlink(outside.join("plugin.json"), bundle_dir.join("plugin.json")).unwrap();
+
+        let err = inspect_bundle_path(&bundle_dir.to_string_lossy()).unwrap_err();
+        assert!(err.contains("escape"), "unexpected error: {err}");
+
+        let _ = fs::remove_dir_all(&bundle_dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn session_context_binds_enabled_only_redacts_secrets_and_caps_bytes() {
+        let servers = vec![
+            McpServer {
+                id: "ctx".into(),
+                name: "Context Server".into(),
+                transport: McpTransport::Stdio,
+                command: Some("ox-ctx".into()),
+                args: vec!["--secret-arg".into(), "super_internal_arg".into()],
+                url: None,
+                secret_name: Some("mcp_ctx_token".into()),
+                enabled: true,
+            },
+            McpServer {
+                id: "off".into(),
+                name: "Disabled Server".into(),
+                transport: McpTransport::Https,
+                command: None,
+                args: Vec::new(),
+                url: Some("https://mcp.example.com".into()),
+                secret_name: None,
+                enabled: false,
+            },
+        ];
+        let bundles = vec![
+            PluginBundle {
+                id: "diff-skill".into(),
+                name: "Diff Helper".into(),
+                kind: BundleKind::Skill,
+                version: Some("1.0.0".into()),
+                description: "Contains ghp_leakyvalue999".into(),
+                enabled: true,
+                path: "/safe/diff-skill".into(),
+                manifest_file: "SKILL.md".into(),
+            },
+            PluginBundle {
+                id: "off-plugin".into(),
+                name: "Off Plugin".into(),
+                kind: BundleKind::Plugin,
+                version: None,
+                description: "Should not appear".into(),
+                enabled: false,
+                path: "/safe/off".into(),
+                manifest_file: "plugin.json".into(),
+            },
+        ];
+
+        assert!(format_session_context_from_store(&[], &[], 2048).is_none());
+        let ctx = format_session_context_from_store(&servers, &bundles, 2048).unwrap();
+        assert!(ctx.contains("ctx (Context Server, stdio)"));
+        assert!(!ctx.contains("Disabled Server"));
+        assert!(!ctx.contains("Off Plugin"));
+        assert!(!ctx.contains("mcp_ctx_token"));
+        assert!(!ctx.contains("super_internal_arg"));
+        assert!(!ctx.contains("ghp_leakyvalue999"));
+        assert!(ctx.contains("[REDACTED]"));
+
+        let capped = format_session_context_from_store(&servers, &bundles, 48).unwrap();
+        assert!(capped.len() <= 48);
+    }
+}

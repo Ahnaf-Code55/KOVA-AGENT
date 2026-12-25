@@ -1,6 +1,13 @@
 export const SWARM_EVENT_KINDS = ['spawn', 'lease', 'handoff', 'breaker', 'done'] as const;
 export type SwarmEventKind = (typeof SWARM_EVENT_KINDS)[number];
 
+export const SWARM_ZOOM_LEVELS = [0.75, 1, 1.25, 1.5] as const;
+
+export function clampSwarmZoom(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(1.5, Math.max(0.75, Math.round(value * 100) / 100));
+}
+
 export type SwarmEvent = {
   seq: number;
   ts: number;
