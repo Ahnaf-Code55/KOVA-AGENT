@@ -110,6 +110,24 @@ test('eval guards and formatters handle valid payloads and deltas', () => {
     cachedCallMs: 2,
     secondCallWasCached: true,
     trimSavedPct: 35,
+    outlineBytes: 1024,
+    outlineSavedPct: 75,
+    outlineFirstCallMs: 9,
+    outlineCachedCallMs: 0,
+    outlineSecondCallWasCached: true,
+    discoveredContextFiles: 1,
+  }), true);
+
+  // Pre-#197 shape without the outline cache fields stays accepted
+  // (fields are optional for backward compatibility — see #217 resolution).
+  assert.equal(isContextBenchmark({
+    repoCwd: '/repo',
+    filesScanned: 50,
+    repoMapBytes: 4096,
+    firstCallMs: 80,
+    cachedCallMs: 2,
+    secondCallWasCached: true,
+    trimSavedPct: 35,
   }), true);
 
   assert.equal(formatDelta(5.5, '%'), '+5.5%');
@@ -287,4 +305,26 @@ test('job guards validate worker job payloads and parse job list results', () =>
   const single = parseWorkerJob(validJob);
   assert.deepEqual(single, validJob);
   assert.throws(() => parseWorkerJob({ ...validJob, maxRetries: -1 }), /Malformed worker job/);
+});
+
+test('context benchmark accepts optional outline cache timings (#197)', () => {
+  const base = {
+    repoCwd: '/repo',
+    filesScanned: 20,
+    repoMapBytes: 4096,
+    firstCallMs: 50,
+    cachedCallMs: 8,
+    secondCallWasCached: true,
+    trimSavedPct: 81.2,
+  };
+  assert.equal(isContextBenchmark(base), true);
+  assert.equal(isContextBenchmark({
+    ...base,
+    outlineFirstCallMs: 12,
+    outlineCachedCallMs: 2,
+    outlineSecondCallWasCached: true,
+    outlineBytes: 3509,
+    outlineSavedPct: 94.3,
+  }), true);
+  assert.equal(isContextBenchmark({ ...base, outlineFirstCallMs: 'bad' }), false);
 });

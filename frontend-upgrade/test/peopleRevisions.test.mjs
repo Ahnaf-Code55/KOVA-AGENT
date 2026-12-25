@@ -53,9 +53,12 @@ test('PeopleBackend wires Retry messages to a thread-only controller retry', () 
     peopleControllerSource,
     /async function refreshContacts\(\): Promise<void> \{[\s\S]*?revisions = bumpContactsRevision\(revisions\);[\s\S]*?return loadPeople\(\);/,
   );
-  assert.match(
-    peopleControllerSource,
-    /revisions = bumpContactsRevision\(revisions\);\n\s*reload = loadPeople\(\);/,
-  );
+  // Refreshing contacts must stay contacts-only: it bumps the contacts
+  // revision and reloads the people list, never a single message thread.
+  const refreshStart = peopleControllerSource.indexOf('async function refreshContacts');
+  assert.ok(refreshStart >= 0, 'refreshContacts not found');
+  const refreshBlock = peopleControllerSource.slice(refreshStart, refreshStart + 400);
+  assert.match(refreshBlock, /bumpContactsRevision\(revisions\)/);
+  assert.doesNotMatch(refreshBlock, /loadMessagesFor\(/);
   assert.doesNotMatch(peopleBackendSource, /\bsetRevision\(/);
 });

@@ -1,0 +1,36 @@
+{
+  "issue": 199,
+  "pyOnly": true,
+  "startedAt": "2026-12-25T10:56:28.331Z",
+  "checks": [
+    {
+      "area": "199/python-lsp",
+      "check": "python tool actually ran (ruff or pyright on PATH)",
+      "pass": true,
+      "detail": "run=pyright skipped="
+    },
+    {
+      "area": "199/python-lsp",
+      "check": "broken.py syntax diagnostic reported with line number",
+      "pass": true,
+      "detail": "{\"file\":\"c:/Users/User/AppData/Local/Temp/kova-qa199-py-x45iIq/broken.py\",\"line\":1,\"column\":11,\"severity\":\"error\",\"message\":\"\\\"(\\\" was not closed\",\"source\":\"pyright\"}"
+    },
+    {
+      "area": "199/python-lsp",
+      "check": "undef.py undefined-name diagnostic reported",
+      "pass": true,
+      "detail": "{\"file\":\"c:/Users/User/AppData/Local/Temp/kova-qa199-py-x45iIq/undef.py\",\"line\":1,\"column\":5,\"severity\":\"error\",\"message\":\"\\\"totally_undefined_name_199\\\" is not defined\",\"source\":\"pyright\"}"
+    },
+    {
+      "area": "199/python-filters",
+      "check": "fileFilter=undef.py + severityFilter=error narrows to that file's errors",
+      "pass": true,
+      "detail": "count=1"
+    }
+  ],
+  "result": "PASS",
+  "pythonTool": "pyright",
+  "passed": 4,
+  "total": 4,
+  "finishedAt": "2026-12-25T10:56:32.257Z"
+}

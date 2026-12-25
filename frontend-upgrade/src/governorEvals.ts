@@ -81,6 +81,9 @@ export type ContextBenchmark = {
   outlineBytes?: number;
   outlineSavedPct?: number;
   discoveredContextFiles?: number;
+  outlineFirstCallMs?: number;
+  outlineCachedCallMs?: number;
+  outlineSecondCallWasCached?: boolean;
 };
 
 export type CandidateProbe = {
@@ -227,6 +230,9 @@ export function isContextBenchmark(value: unknown): value is ContextBenchmark {
   if (typeof b.cachedCallMs !== 'number' || !Number.isFinite(b.cachedCallMs)) return false;
   if (typeof b.secondCallWasCached !== 'boolean') return false;
   if (typeof b.trimSavedPct !== 'number' || !Number.isFinite(b.trimSavedPct)) return false;
+  if (b.outlineFirstCallMs !== undefined && (typeof b.outlineFirstCallMs !== 'number' || !Number.isFinite(b.outlineFirstCallMs))) return false;
+  if (b.outlineCachedCallMs !== undefined && (typeof b.outlineCachedCallMs !== 'number' || !Number.isFinite(b.outlineCachedCallMs))) return false;
+  if (b.outlineSecondCallWasCached !== undefined && typeof b.outlineSecondCallWasCached !== 'boolean') return false;
   if (b.outlineBytes !== undefined && (typeof b.outlineBytes !== 'number' || !Number.isFinite(b.outlineBytes))) return false;
   if (b.outlineSavedPct !== undefined && (typeof b.outlineSavedPct !== 'number' || !Number.isFinite(b.outlineSavedPct))) return false;
   if (b.discoveredContextFiles !== undefined && (typeof b.discoveredContextFiles !== 'number' || !Number.isFinite(b.discoveredContextFiles))) return false;

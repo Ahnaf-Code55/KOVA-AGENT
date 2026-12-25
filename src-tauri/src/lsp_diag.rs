@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MAX_DIAGNOSTICS: usize = 60;
@@ -142,11 +142,41 @@ fn run_tsc_diag(root: &Path) -> Option<(bool, Vec<LspDiagnostic>)> {
     } else {
         return None;
     };
-    let out = Command::new("npx")
-        .args(["--no-install", "tsc", "--noEmit"])
-        .current_dir(&project_dir)
-        .output()
-        .ok()?;
+    // Windows: `npx` is a .cmd/.ps1 shim that CreateProcess cannot spawn
+    // directly, so prefer the project's local TypeScript compiler via node,
+    // then fall back to npx.cmd / npx.
+    let tsc_js = project_dir
+        .join("node_modules")
+        .join("typescript")
+        .join("bin")
+        .join("tsc");
+    let out = if tsc_js.is_file() {
+        match Command::new("node")
+            .args([tsc_js.to_string_lossy().as_ref(), "--noEmit"])
+            .current_dir(&project_dir)
+            .output()
+        {
+            Ok(o) => o,
+            Err(_) => Command::new("npx.cmd")
+                .args(["--no-install", "tsc", "--noEmit"])
+                .current_dir(&project_dir)
+                .output()
+                .ok()?,
+        }
+    } else {
+        match Command::new("npx.cmd")
+            .args(["--no-install", "tsc", "--noEmit"])
+            .current_dir(&project_dir)
+            .output()
+        {
+            Ok(o) => o,
+            Err(_) => Command::new("npx")
+                .args(["--no-install", "tsc", "--noEmit"])
+                .current_dir(&project_dir)
+                .output()
+                .ok()?,
+        }
+    };
     let combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -372,6 +402,21 @@ pub fn harness_lsp_diagnostics(
             fs::canonicalize(raw.trim()).map_err(|e| format!("invalid repo_cwd: {e}"))?
         }
         _ => std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?,
+    };
+    // Windows: fs::canonicalize returns verbatim paths (`\\?\C:\...`) which
+    // break child tools that realpath their arguments (node/tsc dies with
+    // EISDIR on 'C:' and produces no diagnostics). Strip the prefix so
+    // subprocesses (cargo/node/ruff) receive ordinary absolute paths.
+    let root = {
+        let s = root.to_string_lossy();
+        let stripped = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s.to_string()
+        };
+        PathBuf::from(stripped)
     };
     if !root.is_dir() {
         return Err("repo_cwd is not a directory".to_string());
