@@ -823,6 +823,184 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
     Ok(parse_tools_json(&val))
 }
 
+fn format_mcp_call_result(val: &Value) -> Result<String, String> {
+    if let Some(err) = val.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("MCP tool call error");
+        return Err(msg.to_string());
+    }
+    let result = val.get("result").unwrap_or(val);
+    if let Some(parts) = result.get("content").and_then(Value::as_array) {
+        let mut texts = Vec::new();
+        for p in parts {
+            if let Some(t) = p.get("text").and_then(Value::as_str) {
+                texts.push(t.to_string());
+            }
+        }
+        if !texts.is_empty() {
+            return Ok(texts.join("\n"));
+        }
+    }
+    serde_json::to_string_pretty(result).map_err(|e| format!("Format error: {e}"))
+}
+
+/// Calls a tool on an enabled MCP server (stdio or HTTPS/loopback HTTP).
+/// Secret values are resolved strictly in-process and passed via env / stdin header config.
+pub(crate) fn call_enabled_mcp_tool(
+    server_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<String, String> {
+    let sid = validate_extension_id(server_id, "Server ID")?;
+    let tname = validate_text(tool_name, "a tool name", MAX_TOOL_NAME_CHARS)?;
+    let store = read_store_at(&store_path()?)?;
+    let server = store
+        .servers
+        .into_iter()
+        .find(|s| s.id == sid)
+        .ok_or_else(|| format!("Unknown MCP server: {sid}"))?;
+    if !server.enabled {
+        return Err(format!("MCP server '{sid}' is disabled"));
+    }
+    let secret = server.secret_name.as_deref().and_then(read_secret_internal);
+    let raw_out = match server.transport {
+        McpTransport::Stdio => {
+            let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
+            let args = validate_mcp_args(server.args.clone())?;
+            let mut command = Command::new(&cmd);
+            command
+                .args(&args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            if let Some(ref s) = secret {
+                command.env("KOVA_MCP_SECRET", s);
+            }
+            let mut child = command
+                .spawn()
+                .map_err(|e| format!("Failed spawning MCP server '{cmd}': {e}"))?;
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "Failed opening MCP stdin".to_string())?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Failed opening MCP stdout".to_string())?;
+            let init_req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
+                }
+            });
+            let call_req = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": tname, "arguments": arguments }
+            });
+            let _ = writeln!(stdin, "{init_req}");
+            let _ = writeln!(stdin, "{call_req}");
+            let _ = stdin.flush();
+            drop(stdin);
+
+            let deadline = Instant::now() + PROBE_TIMEOUT;
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let mut matched: Option<Value> = None;
+            while Instant::now() < deadline {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                            if val.get("id").and_then(Value::as_i64) == Some(2) {
+                                matched = Some(val);
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            let val = matched.ok_or_else(|| format!("MCP server '{sid}' timed out calling '{tname}'"))?;
+            format_mcp_call_result(&val)?
+        }
+        McpTransport::Https => {
+            let url = validate_mcp_url(server.url.as_deref().unwrap_or(""))?;
+            let is_http = url.starts_with("http://");
+            let mut cfg = String::new();
+            cfg.push_str("silent\nshow-error\n");
+            cfg.push_str(&format!("max-time = {}\n", PROBE_TIMEOUT.as_secs()));
+            cfg.push_str("max-redirs = 0\n");
+            if is_http {
+                cfg.push_str("proto = \"=http\"\nnoproxy = \"127.0.0.1,localhost,::1\"\n");
+            } else {
+                cfg.push_str("proto = \"=https\"\ntlsv1.2\n");
+            }
+            cfg.push_str("request = \"POST\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n");
+            if let Some(ref val) = secret {
+                if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+                    return Err("Vault secret contains invalid header characters".into());
+                }
+                let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
+                cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
+            }
+            let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
+            cfg.push_str(&format!("url = \"{safe_url}\"\n"));
+            let payload = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tname, "arguments": arguments }
+            })
+            .to_string();
+            let mut child = Command::new("curl")
+                .args(["--config", "-", "--data-binary", &payload])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed invoking curl for MCP call: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(cfg.as_bytes())
+                    .map_err(|e| format!("Failed writing curl config: {e}"))?;
+            }
+            let out = child
+                .wait_with_output()
+                .map_err(|e| format!("MCP call failed: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let scrubbed = secret
+                    .as_deref()
+                    .map(|s| err.replace(s, "[REDACTED]"))
+                    .unwrap_or(err);
+                return Err(if scrubbed.is_empty() {
+                    "MCP HTTPS call failed".into()
+                } else {
+                    scrubbed
+                });
+            }
+            let val: Value =
+                serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid MCP JSON: {e}"))?;
+            format_mcp_call_result(&val)?
+        }
+    };
+    Ok(secret
+        .as_deref()
+        .map(|s| raw_out.replace(s, "[REDACTED]"))
+        .unwrap_or(raw_out))
+}
+
 // ---------------------------------------------------------------------------
 // Tauri IPC commands (exact camelCase payloads matching PR #266)
 // ---------------------------------------------------------------------------

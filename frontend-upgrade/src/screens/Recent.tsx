@@ -19,7 +19,7 @@ const paths: Record<IconName, string> = {
   refresh: 'M20 7v5h-5 M4 17v-5h5 M5 9a8 8 0 0 1 14-2l1 5 M4 12l1 5a8 8 0 0 0 14-2',
 };
 function Glyph({ name }: { name: IconName }) {
-  return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+  return <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
 type Attachment = { id: string; name: string; url: string; image: boolean };

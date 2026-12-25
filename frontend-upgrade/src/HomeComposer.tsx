@@ -1,7 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { Attachment01Icon, Globe02Icon } from '@hugeicons/core-free-icons';
-import PromptBar from './components/PromptBar';
+import {
+  Attachment01Icon,
+  Calendar03Icon,
+  ChartLineData01Icon,
+  CodeIcon,
+  CommandIcon,
+  CpuIcon,
+  File02Icon,
+  GitBranchIcon,
+  Globe02Icon,
+  Layers01Icon,
+  PlugSocketIcon,
+  SparklesIcon,
+  Task01Icon,
+  UserGroupIcon,
+} from '@hugeicons/core-free-icons';
+import PromptBar, { type PromptBarCommand, type PromptBarSource } from './components/PromptBar';
+import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
 import { RELAY_MAX_BODY } from './relayChat';
 import {
@@ -35,19 +51,74 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => SpeechInput;
 };
 
-const commands = ['Recent', 'Tasks', 'AI Team', 'Live dashboard', 'Hide bot'];
-const commandName = (page: string) => '/' + page.toLowerCase().replaceAll(' ', '');
-const sources = [
-  { key: 'files', name: 'Text files', description: 'Add a text file to the draft', icon: Attachment01Icon, attach: true },
-  { key: 'web', name: 'Web search', description: 'Mention a web search request', icon: Globe02Icon },
+type SlashAction =
+  | { kind: 'nav'; page: string; description: string }
+  | { kind: 'workbench'; tab: WorkbenchTab; description: string }
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'help' | 'search'; description: string };
+
+const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
+  // Right workbench tools
+  { cmd: '/browser', target: { kind: 'workbench', tab: 'browser', description: 'Open built-in Browser pane' } },
+  { cmd: '/term', target: { kind: 'workbench', tab: 'terminal', description: 'Open right-side Terminal pane' } },
+  { cmd: '/computer', target: { kind: 'workbench', tab: 'computer', description: 'Open Computer control pane' } },
+  { cmd: '/files', target: { kind: 'workbench', tab: 'files', description: 'Open workspace Files pane' } },
+  { cmd: '/review', target: { kind: 'workbench', tab: 'changes', description: 'Open Git Changes / Review pane' } },
+  // Instant session & UI actions
+  { cmd: '/new', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
+  { cmd: '/clear', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
+  { cmd: '/search', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
+  { cmd: '/help', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
+  { cmd: '/hidebot', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
+  // App screens
+  { cmd: '/recent', target: { kind: 'nav', page: 'Recent', description: 'Open Recent DM & Relay chats' } },
+  { cmd: '/connected', target: { kind: 'nav', page: 'Connected', description: 'Open Connected directory' } },
+  { cmd: '/groups', target: { kind: 'nav', page: 'Groups', description: 'Open Groups conversations' } },
+  { cmd: '/meetings', target: { kind: 'nav', page: 'Meetings', description: 'Open Meeting Room' } },
+  { cmd: '/tasks', target: { kind: 'nav', page: 'Tasks', description: 'Open Tasks board' } },
+  { cmd: '/aiteam', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team roster' } },
+  { cmd: '/report', target: { kind: 'nav', page: 'Report', description: 'Open Workspace report' } },
+  { cmd: '/operations', target: { kind: 'nav', page: 'Operations', description: 'Open Operations hub' } },
+  { cmd: '/livedashboard', target: { kind: 'nav', page: 'Live dashboard', description: 'Open Live dashboard' } },
+  { cmd: '/governor', target: { kind: 'nav', page: 'Governor', description: 'Breakers & budgets' } },
+  { cmd: '/evals', target: { kind: 'nav', page: 'Evals', description: 'Evals & benchmarks' } },
+  { cmd: '/checkpoints', target: { kind: 'nav', page: 'Checkpoints', description: 'Git checkpoints & diffs' } },
+  { cmd: '/audit', target: { kind: 'nav', page: 'Audit log', description: 'Security & action audit log' } },
+  { cmd: '/diagnostics', target: { kind: 'nav', page: 'Diagnostics', description: 'System & runtime diagnostics' } },
+  { cmd: '/webhooks', target: { kind: 'nav', page: 'Webhook server', description: 'Local webhook server' } },
+  { cmd: '/vault', target: { kind: 'nav', page: 'Vault', description: 'Write-only secret vault' } },
+  { cmd: '/harness', target: { kind: 'nav', page: 'Harness tools', description: 'Trusted repos & worktrees' } },
+  { cmd: '/context', target: { kind: 'nav', page: 'Context explorer', description: 'Repo context explorer' } },
+  { cmd: '/terminal', target: { kind: 'nav', page: 'Terminal', description: 'Open full Terminal screen' } },
+  { cmd: '/jobs', target: { kind: 'nav', page: 'Jobs', description: 'Background job queue' } },
+  { cmd: '/settings', target: { kind: 'nav', page: 'Workspace settings', description: 'Open Workspace settings' } },
 ];
+
+const SLASH_MAP = new Map(SLASH_COMMANDS.map(item => [item.cmd, item.target]));
+
+const BASE_SOURCES: PromptBarSource[] = [
+  { key: 'files', name: 'files', description: 'Attach a text or code file (< 8 KB)', icon: Attachment01Icon, attach: true },
+  { key: 'browser', name: 'browser', description: 'Reference the built-in Browser pane', icon: Globe02Icon },
+  { key: 'terminal', name: 'terminal', description: 'Reference Terminal output / shell', icon: CommandIcon },
+  { key: 'computer', name: 'computer', description: 'Reference desktop Computer status', icon: CpuIcon },
+  { key: 'git', name: 'git', description: 'Reference current Git diff & changes', icon: GitBranchIcon },
+  { key: 'docs', name: 'docs', description: 'Reference repo specs & docs', icon: File02Icon },
+  { key: 'code', name: 'code', description: 'Reference source files in trusted repo', icon: CodeIcon },
+  { key: 'web', name: 'web', description: 'Include a web search request', icon: Globe02Icon },
+  { key: 'mcp', name: 'mcp', description: 'Reference enabled MCP server tools', icon: PlugSocketIcon },
+  { key: 'skills', name: 'skills', description: 'Reference active skills & drafts', icon: SparklesIcon },
+  { key: 'plugins', name: 'plugins', description: 'Reference enabled plugin bundles', icon: Layers01Icon },
+  { key: 'tasks', name: 'tasks', description: 'Reference active workspace tasks', icon: Task01Icon },
+  { key: 'aiteam', name: 'aiteam', description: 'Reference workspace AI agents', icon: UserGroupIcon },
+  { key: 'meetings', name: 'meetings', description: 'Reference recent meeting notes', icon: Calendar03Icon },
+  { key: 'metrics', name: 'metrics', description: 'Reference usage & eval metrics', icon: ChartLineData01Icon },
+];
+
 const models = [
   { key: 'claude-sub', name: 'Claude CLI', tag: 'Subscription' },
   { key: 'codex-sub', name: 'Codex CLI', tag: 'Subscription' },
   { key: 'gemini-sub', name: 'Gemini CLI', tag: 'OAuth' },
   { key: 'opencode-sub', name: 'OpenCode CLI', tag: 'Subscription' },
 ];
-const promptCommands = commands.map(page => ({ key: commandName(page).slice(1), name: commandName(page), description: page }));
 
 function errorMessage(reason: unknown): string {
   if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
@@ -55,8 +126,28 @@ function errorMessage(reason: unknown): string {
   return text || 'Direct API run failed';
 }
 
-export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, onModelChange, onProviderChange, onEffortChange, onStartSession, workspaceId = null }: {
+const promptCommands: PromptBarCommand[] = SLASH_COMMANDS.map(item => ({
+  key: item.cmd.slice(1),
+  name: item.cmd,
+  description: item.target.description,
+}));
 
+export default function HomeComposer({
+  draft,
+  setDraft,
+  onNavigate,
+  onHideBot,
+  onModelChange,
+  onProviderChange,
+  onEffortChange,
+  workspaceId = null,
+  onStartSession,
+  onOpenWorkbench,
+  onNewSession,
+  onClearSession,
+  onOpenShortcuts,
+  onOpenPalette,
+}: {
   draft: string;
   setDraft: (value: string) => void;
   onNavigate: (page: string) => void;
@@ -66,6 +157,11 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
   onEffortChange?: (effort: string) => void;
   workspaceId?: string | null;
   onStartSession?: (message: string) => void;
+  onOpenWorkbench?: (tab: WorkbenchTab) => void;
+  onNewSession?: () => void;
+  onClearSession?: () => void;
+  onOpenShortcuts?: () => void;
+  onOpenPalette?: () => void;
 }) {
   const available = isTauri();
   const file = useRef<HTMLInputElement>(null);
@@ -85,6 +181,7 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
   const [runError, setRunError] = useState('');
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
 
   const enabledRoutes = routes.filter(route => route.enabled);
   const directModels = enabledRoutes.map(route => ({
@@ -99,6 +196,42 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
   useEffect(() => {
     runRef.current = run;
   }, [run]);
+
+  // In desktop mode, include enabled MCP servers and plugins/skills in the @ menu.
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    void Promise.allSettled([
+      invoke<Array<{ id?: string; name?: string; enabled?: boolean }>>('mcp_server_list'),
+      invoke<Array<{ id?: string; name?: string; kind?: string; enabled?: boolean }>>('plugin_bundle_list'),
+    ]).then(([mcpRes, bundleRes]) => {
+      if (!active) return;
+      const extra: PromptBarSource[] = [];
+      if (mcpRes.status === 'fulfilled' && Array.isArray(mcpRes.value)) {
+        for (const s of mcpRes.value) {
+          if (s.enabled !== false && s.id) {
+            extra.push({ key: `mcp-${s.id}`, name: `mcp:${s.id}`, description: s.name || 'MCP server', icon: PlugSocketIcon });
+          }
+        }
+      }
+      if (bundleRes.status === 'fulfilled' && Array.isArray(bundleRes.value)) {
+        for (const b of bundleRes.value) {
+          if (b.enabled !== false && b.id) {
+            extra.push({
+              key: `bundle-${b.id}`,
+              name: `${b.kind === 'skill' ? 'skill' : 'plugin'}:${b.id}`,
+              description: b.name || (b.kind === 'skill' ? 'Skill' : 'Plugin'),
+              icon: b.kind === 'skill' ? SparklesIcon : Layers01Icon,
+            });
+          }
+        }
+      }
+      setDynamicSources(extra);
+    });
+    return () => { active = false; };
+  }, [available]);
+
+  const sources = useMemo(() => [...BASE_SOURCES, ...dynamicSources], [dynamicSources]);
 
   useEffect(() => {
     const input = file.current;
@@ -264,12 +397,26 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
   }
 
   function send(text: string, attachments: string[], modelKey?: string, effort?: string) {
-    const command = commands.find(page => commandName(page) === text.trim().toLowerCase());
-    if (command && !attachments.length) {
+    const target = SLASH_MAP.get(text.trim().toLowerCase());
+    if (target && !attachments.length) {
       setDraft('');
-      if (command === 'Hide bot') onHideBot?.();
-      else onNavigate(command);
-      return;
+      setNotice('');
+      if (target.kind === 'nav') {
+        onNavigate(target.page);
+      } else if (target.kind === 'workbench') {
+        onOpenWorkbench?.(target.tab);
+      } else if (target.id === 'hidebot') {
+        onHideBot?.();
+      } else if (target.id === 'new') {
+        onNewSession?.();
+      } else if (target.id === 'clear') {
+        onClearSession?.();
+      } else if (target.id === 'help') {
+        onOpenShortcuts?.();
+      } else if (target.id === 'search') {
+        onOpenPalette?.();
+      }
+      return true;
     }
     const message = [text, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
     if (message.length > RELAY_MAX_BODY) {
@@ -297,7 +444,7 @@ export default function HomeComposer({ draft, setDraft, onNavigate, onHideBot, o
   return <div className="kova-prompt">
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
-    <PromptBar value={draft} onChange={setDraft} placeholder="Ask anything"
+    <PromptBar value={draft} onChange={setDraft} placeholder="Ask anything · @ for context · / for commands"
       sources={sources} commands={promptCommands} models={promptModels} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling}
       onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}

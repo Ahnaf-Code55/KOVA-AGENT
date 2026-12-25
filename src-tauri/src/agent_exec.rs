@@ -19,7 +19,7 @@
 use crate::extensions::build_session_extensions_context;
 use crate::governor::{harness_budget_check, open_breaker_ids, record_breaker_internal};
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
-use crate::providers::{default_providers, validate_base_url};
+use crate::providers::{default_providers, lookup_provider_base_url, validate_base_url};
 use crate::router::{estimate_cost_usd, load_router_config_internal, record_route_outcome_internal, RouteEntry};
 use crate::secrets::read_secret_internal;
 use serde::Serialize;
@@ -150,9 +150,32 @@ pub struct HttpRequestPlan {
     pub body: String,
 }
 
+pub fn validate_cli_model(raw: &str) -> Result<String, String> {
+    let model = raw.trim();
+    if model.is_empty() || model.len() > 96 {
+        return Err("Model ID must be 1-96 characters".into());
+    }
+    let mut bytes = model.bytes();
+    let first = bytes.next().unwrap_or(0);
+    if !first.is_ascii_alphanumeric()
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-'))
+    {
+        return Err("Model ID may only start with a letter/digit and contain letters, digits, '.', '_', ':', '/', '+', '-'".into());
+    }
+    Ok(model.to_string())
+}
+
 pub fn build_cli_invocation(
     provider_id: &str,
     prompt: &str,
+) -> Result<(&'static str, Vec<String>), String> {
+    build_cli_invocation_with_model(provider_id, prompt, None)
+}
+
+pub fn build_cli_invocation_with_model(
+    provider_id: &str,
+    prompt: &str,
+    model: Option<&str>,
 ) -> Result<(&'static str, Vec<String>), String> {
     let clean_prompt = prompt.trim();
     if clean_prompt.is_empty() {
@@ -161,11 +184,47 @@ pub fn build_cli_invocation(
     if clean_prompt.len() > MAX_CLI_PROMPT_BYTES {
         return Err(format!("Prompt exceeds {MAX_CLI_PROMPT_BYTES} byte limit"));
     }
+    let clean_model = match model.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => Some(validate_cli_model(m)?),
+        None => None,
+    };
     match provider_id.trim().to_ascii_lowercase().as_str() {
-        "claude-sub" => Ok(("claude", vec!["-p".into(), clean_prompt.into()])),
-        "codex-sub" => Ok(("codex", vec!["exec".into(), clean_prompt.into()])),
-        "gemini-sub" => Ok(("gemini", vec!["-p".into(), clean_prompt.into()])),
-        "opencode-sub" => Ok(("opencode", vec!["run".into(), clean_prompt.into()])),
+        "claude-sub" => {
+            let mut args = vec!["-p".into()];
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m);
+            }
+            args.push(clean_prompt.into());
+            Ok(("claude", args))
+        }
+        "codex-sub" => {
+            let mut args = vec!["exec".into()];
+            if let Some(m) = clean_model {
+                args.push("-m".into());
+                args.push(m);
+            }
+            args.push(clean_prompt.into());
+            Ok(("codex", args))
+        }
+        "gemini-sub" => {
+            let mut args = vec!["-p".into()];
+            if let Some(m) = clean_model {
+                args.push("-m".into());
+                args.push(m);
+            }
+            args.push(clean_prompt.into());
+            Ok(("gemini", args))
+        }
+        "opencode-sub" => {
+            let mut args = vec!["run".into()];
+            if let Some(m) = clean_model {
+                args.push("-m".into());
+                args.push(m);
+            }
+            args.push(clean_prompt.into());
+            Ok(("opencode", args))
+        }
         other => Err(format!(
             "Provider '{other}' is not a supported subscription CLI (use claude-sub, codex-sub, gemini-sub, or opencode-sub)"
         )),
@@ -193,27 +252,30 @@ fn protocol_and_default_base(provider: &str) -> Result<(ApiProtocol, String), St
             "https://generativelanguage.googleapis.com/v1beta".into(),
         ));
     }
+    let canonical = match key.as_str() {
+        "qwen" => "dashscope",
+        "kimi" => "moonshot",
+        "github" => "github-models",
+        "lm-studio" => "lmstudio",
+        "opencode" => "opencode-zen",
+        "token-harbor" | "token_harbor" => "tokenharbor",
+        "kilo" | "kilo-code" | "kilo_code" => "kilocode",
+        other => other,
+    };
     if let Some(cfg) = default_providers()
         .into_iter()
-        .find(|p| p.id == key || p.id.starts_with(&format!("{key}-")))
+        .find(|p| p.id == canonical || p.id.starts_with(&format!("{canonical}-")))
     {
         if let Some(base) = cfg.base_url {
             return Ok((ApiProtocol::OpenAiCompat, base));
         }
     }
-    let base = match key.as_str() {
-        "openai" => "https://api.openai.com/v1",
-        "openrouter" => "https://openrouter.ai/api/v1",
-        "chutes" => "https://llm.chutes.ai/v1",
-        "ollama" | "ollama-local" => "http://127.0.0.1:11434/v1",
-        "lmstudio" | "lm-studio" | "lmstudio-local" => "http://127.0.0.1:1234/v1",
-        other => {
-            return Err(format!(
-                "Unsupported direct API provider '{other}'. Configure a supported provider or use a CLI subscription."
-            ))
-        }
-    };
-    Ok((ApiProtocol::OpenAiCompat, base.into()))
+    let base = lookup_provider_base_url(canonical).ok_or_else(|| {
+        format!(
+            "Unsupported direct API provider '{key}'. Add any OpenAI-compatible endpoint in Settings → Providers."
+        )
+    })?;
+    Ok((ApiProtocol::OpenAiCompat, base))
 }
 
 fn redact_secret(text: &str, secret: Option<&str>) -> String {
@@ -700,10 +762,11 @@ fn start_cli_run(
     provider_id: String,
     repo_cwd: String,
     prompt: String,
+    model: Option<String>,
 ) -> Result<AgentRunHandle, String> {
     let ext_ctx = build_session_extensions_context(MAX_EXTENSIONS_CONTEXT_BYTES);
     let bound_prompt = bind_prompt_with_extensions(&prompt, ext_ctx.as_deref(), MAX_CLI_PROMPT_BYTES);
-    let (bin, args) = build_cli_invocation(&provider_id, &bound_prompt)?;
+    let (bin, args) = build_cli_invocation_with_model(&provider_id, &bound_prompt, model.as_deref())?;
     let trusted_repo = {
         let _g = harness_lock
             .0
@@ -827,6 +890,7 @@ pub fn agent_run_start(
     workspace_id: Option<String>,
     route_id: Option<String>,
     effort: Option<String>,
+    model: Option<String>,
 ) -> Result<AgentRunHandle, String> {
     if let (Some(ws), Some(route)) = (workspace_id, route_id) {
         if !ws.trim().is_empty() && !route.trim().is_empty() {
@@ -835,7 +899,7 @@ pub fn agent_run_start(
     }
     let pid = provider_id.ok_or_else(|| "Provide routeId or providerId".to_string())?;
     let cwd = repo_cwd.ok_or_else(|| "Provide repoCwd for CLI execution".to_string())?;
-    start_cli_run(state, harness_lock, pid, cwd, prompt)
+    start_cli_run(state, harness_lock, pid, cwd, prompt, model)
 }
 
 #[tauri::command]
@@ -941,6 +1005,45 @@ mod tests {
         assert!(build_cli_invocation("bash", "rm -rf /").is_err());
         assert!(build_cli_invocation("claude-sub", "   ").is_err());
         assert!(build_cli_invocation("claude-sub", &"x".repeat(MAX_CLI_PROMPT_BYTES + 1)).is_err());
+
+        // CLI model selector flag injection & valid opencode model test
+        let (oc_bin, oc_args) =
+            build_cli_invocation_with_model("opencode-sub", "hi", Some("opencode-go/kimi-k3")).unwrap();
+        assert_eq!(oc_bin, "opencode");
+        assert_eq!(oc_args, vec!["run", "-m", "opencode-go/kimi-k3", "hi"]);
+        assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("--evil")).is_err());
+        assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("a;rm -rf /")).is_err());
+    }
+
+    #[test]
+    fn opencode_zen_uses_official_endpoint_and_bearer_header() {
+        let key = "zen-secret-key-42";
+        let plan = build_http_request(&sample_route("opencode-zen", "x-preview-f-free"), "hi", None, Some(key)).unwrap();
+        assert_eq!(plan.url, "https://opencode.ai/zen/v1/chat/completions");
+        assert!(!plan.is_loopback_http);
+        assert!(plan.headers.iter().any(|(k, v)| k == "Authorization" && v == &format!("Bearer {key}")));
+
+        // Verify global OpenAI-compatible provider aliases resolve to official HTTPS endpoints.
+        for (prov, expected_prefix) in [
+            ("groq", "https://api.groq.com/openai/v1/"),
+            ("deepseek", "https://api.deepseek.com/"),
+            ("mistral", "https://api.mistral.ai/v1/"),
+            ("xai", "https://api.x.ai/v1/"),
+            ("together", "https://api.together.xyz/v1/"),
+            ("fireworks", "https://api.fireworks.ai/inference/v1/"),
+            ("perplexity", "https://api.perplexity.ai/"),
+            ("cerebras", "https://api.cerebras.ai/v1/"),
+            ("nvidia", "https://integrate.api.nvidia.com/v1/"),
+            ("github", "https://models.github.ai/inference/"),
+            ("qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/"),
+            ("kimi", "https://api.moonshot.ai/v1/"),
+            ("token-harbor", "https://tokenharbor.ai/v1/"),
+            ("kilo", "https://ai-gateway.kilo.ai/api/v1/"),
+        ] {
+            let p = build_http_request(&sample_route(prov, "demo-model"), "hi", None, Some("k")).unwrap();
+            assert!(p.url.starts_with(expected_prefix), "{prov} -> {}", p.url);
+            assert!(!p.is_loopback_http);
+        }
     }
 
     #[test]

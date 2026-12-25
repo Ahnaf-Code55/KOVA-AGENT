@@ -476,6 +476,7 @@ function App() {
       <div className="chat-home-inner">
         <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span><h1>Kova Work</h1></div>
         <KovaWorkRun
+          workspaceId={workspaceId ?? workspace}
           providerId={homeProviderId}
           pendingPrompt={homeRunPrompt}
           resetKey={sessionResetTick}
@@ -501,6 +502,11 @@ function App() {
           onProviderChange={setHomeProviderId}
           onStartSession={startChatSession}
           workspaceId={workspaceId}
+          onOpenWorkbench={tab => { setWorkbenchOpen(true); setWorkbenchView(tab); }}
+          onNewSession={() => { setActiveSessionId(null); setHomeDraft(''); setSessionResetTick(t => t + 1); }}
+          onClearSession={() => { setHomeDraft(''); setSessionResetTick(t => t + 1); }}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenPalette={() => setPaletteOpen(true)}
         />
       </div>
     </main>}

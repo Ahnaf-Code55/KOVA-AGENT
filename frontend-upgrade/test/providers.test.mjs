@@ -15,6 +15,14 @@ test('provider catalog covers subscriptions, OAuth, API keys, and local endpoint
   assert.ok(grouped.apiKeys.some((p) => p.id === 'anthropic-api' && p.secretName === 'anthropic_api_key'));
   assert.ok(grouped.apiKeys.some((p) => p.id === 'openai-api' && p.secretName === 'openai_api_key'));
   assert.ok(grouped.apiKeys.some((p) => p.id === 'openrouter-api' && p.secretName === 'openrouter_api_key'));
+  assert.ok(grouped.apiKeys.some((p) => p.id === 'opencode-zen' && p.secretName === 'opencode_api_key'));
+  for (const id of [
+    'groq-api', 'deepseek-api', 'mistral-api', 'xai-api', 'together-api',
+    'fireworks-api', 'perplexity-api', 'cerebras-api', 'nvidia-api',
+    'github-models', 'dashscope-api', 'moonshot-api', 'tokenharbor-api', 'kilocode-api',
+  ]) {
+    assert.ok(grouped.apiKeys.some((p) => p.id === id), `missing built-in provider ${id}`);
+  }
   assert.ok(grouped.local.some((p) => p.id === 'ollama-local'));
   assert.ok(grouped.local.some((p) => p.id === 'lmstudio-local'));
 });

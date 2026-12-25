@@ -1,4 +1,6 @@
+pub mod agent_engine;
 pub mod agent_exec;
+pub mod agent_store;
 mod audit;
 mod bundle;
 mod checkpoint;
@@ -65,6 +67,8 @@ pub fn run() {
         relay::RelayState::init().expect("failed to initialize KOVA AGENT relay database");
     let job_queue_state =
         job_queue::JobQueueState::init().expect("failed to initialize KOVA AGENT job queue");
+    let agent_store_state =
+        agent_store::AgentStoreState::init().expect("failed to initialize KOVA AGENT engine store");
 
     tauri::Builder::default()
         .manage(config::ConfigLock::default())
@@ -75,6 +79,7 @@ pub fn run() {
         .manage(router::RouterLock::default())
         .manage(providers::ProvidersLock::default())
         .manage(agent_exec::AgentExecState::default())
+        .manage(agent_engine::AgentEngineState::default())
         .manage(extensions::ExtensionsLock::default())
         .manage(scheduler::SchedulerLock::default())
         .manage(evals::EvalsLock::default())
@@ -88,6 +93,7 @@ pub fn run() {
         .manage(relay_state)
         .manage(relay::EnvelopeGateState::default())
         .manage(job_queue_state)
+        .manage(agent_store_state)
         .invoke_handler(tauri::generate_handler![
             app_info,
             hive::hive_health,
@@ -206,6 +212,17 @@ pub fn run() {
             agent_exec::agent_run_start,
             agent_exec::agent_run_poll,
             agent_exec::agent_run_cancel,
+            agent_engine::engine_run_start,
+            agent_engine::engine_run_poll,
+            agent_engine::engine_run_cancel,
+            agent_store::engine_session_list,
+            agent_store::engine_session_events,
+            agent_store::engine_session_verify,
+            agent_store::engine_session_fork,
+            agent_store::engine_session_revert,
+            agent_store::engine_memory_save,
+            agent_store::engine_memory_search,
+            agent_store::engine_memory_delete,
             extensions::mcp_server_list,
             extensions::mcp_server_add,
             extensions::mcp_server_set_enabled,
@@ -281,6 +298,9 @@ pub fn run() {
                 }
                 if let Some(exec_mgr) = app_handle.try_state::<agent_exec::AgentExecState>() {
                     exec_mgr.kill_all();
+                }
+                if let Some(eng_mgr) = app_handle.try_state::<agent_engine::AgentEngineState>() {
+                    eng_mgr.cancel_all();
                 }
                 if let Some(wh) = app_handle.try_state::<webhooks::WebhookServerState>() {
                     wh.stop();

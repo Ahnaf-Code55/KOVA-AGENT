@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { PREVIEW_PROVIDERS } from './providersCatalog';
 
 type RunHandle = { runId: string; providerId: string; bin: string; repoCwd: string };
 type RunPoll = {
@@ -11,14 +12,38 @@ type RunPoll = {
   error: string | null;
 };
 
+type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string };
+type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
+type EngineHandle = { runId: string; sessionId: string };
+type EnginePoll = {
+  runId: string;
+  sessionId: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  turns: number;
+  text: string;
+  toolCalls: EngineToolOutcome[];
+  usage: EngineUsage;
+  error: string | null;
+  done: boolean;
+};
+
 type MessageTurn = {
   id: string;
+  mode: 'cli' | 'engine';
   prompt: string;
   output: string;
   error: string;
   bin: string;
+  sessionId?: string;
+  toolCalls?: EngineToolOutcome[];
+  usage?: EngineUsage;
+  chainStatus?: 'ok' | 'broken';
   status: 'running' | 'done' | 'error';
 };
+
+const ENGINE_PROVIDERS = PREVIEW_PROVIDERS.filter(
+  p => p.authMethod === 'api_key' || p.authMethod === 'local',
+);
 
 function ActionGlyph({ kind }: { kind: 'copy' | 'check' | 'fork' | 'revert' }) {
   const p = {
@@ -89,6 +114,7 @@ function MessageActions({
 }
 
 export default function KovaWorkRun({
+  workspaceId,
   providerId,
   pendingPrompt,
   resetKey,
@@ -97,6 +123,7 @@ export default function KovaWorkRun({
   onForkPrompt,
   onRevertPrompt,
 }: {
+  workspaceId?: string;
   providerId: string;
   pendingPrompt: string;
   resetKey?: string | number;
@@ -106,14 +133,20 @@ export default function KovaWorkRun({
   onRevertPrompt: (prompt: string) => void;
 }) {
   const available = isTauri();
+  const [mode, setMode] = useState<'cli' | 'engine'>('cli');
   const [repos, setRepos] = useState<string[]>([]);
   const [repoCwd, setRepoCwd] = useState('');
-  const [activeRun, setActiveRun] = useState<RunHandle | null>(null);
+  const [cliModel, setCliModel] = useState('');
+  const [engineProviderId, setEngineProviderId] = useState('openrouter-api');
+  const [engineModel, setEngineModel] = useState('anthropic/claude-sonnet-4');
+  const [activeRun, setActiveRun] = useState<{ runId: string; mode: 'cli' | 'engine' } | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [turns, setTurns] = useState<MessageTurn[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const offsetRef = useRef(0);
   const logRef = useRef<HTMLPreElement>(null);
+
+  const selectedEngineProvider = ENGINE_PROVIDERS.find(p => p.id === engineProviderId);
 
   useEffect(() => {
     setTurns([]);
@@ -139,9 +172,10 @@ export default function KovaWorkRun({
     if (!available) {
       setTurns(prev => [...prev, {
         id,
+        mode,
         prompt,
         output: '',
-        error: 'Open the Tauri desktop app to run your signed-in coding CLI.',
+        error: 'Open the Tauri desktop app to run your signed-in coding CLI or Rust tool-calling engine.',
         bin: '',
         status: 'error',
       }]);
@@ -150,6 +184,7 @@ export default function KovaWorkRun({
     if (!repoCwd) {
       setTurns(prev => [...prev, {
         id,
+        mode,
         prompt,
         output: '',
         error: 'Add a trusted repository in Settings → Trusted repos first.',
@@ -158,12 +193,46 @@ export default function KovaWorkRun({
       }]);
       return;
     }
-    setTurns(prev => [...prev, { id, prompt, output: '', error: '', bin: '', status: 'running' }]);
+
+    if (mode === 'engine') {
+      const model = engineModel.trim() || selectedEngineProvider?.modelHint || '';
+      if (!model) {
+        setTurns(prev => [...prev, { id, mode, prompt, output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
+        return;
+      }
+      setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [] }]);
+      setActiveTurnId(id);
+      invoke<EngineHandle>('engine_run_start', {
+        workspaceId: workspaceId || 'company',
+        provider: engineProviderId,
+        model,
+        repoCwd,
+        prompt,
+        secretName: selectedEngineProvider?.secretName ?? null,
+      }).then(
+        handle => {
+          setActiveRun({ runId: handle.runId, mode: 'engine' });
+          setTurns(prev => prev.map(t => (t.id === id ? { ...t, sessionId: handle.sessionId } : t)));
+        },
+        reason => {
+          setActiveTurnId(null);
+          setTurns(prev => prev.map(t => (t.id === id ? { ...t, status: 'error', error: String(reason) } : t)));
+        },
+      );
+      return;
+    }
+
+    setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: '', status: 'running' }]);
     setActiveTurnId(id);
     offsetRef.current = 0;
-    invoke<RunHandle>('agent_run_start', { providerId, repoCwd, prompt }).then(
+    invoke<RunHandle>('agent_run_start', {
+      providerId,
+      repoCwd,
+      prompt,
+      model: cliModel.trim() || null,
+    }).then(
       handle => {
-        setActiveRun(handle);
+        setActiveRun({ runId: handle.runId, mode: 'cli' });
         setTurns(prev => prev.map(t => (t.id === id ? { ...t, bin: handle.bin } : t)));
       },
       reason => {
@@ -171,13 +240,42 @@ export default function KovaWorkRun({
         setTurns(prev => prev.map(t => (t.id === id ? { ...t, status: 'error', error: String(reason) } : t)));
       },
     );
-  }, [pendingPrompt, onClearPending, available, providerId, repoCwd]);
+  }, [pendingPrompt, onClearPending, available, mode, providerId, repoCwd, cliModel, engineProviderId, engineModel, selectedEngineProvider, workspaceId]);
 
   useEffect(() => {
     if (!available || !activeRun || !activeTurnId) return;
     let alive = true;
     const turnId = activeTurnId;
     const timer = window.setInterval(() => {
+      if (activeRun.mode === 'engine') {
+        invoke<EnginePoll>('engine_run_poll', { runId: activeRun.runId }).then(res => {
+          if (!alive) return;
+          setTurns(prev => prev.map(t => (
+            t.id === turnId
+              ? {
+                ...t,
+                output: res.text,
+                toolCalls: res.toolCalls,
+                usage: res.usage,
+                sessionId: res.sessionId,
+                status: res.done ? (res.status === 'completed' ? 'done' : 'error') : 'running',
+                error: res.error ?? (res.status === 'cancelled' ? 'Cancelled' : ''),
+              }
+              : t
+          )));
+          if (res.done) {
+            setActiveTurnId(null);
+            window.clearInterval(timer);
+          }
+        }, reason => {
+          if (!alive) return;
+          setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason) } : t)));
+          setActiveTurnId(null);
+          window.clearInterval(timer);
+        });
+        return;
+      }
+
       invoke<RunPoll>('agent_run_poll', {
         runId: activeRun.runId,
         offset: offsetRef.current,
@@ -208,16 +306,27 @@ export default function KovaWorkRun({
         setActiveTurnId(null);
         window.clearInterval(timer);
       });
-    }, 200);
+    }, 220);
     return () => { alive = false; window.clearInterval(timer); };
   }, [available, activeRun, activeTurnId]);
 
   async function cancelRun() {
     if (!available || !activeRun) return;
     try {
-      await invoke<boolean>('agent_run_cancel', { runId: activeRun.runId });
+      const cmd = activeRun.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
+      await invoke(cmd, { runId: activeRun.runId });
     } catch {
       // Poll loop surfaces errors.
+    }
+  }
+
+  async function verifyTurnChain(turnId: string, sessionId: string) {
+    if (!available) return;
+    try {
+      const res = await invoke<{ ok: boolean }>('engine_session_verify', { sessionId });
+      setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, chainStatus: res.ok ? 'ok' : 'broken' } : t)));
+    } catch {
+      setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, chainStatus: 'broken' } : t)));
     }
   }
 
@@ -249,6 +358,12 @@ export default function KovaWorkRun({
     <section className="kova-run" aria-label="Live agent output">
       {showControls && (
         <div className="kova-run-controls">
+          {available && (
+            <div className="kova-mode-seg" role="group" aria-label="Execution mode">
+              <button type="button" aria-pressed={mode === 'cli'} disabled={running} onClick={() => setMode('cli')}>CLI</button>
+              <button type="button" aria-pressed={mode === 'engine'} disabled={running} onClick={() => setMode('engine')}>Engine</button>
+            </div>
+          )}
           {available && (repos.length > 0 ? (
             <select aria-label="Trusted repo" value={repoCwd} disabled={running} onChange={e => setRepoCwd(e.target.value)}>
               {repos.map(r => <option key={r} value={r}>{r}</option>)}
@@ -256,6 +371,55 @@ export default function KovaWorkRun({
           ) : (
             <button type="button" onClick={onOpenSettings}>Add trusted repo</button>
           ))}
+          {available && mode === 'cli' && (
+            <>
+              <input
+                type="text"
+                className="kova-run-model"
+                aria-label="CLI model override"
+                list="kova-cli-model-presets"
+                placeholder={providerId === 'opencode-sub' ? 'Model (e.g. x-preview-f-free)' : 'Default model'}
+                value={cliModel}
+                disabled={running}
+                onChange={e => setCliModel(e.target.value)}
+                maxLength={96}
+              />
+              <datalist id="kova-cli-model-presets">
+                <option value="x-preview-f-free" />
+                <option value="nemotron-3-ultra-free" />
+                <option value="nemotron-3.5-lightning-free" />
+                <option value="big-pickle" />
+                <option value="opencode-go/kimi-k3" />
+              </datalist>
+            </>
+          )}
+          {available && mode === 'engine' && (
+            <>
+              <select
+                aria-label="Engine API provider"
+                value={engineProviderId}
+                disabled={running}
+                onChange={e => {
+                  const nextId = e.target.value;
+                  setEngineProviderId(nextId);
+                  const found = ENGINE_PROVIDERS.find(p => p.id === nextId);
+                  if (found?.modelHint) setEngineModel(found.modelHint);
+                }}
+              >
+                {ENGINE_PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </select>
+              <input
+                type="text"
+                className="kova-run-model"
+                aria-label="Engine model"
+                placeholder="Model ID"
+                value={engineModel}
+                disabled={running}
+                onChange={e => setEngineModel(e.target.value)}
+                maxLength={128}
+              />
+            </>
+          )}
           {running && (
             <button type="button" className="kova-run-stop" onClick={() => void cancelRun()}>Stop</button>
           )}
@@ -281,6 +445,29 @@ export default function KovaWorkRun({
                   onRevert={() => revertTo(idx)}
                 />
               </div>
+
+              {turn.toolCalls && turn.toolCalls.length > 0 && (
+                <div className="kova-tool-chips" aria-label="Tool calls">
+                  {turn.toolCalls.map(tc => (
+                    <span key={tc.call_id} className="kova-tool-chip" data-ok={tc.ok ? 'true' : 'false'} title={tc.output.slice(0, 240)}>
+                      {tc.name} {tc.ok ? '✓' : '×'}
+                    </span>
+                  ))}
+                  {turn.usage && turn.usage.totalTokens > 0 && (
+                    <span className="kova-tool-chip kova-usage-chip">{turn.usage.totalTokens} tok</span>
+                  )}
+                  {turn.sessionId && (
+                    <button
+                      type="button"
+                      className="kova-tool-chip kova-chain-btn"
+                      data-ok={turn.chainStatus === 'ok' ? 'true' : turn.chainStatus === 'broken' ? 'false' : undefined}
+                      onClick={() => void verifyTurnChain(turn.id, turn.sessionId!)}
+                    >
+                      {turn.chainStatus === 'ok' ? 'Chain ✓' : turn.chainStatus === 'broken' ? 'Broken!' : 'Verify chain'}
+                    </button>
+                  )}
+                </div>
+              )}
 
               {turn.error && <p className="kova-run-error" role="alert">{turn.error}</p>}
 

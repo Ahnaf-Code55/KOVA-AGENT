@@ -73,7 +73,8 @@
 }
 
 .kova-run-controls select,
-.kova-run-controls button {
+.kova-run-controls button,
+.kova-run-controls .kova-run-model {
   height: 24px;
   padding: 0 9px;
   border: 1px solid var(--sp-hairline, var(--line));
@@ -83,7 +84,23 @@
   font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
+}
+
+.kova-run-controls select,
+.kova-run-controls button {
   cursor: pointer;
+}
+
+.kova-run-controls .kova-run-model {
+  width: 170px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  outline: none;
+}
+
+.kova-run-controls .kova-run-model:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--sp-ink, var(--text));
 }
 
 .kova-run-controls .kova-run-stop {
@@ -209,6 +226,72 @@
 .kova-msg-act:focus-visible {
   outline: 1.5px solid var(--focus);
   outline-offset: -1px;
+}
+
+/* Native Rust Engine mode switch & tool call chips */
+.kova-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--sp-hairline, var(--line));
+  background: var(--sp-recessed-bg, var(--surface));
+}
+
+.kova-mode-seg button {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sp-ink-muted, var(--muted));
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.kova-mode-seg button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--sp-ink, var(--text));
+  font-weight: 600;
+}
+
+.kova-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.kova-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--sp-ink-secondary, var(--muted));
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+[data-theme="light"] .kova-tool-chip {
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.kova-tool-chip[data-ok="true"] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 38%, transparent);
+}
+
+.kova-tool-chip[data-ok="false"] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+}
+
+.kova-chain-btn {
+  cursor: pointer;
 }
 
 .kova-run-log {
