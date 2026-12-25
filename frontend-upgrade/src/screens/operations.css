@@ -1,0 +1,3 @@
+.operations-art { position: relative; display: grid; place-items: center; height: 48px; max-width: 200px; width: 100%; align-self: center; color: var(--accent); }
+.operations-art > svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .46; }
+.operations-art > span { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid var(--line); border-radius: 12px; background: var(--blue-100); }

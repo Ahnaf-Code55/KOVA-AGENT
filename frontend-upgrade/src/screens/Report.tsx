@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { extractWorkspaceTasks, TASK_STATUSES, type TaskRecord } from '../tasks';
+import { extractWorkspaceTasks, TASK_STATUSES, type TaskRecord, type TaskStatus } from '../tasks';
+import { reportLabels, taskCounts, type ReportTask } from '../reportTasks';
+import TaskParticleChart from './TaskParticleChart';
 import { isPersonRecord } from '../comms';
 import { isMeetingRecord } from '../meetings';
 import { isUsageSummary } from '../overview';
@@ -13,13 +15,13 @@ type ReportData = {
   usage?: { turns: number; cost: number };
   errors: string[];
 };
-const labels = { todo: 'To do', progress: 'In progress', review: 'In review', done: 'Completed' };
 
-export default function Report({ workspaceId, onNavigate }: {
-  workspaceId: string | null; onNavigate: (page: string) => void;
+export default function Report({ workspaceId, previewTasks, onNavigate }: {
+  workspaceId: string | null; previewTasks: ReportTask[] | null; onNavigate: (page: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<{ id: string; data: ReportData } | null>(null);
   const [revision, setRevision] = useState(0);
+  const [selected, setSelected] = useState<TaskStatus | null>(null);
   const available = isTauri();
   useEffect(() => {
     if (!available || !workspaceId) return;
@@ -51,19 +53,26 @@ export default function Report({ workspaceId, onNavigate }: {
   }, [available, workspaceId, revision]);
 
   const data = snapshot?.id === workspaceId ? snapshot.data : null;
-  const tasks = data?.tasks;
+  const tasks = available ? data?.tasks : previewTasks ?? undefined;
+  const counts = useMemo(() => taskCounts(tasks ?? []), [tasks]);
   return <main className="report-screen">
     <header className="report-header"><div><h1>Report</h1><p>Workspace activity and work status</p></div>
       {available && workspaceId && <button onClick={() => { setSnapshot(null); setRevision(value => value + 1); }}>Refresh</button>}
     </header>
-    {!available || !workspaceId ? <p className="report-note" role="status">Connect a workspace in the desktop app to load the report. <button onClick={() => onNavigate('Workspace settings')}>Workspace settings</button></p>
+    {!available ? <p className="report-note" role="status">Browser preview · Sample tasks from the task board</p> : !workspaceId ? <p className="report-note" role="status">Connect a workspace in the desktop app to load the report. <button onClick={() => onNavigate('Workspace settings')}>Workspace settings</button></p>
       : !data && <p role="status">Loading report…</p>}
     {data?.errors.map(error => <p className="report-note" role="alert" key={error}>{error}</p>)}
-    <section className="report-section"><div className="report-section-head"><h2>Tasks</h2><button onClick={() => onNavigate('Tasks')}>Open Tasks ›</button></div>
-      <div className="report-stats">{TASK_STATUSES.map(status => <div key={status}><span>{labels[status]}</span><strong>{tasks ? tasks.filter(task => task.status === status).length : '—'}</strong></div>)}</div>
-      {tasks && <div className="report-task-groups">{(['todo','progress','review','done'] as const).map(status => {
+    <section className="report-section report-task-section">
+      <div className="report-section-head"><div><span className="report-eyebrow">WORKSPACE ACTIVITY</span><h2>Task distribution</h2></div>
+        <button onClick={() => onNavigate('Tasks')}>Open Tasks ›</button>
+      </div>
+      <p className="particle-caption">{tasks ? `${tasks.length} tasks · Select a status to filter the list` : 'Task data unavailable'}</p>
+      {tasks && <TaskParticleChart counts={counts} selected={selected} onSelect={setSelected} />}
+      {tasks && <div className="report-task-groups">{TASK_STATUSES.filter(status => !selected || status === selected).map(status => {
         const items = tasks.filter(task => task.status === status);
-        return <div key={status}><h3>{labels[status]}</h3>{items.length ? <ul>{items.map(task => <li key={task.id}><span>{task.title}</span><small>{task.assignee.name}</small></li>)}</ul> : <p>No tasks</p>}</div>;
+        return <div key={status} className={'sand-' + status}><h3><span className="particle-dot" />{reportLabels[status]} <small>{items.length}</small></h3>
+          {items.length ? <ul>{items.map(task => <li key={task.id}><span>{task.title}</span><small>{task.assignee.name}</small></li>)}</ul> : <p>No tasks</p>}
+        </div>;
       })}</div>}
     </section>
     <div className="report-functions">
