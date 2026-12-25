@@ -6,7 +6,8 @@
 //! JSON-RPC 2.0 on stdin/stdout. Zero extra dependencies.
 
 use kova_agent_lib::context::{
-    ox_cache_clear, ox_read_slice, ox_related_files, ox_repo_map, ox_symbol_search, ox_trim_output,
+    ox_cache_clear, ox_outline, ox_read_slice, ox_related_files, ox_repo_map, ox_symbol_search,
+    ox_syntax_check, ox_trim_output,
 };
 use kova_agent_lib::governor::{add_reflection_internal, search_reflections_internal};
 use kova_agent_lib::harness::check_lease_conflicts;
@@ -136,8 +137,82 @@ fn tools_schema() -> Value {
                     "excludeProviders": { "type": "array", "items": { "type": "string" } }
                 }
             }
+        },
+        {
+            "name": "ox_outline",
+            "description": "Returns a compact, line-numbered structural outline (signatures & headings only, function bodies collapsed) to cut read tokens ~60-85%.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "repoCwd": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "ox_syntax_check",
+            "description": "Fast ACI pre-write syntax gate (JSON parse + balanced delimiter/quote check for Rust/TS/JS/Python) returning line-numbered issues before editing.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["content", "extension"],
+                "properties": {
+                    "content": { "type": "string" },
+                    "extension": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "ox_tool_groups",
+            "description": "Lists ox-ctx tool groups (context, harness, router, memory) and schema byte sizes so clients can load only relevant subsets via OX_CTX_GROUPS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "group": { "type": "string" }
+                }
+            }
         }
     ])
+}
+
+fn tool_group(name: &str) -> &'static str {
+    match name {
+        "ox_repo_map" | "ox_trim_output" | "ox_read_slice" | "ox_symbol_search"
+        | "ox_related_files" | "ox_outline" | "ox_syntax_check" => "context",
+        "ox_lease_check" | "ox_budget_status" => "harness",
+        "ox_route_task" => "router",
+        "ox_reflect" | "ox_reflections" => "memory",
+        _ => "meta",
+    }
+}
+
+/// Filters `tools_schema()` when `OX_CTX_GROUPS` (comma-separated, e.g. `context,router`)
+/// is set, cutting unused MCP schema token overhead per turn.
+fn active_tools_schema() -> Value {
+    let all = tools_schema();
+    let Ok(env_groups) = std::env::var("OX_CTX_GROUPS") else {
+        return all;
+    };
+    let wanted: std::collections::HashSet<String> = env_groups
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return all;
+    }
+    let filtered: Vec<Value> = all
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|tool| {
+            let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let g = tool_group(name);
+            g == "meta" || wanted.contains(g)
+        })
+        .collect();
+    Value::Array(filtered)
 }
 
 fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
@@ -269,6 +344,40 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             })?;
             serde_json::to_value(decision).map_err(|e| e.to_string())
         }
+        "ox_outline" => {
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'path' string".to_string())?;
+            let repo_cwd = args.get("repoCwd").and_then(|v| v.as_str()).map(String::from);
+            let res = ox_outline(path.to_string(), repo_cwd)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_syntax_check" => {
+            let content = args
+                .get("content")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'content' string".to_string())?;
+            let extension = args
+                .get("extension")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required 'extension' string".to_string())?;
+            let res = ox_syntax_check(content.to_string(), extension.to_string());
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "ox_tool_groups" => {
+            let filter = args.get("group").and_then(|v| v.as_str()).map(|s| s.trim().to_ascii_lowercase());
+            let mut groups: std::collections::BTreeMap<&'static str, Vec<String>> =
+                std::collections::BTreeMap::new();
+            for tool in tools_schema().as_array().into_iter().flatten() {
+                let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let g = tool_group(name);
+                if filter.as_deref().is_none_or(|f| f.is_empty() || f == g) {
+                    groups.entry(g).or_default().push(name.to_string());
+                }
+            }
+            Ok(json!({ "groups": groups, "envVar": "OX_CTX_GROUPS" }))
+        }
         _ => Err(format!("unknown tool: {name}")),
     }
 }
@@ -285,7 +394,7 @@ fn handle_request(req: &Value) -> Option<Value> {
             "serverInfo": { "name": "ox-ctx", "version": env!("CARGO_PKG_VERSION") }
         }),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools_schema() }),
+        "tools/list" => json!({ "tools": active_tools_schema() }),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");

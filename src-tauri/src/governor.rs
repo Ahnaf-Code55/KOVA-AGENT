@@ -570,6 +570,89 @@ fn cli_available(bin: &str) -> bool {
         .is_ok()
 }
 
+// ---------------------------------------------------------------------------
+// Contrastive Propose -> Probe -> Compose (inspired by google-research/harness2)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateProbe {
+    pub id: String,
+    pub pass_rate_pct: f32,
+    pub duration_ms: u64,
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ContrastiveDecision {
+    pub winner_id: Option<String>,
+    pub improved: bool,
+    pub pass_rate_delta_pct: f32,
+    pub cost_delta_usd: f64,
+    pub reason: String,
+}
+
+/// Keeps a candidate ONLY when it strictly beats baseline pass rate (or ties
+/// pass rate at meaningfully lower cost/duration). Regressions are always rejected.
+#[tauri::command]
+pub fn harness_contrastive_select(
+    baseline: CandidateProbe,
+    candidates: Vec<CandidateProbe>,
+) -> ContrastiveDecision {
+    let mut best: Option<&CandidateProbe> = None;
+    for c in &candidates {
+        if !c.pass_rate_pct.is_finite() || !c.cost_usd.is_finite() {
+            continue;
+        }
+        let strictly_higher_pass = c.pass_rate_pct > baseline.pass_rate_pct + 0.01;
+        let same_pass_cheaper = (c.pass_rate_pct - baseline.pass_rate_pct).abs() <= 0.01
+            && (c.cost_usd + 1e-6 < baseline.cost_usd
+                || ((c.cost_usd - baseline.cost_usd).abs() <= 1e-6
+                    && c.duration_ms < baseline.duration_ms));
+        if !strictly_higher_pass && !same_pass_cheaper {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some(cur) => {
+                c.pass_rate_pct > cur.pass_rate_pct + 0.01
+                    || ((c.pass_rate_pct - cur.pass_rate_pct).abs() <= 0.01
+                        && (c.cost_usd + 1e-6 < cur.cost_usd
+                            || ((c.cost_usd - cur.cost_usd).abs() <= 1e-6
+                                && c.duration_ms < cur.duration_ms)))
+            }
+        };
+        if replace {
+            best = Some(c);
+        }
+    }
+
+    match best {
+        Some(w) => ContrastiveDecision {
+            winner_id: Some(w.id.clone()),
+            improved: true,
+            pass_rate_delta_pct: w.pass_rate_pct - baseline.pass_rate_pct,
+            cost_delta_usd: w.cost_usd - baseline.cost_usd,
+            reason: format!(
+                "selected '{}' (pass delta {:+.1}%, cost delta {:+.4} USD)",
+                w.id,
+                w.pass_rate_pct - baseline.pass_rate_pct,
+                w.cost_usd - baseline.cost_usd
+            ),
+        },
+        None => ContrastiveDecision {
+            winner_id: None,
+            improved: false,
+            pass_rate_delta_pct: 0.0,
+            cost_delta_usd: 0.0,
+            reason: "no candidate beat baseline; keeping baseline".to_string(),
+        },
+    }
+}
+
 #[tauri::command]
 pub fn harness_cli_status() -> Vec<CliStatus> {
     ["claude", "codex", "gemini", "opencode", "git", "cargo", "node", "python3"]
@@ -629,6 +712,38 @@ mod tests {
         let hits = filter_reflections(entries, Some("stash exit"), Some("rust"), 5);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "1");
+    }
+
+    #[test]
+    fn contrastive_select_rejects_regressions_and_picks_best_improvement() {
+        let base = CandidateProbe {
+            id: "base".into(),
+            pass_rate_pct: 80.0,
+            duration_ms: 1000,
+            cost_usd: 0.20,
+            note: String::new(),
+        };
+        let regress = CandidateProbe {
+            id: "regress".into(),
+            pass_rate_pct: 70.0,
+            duration_ms: 200,
+            cost_usd: 0.05,
+            note: String::new(),
+        };
+        let better = CandidateProbe {
+            id: "better".into(),
+            pass_rate_pct: 90.0,
+            duration_ms: 1200,
+            cost_usd: 0.25,
+            note: String::new(),
+        };
+        let dec = harness_contrastive_select(base.clone(), vec![regress.clone(), better]);
+        assert!(dec.improved);
+        assert_eq!(dec.winner_id.as_deref(), Some("better"));
+
+        let no_win = harness_contrastive_select(base, vec![regress]);
+        assert!(!no_win.improved);
+        assert_eq!(no_win.winner_id, None);
     }
 
     #[test]

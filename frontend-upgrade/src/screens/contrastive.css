@@ -1,0 +1,25 @@
+.contrast-candidates {
+  border: 1px solid var(--border, #8886);
+  border-radius: 8px;
+  margin: 12px 0;
+  padding: 12px;
+  min-width: 0;
+}
+.contrast-candidate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+.contrast-candidate > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kova-ops .contrast-candidate input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  accent-color: var(--accent);
+}
