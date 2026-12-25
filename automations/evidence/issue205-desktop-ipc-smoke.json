@@ -1,24 +1,24 @@
 {
   "issue": 205,
-  "startedAt": "2026-12-25T10:38:51.211Z",
+  "startedAt": "2026-12-25T10:46:51.603Z",
   "checks": [
     {
       "area": "jobs/camelCase",
       "check": "job_enqueue {workspaceId,maxRetries} accepted",
       "pass": true,
-      "detail": "id=11 status=queued maxRetries=2"
+      "detail": "id=15 status=queued maxRetries=2"
     },
     {
       "area": "jobs/camelCase",
       "check": "job_list {workspaceId} returns the enqueued job",
       "pass": true,
-      "detail": "count=11"
+      "detail": "count=15"
     },
     {
       "area": "jobs/camelCase",
       "check": "job_claim_next {workspaceId,agentId} claims it",
       "pass": true,
-      "detail": "id=11 status=running"
+      "detail": "id=15 status=running"
     },
     {
       "area": "jobs/lifecycle",
@@ -30,13 +30,13 @@
       "area": "jobs/scope",
       "check": "job_cancel from foreign workspace rejected (no cross-ws write)",
       "pass": true,
-      "detail": "job 12 not found: Query returned no rows"
+      "detail": "job 16 not found: Query returned no rows"
     },
     {
       "area": "jobs/scope",
       "check": "foreign cancel left the job queued in its own workspace",
       "pass": true,
-      "detail": "id=12"
+      "detail": "id=16"
     },
     {
       "area": "jobs/contract",
@@ -66,7 +66,7 @@
       "area": "scheduler/ipc",
       "check": "scheduler_upsert creates mission",
       "pass": true,
-      "detail": "nextRunMs=1798196031443"
+      "detail": "nextRunMs=1798196511937"
     },
     {
       "area": "scheduler/ipc",
@@ -120,5 +120,5 @@
   "result": "PASS",
   "passed": 19,
   "total": 19,
-  "finishedAt": "2026-12-25T10:39:03.019Z"
+  "finishedAt": "2026-12-25T10:47:04.009Z"
 }

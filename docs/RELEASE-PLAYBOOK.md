@@ -64,9 +64,15 @@
 - **QA / Evals:** ...
 ```
 
-## @TRahman2414 — pre-release security checklist (pending owner entries)
+## @TRahman2414 — pre-release security checklist
 
-Topics assigned in Issue #110: CSP, origin allowlist, `npm audit` = 0, no secrets tracked.
+Run before cutting any release tag:
+
+1. **CSP & capabilities** — verify `frontend-upgrade/test/security.test.mjs` passes (`default-src 'self'`, `script-src 'self'`, `connect-src` limited to `'self'` and `http://127.0.0.1:48125` / `http://localhost:48125`, no forbidden HTML/eval sinks).
+2. **Origin & loopback auth** — confirm `events.rs`, `relay.rs`, and `webhooks.rs` reject spoofed `Host` / `Origin` headers and `relay_token` stays vault-only (`cargo test --lib events relay webhooks secrets`).
+3. **Dependency audits = 0 vulns** — run `npm audit` across root, `frontend-upgrade/`, and `relay/` (zero critical/high/moderate/low vulnerabilities).
+4. **Bundle & router write boundaries** — verify `cargo test --lib bundle router` passes (strict `secretName` shape #189, case-insensitive marker scanner #209, scoped high-entropy budget check #215).
+5. **No tracked secrets** — verify `git status` and recent commits carry zero API keys, tokens, or plaintext `.env` files.
 
 ## @rahat010122 — pre-release frontend checklist
 

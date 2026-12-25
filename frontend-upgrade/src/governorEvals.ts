@@ -78,12 +78,11 @@ export type ContextBenchmark = {
   cachedCallMs: number;
   secondCallWasCached: boolean;
   trimSavedPct: number;
-  outlineBytes: number;
-  outlineSavedPct: number;
-  outlineFirstCallMs: number;
-  outlineCachedCallMs: number;
-  outlineSecondCallWasCached: boolean;
-  discoveredContextFiles: number;
+  outlineFirstCallMs?: number;
+  outlineCachedCallMs?: number;
+  outlineSecondCallWasCached?: boolean;
+  outlineBytes?: number;
+  outlineSavedPct?: number;
 };
 
 export type CandidateProbe = {
@@ -230,12 +229,11 @@ export function isContextBenchmark(value: unknown): value is ContextBenchmark {
     typeof b.cachedCallMs === 'number' &&
     typeof b.secondCallWasCached === 'boolean' &&
     typeof b.trimSavedPct === 'number' &&
-    typeof b.outlineBytes === 'number' &&
-    typeof b.outlineSavedPct === 'number' &&
-    typeof b.outlineFirstCallMs === 'number' &&
-    typeof b.outlineCachedCallMs === 'number' &&
-    typeof b.outlineSecondCallWasCached === 'boolean' &&
-    typeof b.discoveredContextFiles === 'number';
+    (b.outlineFirstCallMs === undefined || (typeof b.outlineFirstCallMs === 'number' && Number.isFinite(b.outlineFirstCallMs))) &&
+    (b.outlineCachedCallMs === undefined || (typeof b.outlineCachedCallMs === 'number' && Number.isFinite(b.outlineCachedCallMs))) &&
+    (b.outlineSecondCallWasCached === undefined || typeof b.outlineSecondCallWasCached === 'boolean') &&
+    (b.outlineBytes === undefined || (typeof b.outlineBytes === 'number' && Number.isFinite(b.outlineBytes))) &&
+    (b.outlineSavedPct === undefined || (typeof b.outlineSavedPct === 'number' && Number.isFinite(b.outlineSavedPct)));
 }
 
 export function formatDelta(value: number, suffix = '', digits = 1): string {

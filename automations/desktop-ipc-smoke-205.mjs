@@ -176,12 +176,23 @@ async function main() {
     await sleep(900);
     text = await bodyText();
     record("ui/governor", "Governor shows Router health stats panel", onGovernor && /Router health stats/i.test(text), onGovernor ? "heading found" : "nav failed");
-    // Scheduler preview is debounced (400ms) after mount — poll for it.
-    let previewSeen = /Preview:/i.test(text);
+    // Merged #217 panel previews on input change ("Parsed: <summary>"), so
+    // type into the schedule field first, then poll for the preview.
+    await evaluate(`(() => {
+      const input = document.getElementById('sched-expr') || document.querySelector('input[placeholder*="weekdays"]');
+      if (!input) return false;
+      input.focus();
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, 'weekdays at 08:30');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    let previewSeen = /Parsed:/i.test(text);
     for (let i = 0; i < 25 && !previewSeen; i++) {
       await sleep(400);
       text = await bodyText();
-      previewSeen = /Preview:/i.test(text);
+      previewSeen = /Parsed:/i.test(text);
     }
     record("ui/governor", "Governor shows Routine scheduler panel with live preview", onGovernor && /Routine scheduler/i.test(text) && previewSeen,
       previewSeen ? "preview rendered" : text.replace(/\s+/g, " ").slice(0, 180));
@@ -197,7 +208,7 @@ async function main() {
     const clicked = await evaluate(`(() => { const b = Array.from(document.querySelectorAll('button')).find((x) => /Benchmark context/i.test(x.innerText || '')); if (!b) return false; b.click(); return true; })()`);
     await sleep(6000);
     text = await bodyText();
-    record("ui/evals", "Evals benchmark shows outline cold/warm cache metrics (#197)", onEvals && clicked && /Outline cold/i.test(text) && /Outline cache hit/i.test(text),
+    record("ui/evals", "Evals benchmark shows outline cold/warm cache metrics (#197)", onEvals && clicked && /Outline cold/i.test(text) && /Outline (cache )?hit/i.test(text),
       clicked ? text.replace(/\s+/g, " ").slice(0, 220) : "benchmark button not found");
   } catch (e) { record("ui", "section completed", false, String(e?.stack || e).slice(0, 300)); }
 
