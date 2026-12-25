@@ -1,7 +1,12 @@
 use crate::util::now_epoch_ms;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
@@ -22,6 +27,10 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 const ENVELOPE_NONCE_MIN_LEN: usize = 12;
 const ENVELOPE_NONCE_MAX_LEN: usize = 128;
 const ENVELOPE_CIPHERTEXT_MAX_LEN: usize = 65_536;
+const E2E_KEY_BYTES: usize = 32;
+const E2E_NONCE_BYTES: usize = 24;
+const E2E_TAG_BYTES: usize = 16;
+const E2E_MAX_PLAINTEXT_BYTES: usize = 48 * 1024;
 const ENVELOPE_NONCE_CACHE_CAP: usize = 4_096;
 const ENVELOPE_RATE_WINDOW_MS: u64 = 10_000;
 const ENVELOPE_RATE_MAX_REQUESTS: usize = 60;
@@ -214,6 +223,172 @@ impl EnvelopeGate {
 
 #[derive(Default)]
 pub struct EnvelopeGateState(Mutex<EnvelopeGate>);
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyNumberInfo {
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub safety_number: String,
+    pub key_stored: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DecryptedEnvelope {
+    pub workspace_id: String,
+    pub room_id: String,
+    pub key_id: String,
+    pub sent_at: u64,
+    pub plaintext: String,
+    pub nonce_cache_size: usize,
+    pub client_requests_in_window: usize,
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Formats a SHA-256 digest of key material into 16 uppercase 4-char blocks,
+/// matching `frontend-upgrade/src/relayFederation.ts:formatSafetyNumber`.
+fn safety_number_from_key_material(key_bytes: &[u8]) -> String {
+    let digest = Sha256::digest(key_bytes);
+    let upper = hex_lower(&digest).to_ascii_uppercase();
+    upper
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Deterministic, collision-resistant vault key name (always 34 ASCII chars)
+/// derived from `(workspace_id, room_id, key_id)`.
+fn e2e_vault_key_name(workspace_id: &str, room_id: &str, key_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    for field in [workspace_id, room_id, key_id] {
+        hasher.update((field.len() as u32).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    let hex = hex_lower(&hasher.finalize());
+    format!("relay_e2e_{}", &hex[..24])
+}
+
+/// Canonical length-prefixed AEAD associated data binding `(workspaceId, roomId, keyId, sentAt)`.
+fn compute_envelope_aad(workspace_id: &str, room_id: &str, key_id: &str, sent_at: u64) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(workspace_id.len() + room_id.len() + key_id.len() + 20);
+    for field in [workspace_id, room_id, key_id] {
+        aad.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        aad.extend_from_slice(field.as_bytes());
+    }
+    aad.extend_from_slice(&sent_at.to_be_bytes());
+    aad
+}
+
+fn encrypt_envelope_with_key(
+    key: &[u8; E2E_KEY_BYTES],
+    workspace_id: &str,
+    room_id: &str,
+    key_id: &str,
+    plaintext: &str,
+    sent_at: u64,
+) -> Result<EncryptedEnvelope, String> {
+    if !valid_workspace_id(workspace_id) {
+        return Err("invalid workspace id".to_string());
+    }
+    if !valid_room_id(room_id) {
+        return Err("invalid room id".to_string());
+    }
+    if !valid_room_id(key_id) {
+        return Err("invalid key id".to_string());
+    }
+    if plaintext.is_empty() || plaintext.len() > E2E_MAX_PLAINTEXT_BYTES {
+        return Err("plaintext must be 1..=49152 bytes".to_string());
+    }
+    let mut nonce = [0u8; E2E_NONCE_BYTES];
+    getrandom::getrandom(&mut nonce).map_err(|e| format!("csprng failed: {e}"))?;
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let aad = compute_envelope_aad(workspace_id, room_id, key_id, sent_at);
+    let ct = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "envelope encryption failed".to_string())?;
+    let env = EncryptedEnvelope {
+        workspace_id: workspace_id.to_string(),
+        room_id: room_id.to_string(),
+        key_id: key_id.to_string(),
+        nonce: BASE64_STD.encode(nonce),
+        ciphertext: BASE64_STD.encode(ct),
+        sent_at,
+    };
+    validate_encrypted_envelope(&env)?;
+    Ok(env)
+}
+
+fn decrypt_envelope_with_key(
+    key: &[u8; E2E_KEY_BYTES],
+    envelope: &EncryptedEnvelope,
+) -> Result<String, String> {
+    validate_encrypted_envelope(envelope)?;
+    let nonce_bytes = BASE64_STD
+        .decode(envelope.nonce.trim())
+        .map_err(|_| "invalid base64 nonce".to_string())?;
+    if nonce_bytes.len() != E2E_NONCE_BYTES {
+        return Err("envelope nonce must decode to 24 bytes".to_string());
+    }
+    let ct_bytes = BASE64_STD
+        .decode(envelope.ciphertext.trim())
+        .map_err(|_| "invalid base64 ciphertext".to_string())?;
+    if ct_bytes.len() <= E2E_TAG_BYTES {
+        return Err("envelope ciphertext too short".to_string());
+    }
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let aad = compute_envelope_aad(
+        &envelope.workspace_id,
+        &envelope.room_id,
+        &envelope.key_id,
+        envelope.sent_at,
+    );
+    let plain = cipher
+        .decrypt(
+            XNonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &ct_bytes,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "envelope decryption failed: authentication tag or AAD mismatch".to_string())?;
+    String::from_utf8(plain).map_err(|_| "decrypted plaintext is not valid UTF-8".to_string())
+}
+
+fn load_room_key_from_vault(
+    workspace_id: &str,
+    room_id: &str,
+    key_id: &str,
+) -> Result<[u8; E2E_KEY_BYTES], String> {
+    if !valid_workspace_id(workspace_id) || !valid_room_id(room_id) || !valid_room_id(key_id) {
+        return Err("invalid workspace, room, or key id".to_string());
+    }
+    let name = e2e_vault_key_name(workspace_id, room_id, key_id);
+    let raw = crate::secrets::read_secret_internal(&name)
+        .ok_or_else(|| "room encryption key not found in vault".to_string())?;
+    let bytes = BASE64_STD
+        .decode(raw.trim())
+        .map_err(|_| "stored room key is corrupt".to_string())?;
+    bytes
+        .try_into()
+        .map_err(|_| "stored room key must be 32 bytes".to_string())
+}
 
 struct RelayThread {
     stop: Arc<AtomicBool>,
@@ -802,6 +977,103 @@ pub fn relay_forward_envelope(
         .lock()
         .map_err(|_| "envelope gate lock poisoned".to_string())?;
     guard.admit(client_id.as_deref().unwrap_or("local"), &envelope, now_epoch_ms())
+}
+
+/// Generates a 32-byte CSPRNG XChaCha20-Poly1305 room key and stores it only
+/// inside the OS keychain / `0o600` vault (#102). Never returns raw key bytes.
+#[tauri::command]
+pub fn relay_e2e_generate_key(
+    vault_lock: State<'_, crate::secrets::SecretVaultLock>,
+    workspace_id: String,
+    room_id: String,
+    key_id: String,
+) -> Result<SafetyNumberInfo, String> {
+    if !valid_workspace_id(&workspace_id) || !valid_room_id(&room_id) || !valid_room_id(&key_id) {
+        return Err("invalid workspace, room, or key id".to_string());
+    }
+    let mut key = [0u8; E2E_KEY_BYTES];
+    getrandom::getrandom(&mut key).map_err(|e| format!("csprng failed: {e}"))?;
+    let name = e2e_vault_key_name(&workspace_id, &room_id, &key_id);
+    let encoded = BASE64_STD.encode(key);
+    {
+        let _g = vault_lock
+            .0
+            .lock()
+            .map_err(|_| "vault lock poisoned".to_string())?;
+        crate::secrets::write_secret_internal(&name, &encoded)?;
+    }
+    let safety_number = safety_number_from_key_material(&key);
+    Ok(SafetyNumberInfo {
+        workspace_id,
+        room_id,
+        key_id,
+        safety_number,
+        key_stored: true,
+    })
+}
+
+/// Returns the 16-block SHA-256 safety number for an existing vault-stored room key.
+#[tauri::command]
+pub fn relay_e2e_safety_number(
+    workspace_id: String,
+    room_id: String,
+    key_id: String,
+) -> Result<SafetyNumberInfo, String> {
+    let key = load_room_key_from_vault(&workspace_id, &room_id, &key_id)?;
+    Ok(SafetyNumberInfo {
+        workspace_id,
+        room_id,
+        key_id,
+        safety_number: safety_number_from_key_material(&key),
+        key_stored: true,
+    })
+}
+
+/// Encrypts plaintext into an AAD-bound XChaCha20-Poly1305 envelope using the vault key.
+#[tauri::command]
+pub fn relay_e2e_encrypt(
+    workspace_id: String,
+    room_id: String,
+    key_id: String,
+    plaintext: String,
+) -> Result<EncryptedEnvelope, String> {
+    let key = load_room_key_from_vault(&workspace_id, &room_id, &key_id)?;
+    encrypt_envelope_with_key(
+        &key,
+        &workspace_id,
+        &room_id,
+        &key_id,
+        &plaintext,
+        now_epoch_ms(),
+    )
+}
+
+/// Admits an envelope through the replay-nonce cache and rate limiter, then
+/// decrypts it with XChaCha20-Poly1305 + canonical AAD verification (#102).
+#[tauri::command]
+pub fn relay_e2e_decrypt(
+    gate: State<'_, EnvelopeGateState>,
+    client_id: Option<String>,
+    envelope: EncryptedEnvelope,
+) -> Result<DecryptedEnvelope, String> {
+    let admitted = {
+        let mut guard = gate
+            .0
+            .lock()
+            .map_err(|_| "envelope gate lock poisoned".to_string())?;
+        guard.admit(client_id.as_deref().unwrap_or("local"), &envelope, now_epoch_ms())?
+    };
+    let key = load_room_key_from_vault(&envelope.workspace_id, &envelope.room_id, &envelope.key_id)?;
+    let plaintext = decrypt_envelope_with_key(&key, &envelope)?;
+    Ok(DecryptedEnvelope {
+        workspace_id: admitted.workspace_id,
+        room_id: admitted.room_id,
+        key_id: admitted.key_id,
+        sent_at: admitted.sent_at,
+        plaintext,
+        nonce_cache_size: admitted.nonce_cache_size,
+        client_requests_in_window: admitted.client_requests_in_window,
+    })
 }
 
 #[tauri::command]
@@ -1710,5 +1982,121 @@ mod fuzz_and_concurrency_tests {
         // After the 10s window elapses, peer-1 is allowed again and expired buckets evict.
         assert_eq!(limiter.allow("peer-1", 12_001).unwrap(), 1);
         assert_eq!(limiter.allow("peer-3", 13_501).unwrap(), 1);
+    }
+
+    #[test]
+    fn e2e_encrypt_decrypt_round_trip_and_two_workspace_isolation() {
+        let key_a = [0x11u8; E2E_KEY_BYTES];
+        let key_b = [0x22u8; E2E_KEY_BYTES];
+        let env_a = encrypt_envelope_with_key(
+            &key_a,
+            "company",
+            "general",
+            "k-2026-12",
+            "secret company standup",
+            1_735_000_000_123,
+        )
+        .unwrap();
+        let env_b = encrypt_envelope_with_key(
+            &key_b,
+            "personal",
+            "general",
+            "k-2026-12",
+            "private personal note",
+            1_735_000_000_456,
+        )
+        .unwrap();
+        assert!(!env_a.ciphertext.contains("secret company standup"));
+        assert_eq!(
+            decrypt_envelope_with_key(&key_a, &env_a).unwrap(),
+            "secret company standup"
+        );
+        assert_eq!(
+            decrypt_envelope_with_key(&key_b, &env_b).unwrap(),
+            "private personal note"
+        );
+        // Cross-workspace key fails loudly.
+        assert!(decrypt_envelope_with_key(&key_b, &env_a).is_err());
+        assert!(decrypt_envelope_with_key(&key_a, &env_b).is_err());
+    }
+
+    #[test]
+    fn e2e_decrypt_rejects_wrong_key_tampered_ciphertext_and_aad_swap() {
+        let key = [0x33u8; E2E_KEY_BYTES];
+        let wrong_key = [0x44u8; E2E_KEY_BYTES];
+        let env = encrypt_envelope_with_key(
+            &key,
+            "company",
+            "room-a",
+            "k-1",
+            "launch check",
+            1_735_000_000_999,
+        )
+        .unwrap();
+
+        assert!(decrypt_envelope_with_key(&wrong_key, &env).is_err());
+
+        // Flip one byte in decoded ciphertext.
+        let mut raw_ct = BASE64_STD.decode(&env.ciphertext).unwrap();
+        raw_ct[0] ^= 0x01;
+        let mut tampered = env.clone();
+        tampered.ciphertext = BASE64_STD.encode(raw_ct);
+        assert!(decrypt_envelope_with_key(&key, &tampered).is_err());
+
+        // Any AAD field mutation fails authentication tag check.
+        let mut ws_swap = env.clone();
+        ws_swap.workspace_id = "personal".to_string();
+        assert!(decrypt_envelope_with_key(&key, &ws_swap).is_err());
+
+        let mut room_swap = env.clone();
+        room_swap.room_id = "room-b".to_string();
+        assert!(decrypt_envelope_with_key(&key, &room_swap).is_err());
+
+        let mut key_swap = env.clone();
+        key_swap.key_id = "k-2".to_string();
+        assert!(decrypt_envelope_with_key(&key, &key_swap).is_err());
+
+        let mut ts_swap = env;
+        ts_swap.sent_at += 1;
+        assert!(decrypt_envelope_with_key(&key, &ts_swap).is_err());
+    }
+
+    #[test]
+    fn e2e_gate_plus_decrypt_rejects_replayed_nonce_and_bad_inputs() {
+        let key = [0x55u8; E2E_KEY_BYTES];
+        let env = encrypt_envelope_with_key(&key, "company", "general", "k-1", "hi", 1000).unwrap();
+        let mut gate = EnvelopeGate::default();
+        assert!(gate.admit("peer-a", &env, 1001).is_ok());
+        assert_eq!(decrypt_envelope_with_key(&key, &env).unwrap(), "hi");
+        assert_eq!(
+            gate.admit("peer-a", &env, 1002).unwrap_err(),
+            "replayed envelope nonce"
+        );
+
+        assert!(encrypt_envelope_with_key(&key, "company", "general", "k-1", "", 1000).is_err());
+        let huge = "x".repeat(E2E_MAX_PLAINTEXT_BYTES + 1);
+        assert!(encrypt_envelope_with_key(&key, "company", "general", "k-1", &huge, 1000).is_err());
+
+        let mut short_nonce = env;
+        short_nonce.nonce = BASE64_STD.encode([1u8; 12]);
+        assert_eq!(
+            decrypt_envelope_with_key(&key, &short_nonce).unwrap_err(),
+            "envelope nonce must decode to 24 bytes"
+        );
+    }
+
+    #[test]
+    fn e2e_safety_number_matches_16_block_uppercase_format() {
+        let fp = safety_number_from_key_material(&[0xab; E2E_KEY_BYTES]);
+        let parts: Vec<&str> = fp.split(' ').collect();
+        assert_eq!(parts.len(), 16);
+        assert!(parts
+            .iter()
+            .all(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())));
+        assert_eq!(e2e_vault_key_name("company", "general", "k-1").len(), 34);
+        assert_ne!(
+            e2e_vault_key_name("a|b", "c", "k"),
+            e2e_vault_key_name("a", "b|c", "k")
+        );
     }
 }
