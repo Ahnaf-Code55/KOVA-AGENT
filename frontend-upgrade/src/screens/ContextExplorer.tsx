@@ -20,17 +20,19 @@ import type { OutlineResult, RelatedFilesResult, SyntaxCheckResult } from '../co
 import { createRequestGate, formatBytes } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
+import ContextPreviewPanel from './ContextPreviewPanel';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
 import './contextExplorer.css';
 
-type TabId = 'graph' | 'outline' | 'syntax';
+type TabId = 'graph' | 'outline' | 'syntax' | 'preview';
 
 const TABS: { id: TabId; label: string; icon: 'layers' | 'file-text' | 'check-square' }[] = [
   { id: 'graph', label: 'Dependency graph', icon: 'layers' },
   { id: 'outline', label: 'Structural outline', icon: 'file-text' },
   { id: 'syntax', label: 'Syntax gate', icon: 'check-square' },
+  { id: 'preview', label: 'Project context', icon: 'file-text' },
 ];
 
 const EXTENSIONS = ['rs', 'ts', 'tsx', 'js', 'jsx', 'py', 'json'];
@@ -557,7 +559,7 @@ export default function ContextExplorer() {
         <div>
           <span className="ops-eyebrow">Work · Local context</span>
           <h1>Context explorer</h1>
-          <p>Inspect import graphs, structural outlines and pre-write syntax checks for repository files.</p>
+          <p>Inspect repository structure, syntax and project context.</p>
         </div>
         <span className="kova-ops-badge">Read-only · local files</span>
       </header>
@@ -596,6 +598,7 @@ export default function ContextExplorer() {
             {tab === 'graph' && <DependencyGraphPanel />}
             {tab === 'outline' && <OutlinePanel />}
             {tab === 'syntax' && <SyntaxGatePanel />}
+            {tab === 'preview' && <ContextPreviewPanel />}
           </div>
         </>
       )}
