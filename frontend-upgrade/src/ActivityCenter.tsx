@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   ACTIVITY_MAX_ITEMS,
+  buildActivityAnnouncement,
   countUnreadActivities,
-  mapEventToActivity,
+  formatActivityError,
+  mapActivityBatch,
   mergeActivityItems,
 } from './activityCenterLogic';
 import type { ActivityItem } from './activityCenterLogic';
@@ -16,20 +18,31 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [lastReadSeq, setLastReadSeq] = useState(0);
   const [error, setError] = useState('');
+  const [announcement, setAnnouncement] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const lastSeenSeqRef = useRef<number | null>(null);
 
   const loadRecent = useCallback(async () => {
     if (!available) return;
     try {
       const raw = await invoke<unknown>('event_stream_recent', { limit: ACTIVITY_MAX_ITEMS });
-      const mapped = Array.isArray(raw)
-        ? raw.map(mapEventToActivity).filter((i): i is ActivityItem => i !== null)
-        : [];
+      const mapped = mapActivityBatch(raw, ACTIVITY_MAX_ITEMS);
       setItems(prev => mergeActivityItems(prev, mapped, ACTIVITY_MAX_ITEMS));
       setError('');
+      const maxSeq = mapped.reduce((max, item) => Math.max(max, item.seq), -1);
+      if (lastSeenSeqRef.current === null) {
+        lastSeenSeqRef.current = maxSeq;
+      } else {
+        const fresh = mapped.filter(item => item.seq > (lastSeenSeqRef.current ?? -1));
+        if (fresh.length > 0) {
+          lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, maxSeq);
+          setAnnouncement(buildActivityAnnouncement(fresh));
+        }
+      }
     } catch (reason) {
-      setError(String(reason));
+      setError(formatActivityError(reason));
     }
   }, [available]);
 
@@ -42,8 +55,10 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
 
   useEffect(() => {
     if (!open) return;
+    popoverRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -77,6 +92,7 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
         aria-label={unread > 0 ? `Activity Center (${unread} unread)` : 'Activity Center'}
         aria-expanded={open}
         aria-haspopup="dialog"
+        aria-controls="kova-activity-popover"
         onClick={() => {
           const next = !open;
           setOpen(next);
@@ -84,11 +100,22 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
         }}
       >
         <Icon name="bell" size={17} />
-        {unread > 0 && <span className="p2-badge-count" aria-live="polite">{unread > 99 ? '99+' : unread}</span>}
+        {unread > 0 && <span className="p2-badge-count" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
       </button>
 
+      <span className="p2-activity-sr" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </span>
+
       {open && (
-        <div className="p2-activity-popover" role="dialog" aria-label="Activity Center">
+        <div
+          id="kova-activity-popover"
+          ref={popoverRef}
+          className="p2-activity-popover"
+          role="dialog"
+          aria-label="Activity Center"
+          tabIndex={-1}
+        >
           <div className="p2-activity-head">
             <strong>Activity Center</strong>
             <div className="p2-activity-actions">
@@ -100,7 +127,7 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
           {!items.length ? (
             <p className="p2-activity-empty">No recent alerts or lifecycle events.</p>
           ) : (
-            <ul className="p2-activity-list" aria-live="polite">
+            <ul className="p2-activity-list">
               {items.map(item => (
                 <li key={item.id} className={`p2-act-item p2-sev-${item.severity}${item.seq > lastReadSeq ? ' is-unread' : ''}`}>
                   <button
@@ -109,6 +136,9 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
                       setLastReadSeq(prev => Math.max(prev, item.seq));
                       setOpen(false);
                       onNavigate(item.targetScreen);
+                      window.requestAnimationFrame(() => {
+                        document.getElementById('kova-main-content')?.focus();
+                      });
                     }}
                   >
                     <div className="p2-act-top">

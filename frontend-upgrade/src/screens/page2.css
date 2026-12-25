@@ -23,7 +23,9 @@
 .p2-activity-wrap { position: relative; }
 .shell-bell-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
 .p2-badge-count { position: absolute; top: -4px; right: -4px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
-.p2-activity-popover { position: absolute; right: 0; top: 42px; width: min(360px, 90vw); max-height: 440px; overflow: auto; z-index: 60; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22); padding: 10px; }
+.p2-activity-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.p2-activity-popover { position: absolute; right: 0; top: 42px; width: min(360px, calc(100vw - 24px)); max-height: min(440px, calc(100vh - 80px)); overflow: auto; overscroll-behavior: contain; z-index: 60; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22); padding: 10px; }
+.p2-activity-popover:focus { outline: none; }
 .p2-activity-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .p2-activity-actions { display: flex; gap: 6px; }
 .p2-activity-actions button { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
@@ -34,10 +36,10 @@
 .p2-act-item.is-unread button { border-color: var(--accent); }
 .p2-act-item.p2-sev-warn button { border-left: 3px solid #d97706; }
 .p2-act-item.p2-sev-critical button { border-left: 3px solid #dc2626; }
-.p2-act-top { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
-.p2-act-top span { color: var(--muted); font-size: 11px; text-transform: uppercase; }
-.p2-act-item p { margin: 4px 0; font-size: 12px; color: var(--muted); }
-.p2-act-item small { font-size: 11px; color: var(--muted); }
+.p2-act-top { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.p2-act-top span { color: var(--muted); font-size: 11px; text-transform: uppercase; white-space: nowrap; }
+.p2-act-item p { margin: 4px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.p2-act-item small { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 
 /* Cost Flamegraph */
 .p2-flame-list { display: grid; gap: 8px; margin-top: 8px; }
