@@ -319,6 +319,152 @@ pub struct WorktreeInfo {
     pub branch: String,
 }
 
+fn resolve_trusted_repo_with_list(
+    repo_cwd: Option<String>,
+    trusted: &[String],
+) -> Result<PathBuf, String> {
+    let raw = repo_cwd
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "repo_cwd is required".to_string())?;
+    let dir = fs::canonicalize(&raw).map_err(|e| format!("invalid repo_cwd: {e}"))?;
+    if !dir.is_dir() {
+        return Err("repo_cwd is not a directory".to_string());
+    }
+    let dir_str = dir.to_string_lossy().to_string();
+    if !trusted.iter().any(|r| r == &dir_str) {
+        return Err(
+            "repository is not trusted; add it via harness_trusted_repo_add first".to_string(),
+        );
+    }
+    Ok(dir)
+}
+
+fn ensure_worktree_root_contained(repo_dir: &Path, create: bool) -> Result<PathBuf, String> {
+    let wt_root = repo_dir.join(".ox-worktrees");
+    if wt_root.exists() || fs::symlink_metadata(&wt_root).is_ok() {
+        let meta = fs::symlink_metadata(&wt_root).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err(".ox-worktrees must not be a symlink".to_string());
+        }
+        if !meta.is_dir() {
+            return Err(".ox-worktrees is not a directory".to_string());
+        }
+    } else if create {
+        fs::create_dir_all(&wt_root).map_err(|e| format!("mkdir failed: {e}"))?;
+    } else {
+        return Ok(wt_root);
+    }
+    let canon_root = fs::canonicalize(&wt_root).map_err(|e| format!("invalid .ox-worktrees: {e}"))?;
+    if !canon_root.starts_with(repo_dir) {
+        return Err(".ox-worktrees escapes repository root".to_string());
+    }
+    Ok(canon_root)
+}
+
+fn create_worktree_in_trusted_repo(
+    task_id: String,
+    repo_cwd: Option<String>,
+    trusted: &[String],
+) -> Result<WorktreeInfo, String> {
+    if !valid_id(&task_id) {
+        return Err("invalid task id (use letters, digits, -, _)".to_string());
+    }
+    let dir = resolve_trusted_repo_with_list(repo_cwd, trusted)?;
+    let wt_root = ensure_worktree_root_contained(&dir, true)?;
+    let target = wt_root.join(&task_id);
+    if target.exists() || fs::symlink_metadata(&target).is_ok() {
+        return Err(format!("worktree already exists: {task_id}"));
+    }
+    let branch = format!("ox/{task_id}");
+    let out = Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            &branch,
+            "--",
+            target.to_str().ok_or("non-utf8 path")?,
+        ])
+        .current_dir(&dir)
+        .output()
+        .map_err(|e| format!("git worktree failed: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(WorktreeInfo {
+        task_id,
+        path: target.to_string_lossy().to_string(),
+        branch,
+    })
+}
+
+fn remove_worktree_in_trusted_repo(
+    task_id: String,
+    repo_cwd: Option<String>,
+    force: bool,
+    trusted: &[String],
+) -> Result<bool, String> {
+    if !valid_id(&task_id) {
+        return Err("invalid task id".to_string());
+    }
+    let dir = resolve_trusted_repo_with_list(repo_cwd, trusted)?;
+    let wt_root = ensure_worktree_root_contained(&dir, false)?;
+    if !wt_root.exists() {
+        return Ok(false);
+    }
+    let target = wt_root.join(&task_id);
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return Ok(false);
+    };
+    if meta.file_type().is_symlink() {
+        return Err("refusing to remove symlink worktree".to_string());
+    }
+    let canon_target = fs::canonicalize(&target).map_err(|e| format!("invalid worktree path: {e}"))?;
+    if !canon_target.starts_with(&wt_root) {
+        return Err("worktree path escapes .ox-worktrees".to_string());
+    }
+    if !force {
+        let status = Command::new("git")
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .current_dir(&canon_target)
+            .output()
+            .map_err(|e| format!("git status failed: {e}"))?;
+        if !status.status.success() {
+            return Err(format!(
+                "unable to inspect worktree cleanliness: {}",
+                String::from_utf8_lossy(&status.stderr).trim()
+            ));
+        }
+        if !status.stdout.is_empty() {
+            return Err(format!(
+                "worktree '{task_id}' has uncommitted changes; pass force: true to discard them"
+            ));
+        }
+    }
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.push("--");
+    args.push(canon_target.to_str().ok_or("non-utf8 path")?);
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(&dir)
+        .output()
+        .map_err(|e| format!("git worktree remove failed: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !force && stderr.to_ascii_lowercase().contains("modified or untracked") {
+            return Err(format!(
+                "worktree '{task_id}' has uncommitted changes; pass force: true to discard them"
+            ));
+        }
+        return Err(stderr);
+    }
+    Ok(true)
+}
+
 #[tauri::command]
 pub fn harness_worktree_list(repo_cwd: Option<String>) -> Result<Vec<WorktreeInfo>, String> {
     let dir = resolve_repo_dir(repo_cwd)?;
@@ -350,77 +496,18 @@ pub fn harness_worktree_create(
     task_id: String,
     repo_cwd: Option<String>,
 ) -> Result<WorktreeInfo, String> {
-    if !valid_id(&task_id) {
-        return Err("invalid task id (use letters, digits, -, _)".to_string());
-    }
-    let dir = resolve_repo_dir(repo_cwd)?;
-    let wt_root = dir.join(".ox-worktrees");
-    if wt_root.exists() {
-        let meta = fs::symlink_metadata(&wt_root).map_err(|e| e.to_string())?;
-        if meta.file_type().is_symlink() {
-            return Err(".ox-worktrees must not be a symlink".to_string());
-        }
-    }
-    fs::create_dir_all(&wt_root).map_err(|e| format!("mkdir failed: {e}"))?;
-    let target = wt_root.join(&task_id);
-    if target.exists() {
-        return Err(format!("worktree already exists: {task_id}"));
-    }
-    let branch = format!("ox/{task_id}");
-    let out = Command::new("git")
-        .args([
-            "worktree",
-            "add",
-            "-b",
-            &branch,
-            "--",
-            target.to_str().ok_or("non-utf8 path")?,
-        ])
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("git worktree failed: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(WorktreeInfo {
-        task_id,
-        path: target.to_string_lossy().to_string(),
-        branch,
-    })
+    let trusted = read_trusted_repos()?;
+    create_worktree_in_trusted_repo(task_id, repo_cwd, &trusted)
 }
 
 #[tauri::command]
-pub fn harness_worktree_remove(task_id: String, repo_cwd: Option<String>) -> Result<bool, String> {
-    if !valid_id(&task_id) {
-        return Err("invalid task id".to_string());
-    }
-    let dir = resolve_repo_dir(repo_cwd)?;
-    let target = dir.join(".ox-worktrees").join(&task_id);
-    if !target.exists() {
-        return Ok(false);
-    }
-    if fs::symlink_metadata(&target)
-        .map_err(|e| e.to_string())?
-        .file_type()
-        .is_symlink()
-    {
-        return Err("refusing to remove symlink worktree".to_string());
-    }
-    let out = Command::new("git")
-        .args([
-            "worktree",
-            "remove",
-            "--force",
-            "--",
-            target.to_str().ok_or("non-utf8 path")?,
-        ])
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("git worktree remove failed: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(true)
+pub fn harness_worktree_remove(
+    task_id: String,
+    repo_cwd: Option<String>,
+    force: Option<bool>,
+) -> Result<bool, String> {
+    let trusted = read_trusted_repos()?;
+    remove_worktree_in_trusted_repo(task_id, repo_cwd, force.unwrap_or(false), &trusted)
 }
 
 #[derive(Serialize)]
@@ -921,5 +1008,140 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].held_by_agent, "ahnaf");
         assert_eq!(hits[0].held_by_task, "t-backend");
+    }
+
+    fn init_temp_git_repo(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "kova-harness-wt-{tag}-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git cmd");
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@kova.local"]);
+        run(&["config", "user.name", "KOVA Test"]);
+        fs::write(dir.join("README.md"), "hello\n").unwrap();
+        run(&["add", "README.md"]);
+        run(&["commit", "-m", "init"]);
+        dir
+    }
+
+    #[test]
+    fn worktree_create_and_remove_reject_untrusted_repo() {
+        let repo = init_temp_git_repo("untrusted");
+        let repo_str = repo.to_string_lossy().to_string();
+        let err_create =
+            create_worktree_in_trusted_repo("task-1".into(), Some(repo_str.clone()), &[])
+                .err()
+                .expect("untrusted create must fail");
+        assert!(err_create.contains("repository is not trusted"), "{err_create}");
+        let err_remove =
+            remove_worktree_in_trusted_repo("task-1".into(), Some(repo_str), false, &[])
+                .expect_err("untrusted remove must fail");
+        assert!(err_remove.contains("repository is not trusted"), "{err_remove}");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn worktree_remove_guards_dirty_allows_clean_and_explicit_force() {
+        let repo = init_temp_git_repo("dirty-clean");
+        let canon = fs::canonicalize(&repo).unwrap().to_string_lossy().to_string();
+        let trusted = vec![canon.clone()];
+
+        // Clean worktree removes with force = false.
+        let clean =
+            create_worktree_in_trusted_repo("clean-task".into(), Some(canon.clone()), &trusted)
+                .unwrap();
+        assert!(PathBuf::from(&clean.path).is_dir());
+        assert!(
+            remove_worktree_in_trusted_repo("clean-task".into(), Some(canon.clone()), false, &trusted)
+                .unwrap()
+        );
+        assert!(!PathBuf::from(&clean.path).exists());
+
+        // Tracked modification blocks non-force removal.
+        let dirty =
+            create_worktree_in_trusted_repo("dirty-task".into(), Some(canon.clone()), &trusted)
+                .unwrap();
+        fs::write(PathBuf::from(&dirty.path).join("README.md"), "modified\n").unwrap();
+        let err = remove_worktree_in_trusted_repo(
+            "dirty-task".into(),
+            Some(canon.clone()),
+            false,
+            &trusted,
+        )
+        .unwrap_err();
+        assert!(err.contains("uncommitted changes"), "{err}");
+        assert!(PathBuf::from(&dirty.path).is_dir());
+
+        // Untracked file also blocks non-force removal.
+        fs::write(PathBuf::from(&dirty.path).join("README.md"), "hello\n").unwrap();
+        fs::write(PathBuf::from(&dirty.path).join("scratch.txt"), "untracked\n").unwrap();
+        let err2 = remove_worktree_in_trusted_repo(
+            "dirty-task".into(),
+            Some(canon.clone()),
+            false,
+            &trusted,
+        )
+        .unwrap_err();
+        assert!(err2.contains("uncommitted changes"), "{err2}");
+
+        // Explicit force: true removes the dirty worktree.
+        assert!(
+            remove_worktree_in_trusted_repo("dirty-task".into(), Some(canon), true, &trusted)
+                .unwrap()
+        );
+        assert!(!PathBuf::from(&dirty.path).exists());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_ops_reject_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+        let repo = init_temp_git_repo("symlink-root");
+        let outside = std::env::temp_dir().join(format!(
+            "kova-harness-outside-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+
+        let canon = fs::canonicalize(&repo).unwrap().to_string_lossy().to_string();
+        let trusted = vec![canon.clone()];
+
+        // .ox-worktrees symlink pointing outside repo fails both create and remove.
+        symlink(&outside, repo.join(".ox-worktrees")).unwrap();
+        let err_c =
+            create_worktree_in_trusted_repo("esc".into(), Some(canon.clone()), &trusted)
+                .err()
+                .expect("symlink root create must fail");
+        assert!(err_c.contains("must not be a symlink"), "{err_c}");
+        let err_r =
+            remove_worktree_in_trusted_repo("esc".into(), Some(canon.clone()), true, &trusted)
+                .unwrap_err();
+        assert!(err_r.contains("must not be a symlink"), "{err_r}");
+
+        // Real .ox-worktrees containing a symlinked task entry fails remove.
+        fs::remove_file(repo.join(".ox-worktrees")).unwrap();
+        fs::create_dir_all(repo.join(".ox-worktrees")).unwrap();
+        symlink(&outside, repo.join(".ox-worktrees").join("link-task")).unwrap();
+        let err_child =
+            remove_worktree_in_trusted_repo("link-task".into(), Some(canon), true, &trusted)
+                .unwrap_err();
+        assert!(err_child.contains("symlink worktree"), "{err_child}");
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&outside);
     }
 }
