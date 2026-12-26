@@ -9,6 +9,7 @@ import { MarkdownOutput } from './components/MarkdownOutput';
 import { KovaThinking } from './components/KovaThinking';
 import { extractThinkingAndText, suggestFollowUps } from './components/outputLogic';
 import { composeSystemPrompt, loadSystemPromptConfig } from './systemPrompt';
+import { loadCapabilities } from './capabilities';
 import kovaLogo from './assets/kova-logo.png';
 import './kits.css';
 
@@ -349,6 +350,7 @@ export default function KovaWorkRun({
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
         systemPrompt: composeSystemPrompt(loadSystemPromptConfig()),
+        toolAccess: loadCapabilities().toolAccess,
       }).then(
         handle => {
           sessionIdRef.current = handle.sessionId;

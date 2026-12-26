@@ -22,12 +22,9 @@
   filter: none;
 }
 
-.kova-top-tools[data-shifted="dock"] {
-  right: 442px;
-}
-
+.kova-top-tools[data-shifted="dock"],
 .kova-top-tools[data-shifted="wide"] {
-  right: 574px;
+  right: calc(var(--kwb-w, 500px) + 14px);
 }
 
 .kova-tool-usage {
@@ -97,12 +94,9 @@
   position: relative;
 }
 
-.app[data-workbench="dock"] .chat-home {
-  padding-right: 444px;
-}
-
+.app[data-workbench="dock"] .chat-home,
 .app[data-workbench="wide"] .chat-home {
-  padding-right: 576px;
+  padding-right: calc(var(--kwb-w, 500px) + 16px);
 }
 
 /* Context inspector popover — selective glassmorphism over flat Bento canvas */
@@ -134,8 +128,9 @@
   right: 0;
   bottom: 0;
   z-index: 24;
-  width: 428px;
-  max-width: calc(100vw - 60px);
+  width: var(--kwb-w, 500px);
+  min-width: 360px;
+  max-width: min(82vw, 1120px);
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--line, rgba(255, 255, 255, 0.08));
@@ -145,11 +140,39 @@
   font-family: var(--font-sans);
   font-size: 10.5px;
   animation: kwb-in 190ms var(--ease-enter) both;
-  transition: width 200ms var(--ease-enter);
 }
 
-.kwb[data-width="wide"] {
-  width: 560px;
+.kwb-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  z-index: 30;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.kwb-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.kwb-resize-handle:hover::after,
+.kwb-resize-handle[data-dragging="true"]::after {
+  background: var(--sp-hairline-strong, var(--muted));
+}
+
+.kwb :focus-visible,
+.kova-account-trigger:focus-visible {
+  outline: 1.5px solid var(--muted);
+  outline-offset: 1px;
 }
 
 [data-theme="light"] .kwb {

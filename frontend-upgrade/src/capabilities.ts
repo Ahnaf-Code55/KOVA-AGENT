@@ -18,9 +18,9 @@ export type CapabilityGroup = 'Workbench' | 'Agent & Tools' | 'Interface';
 export type ToolAccessMode = 'auto' | 'on_demand' | 'always';
 
 export const TOOL_ACCESS_OPTIONS: ReadonlyArray<{ id: ToolAccessMode; label: string; description: string }> = [
-  { id: 'auto', label: 'Auto', description: 'Load enabled tools automatically when relevant to your prompt' },
-  { id: 'on_demand', label: 'On demand', description: 'Only attach tools when explicitly referenced with @ or slash commands' },
-  { id: 'always', label: 'Always available', description: 'Keep every enabled tool mounted for every Kova Work turn' },
+  { id: 'auto', label: 'Auto', description: '0 tools on chat (~27 tok), 4 core tools on coding (~300 tok), all 14+ when needed' },
+  { id: 'on_demand', label: 'On demand', description: 'Only expand beyond 4 core tools when explicitly referenced with @, /, or tool names' },
+  { id: 'always', label: 'Always available', description: 'Keep every enabled built-in and MCP tool mounted on every turn' },
 ];
 
 export type CapabilityMeta = {

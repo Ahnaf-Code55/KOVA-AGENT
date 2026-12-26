@@ -92,6 +92,8 @@ export default function KovaWorkbench({
   onUpdateKit,
   onDeleteKit,
   capabilities,
+  onResizeWidth,
+  suppressBrowser = false,
 }: {
   open: boolean;
   widthMode: WorkbenchWidthMode;
@@ -107,6 +109,8 @@ export default function KovaWorkbench({
   onUpdateKit?: (id: string, patch: { title?: string; content?: string }) => void;
   onDeleteKit?: (id: string) => void;
   capabilities?: CapabilitiesState;
+  onResizeWidth?: (px: number) => void;
+  suppressBrowser?: boolean;
 }) {
   const activeTab: WorkbenchTab | null = activeView === 'launcher' || activeView === 'diff' ? null : activeView;
   const available = isTauri();
@@ -120,6 +124,10 @@ export default function KovaWorkbench({
   const [histIdx, setHistIdx] = useState(-1);
   const [frameKey, setFrameKey] = useState(0);
   const [urlError, setUrlError] = useState('');
+  const [embedErr, setEmbedErr] = useState('');
+  const [resizing, setResizing] = useState(false);
+  const frameWrapRef = useRef<HTMLDivElement>(null);
+  const lastEmbedUrlRef = useRef('');
 
   // Terminal state (real PTY on desktop, clean interactive shell preview in browser)
   const [termOut, setTermOut] = useState('');
@@ -225,6 +233,76 @@ export default function KovaWorkbench({
   }, [available]);
 
   const activeUrl = histIdx >= 0 ? history[histIdx] ?? '' : '';
+
+  useEffect(() => {
+    if (!available) return;
+    const shouldShow = open && activeTab === 'browser' && Boolean(activeUrl) && !suppressBrowser;
+    const sync = (forceOpen: boolean) => {
+      if (!shouldShow || !frameWrapRef.current) {
+        void invoke('browser_embed_sync', { visible: false, x: 0, y: 0, width: 0, height: 0 }).catch(() => {});
+        return;
+      }
+      const r = frameWrapRef.current.getBoundingClientRect();
+      if (r.width < 80 || r.height < 80) return;
+      const bounds = { x: r.left, y: r.top, width: r.width, height: r.height };
+      const targetKey = `${activeUrl}#${frameKey}`;
+      if (forceOpen || lastEmbedUrlRef.current !== targetKey) {
+        lastEmbedUrlRef.current = targetKey;
+        setEmbedErr('');
+        void invoke('browser_embed_open', { url: activeUrl, ...bounds }).catch(err => {
+          setEmbedErr(String(err));
+        });
+      } else {
+        void invoke('browser_embed_sync', { visible: true, ...bounds }).catch(() => {});
+      }
+    };
+    const raf = window.requestAnimationFrame(() => sync(false));
+    const onWinResize = () => sync(false);
+    window.addEventListener('resize', onWinResize);
+    const ro = typeof ResizeObserver !== 'undefined' && frameWrapRef.current
+      ? new ResizeObserver(() => sync(false))
+      : null;
+    if (ro && frameWrapRef.current) ro.observe(frameWrapRef.current);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onWinResize);
+      ro?.disconnect();
+      if (!shouldShow) {
+        void invoke('browser_embed_sync', { visible: false, x: 0, y: 0, width: 0, height: 0 }).catch(() => {});
+      }
+    };
+  }, [available, open, activeTab, activeUrl, frameKey, suppressBrowser, widthMode]);
+
+  useEffect(() => {
+    if (!available) return;
+    return () => {
+      void invoke('browser_embed_close').catch(() => {});
+    };
+  }, [available]);
+
+  function startResizeDrag(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 || !onResizeWidth) return;
+    e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
+    setResizing(true);
+    const onMove = (ev: PointerEvent) => {
+      const raw = window.innerWidth - ev.clientX;
+      const max = Math.min(1120, Math.round(window.innerWidth * 0.8));
+      const clamped = Math.max(360, Math.min(max, Math.round(raw)));
+      onResizeWidth(clamped);
+    };
+    const onUp = () => {
+      setResizing(false);
+      target.releasePointerCapture?.(e.pointerId);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
 
   function navigateBrowser(raw: string) {
     const res = normalizeBrowserUrl(raw);
@@ -578,6 +656,15 @@ export default function KovaWorkbench({
 
   return (
     <aside className="kwb" data-width={widthMode} aria-label="Workspace workbench">
+      <div
+        className="kwb-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize right panel"
+        data-dragging={resizing ? 'true' : undefined}
+        onPointerDown={startResizeDrag}
+        onDoubleClick={onToggleWidth}
+      />
       <div className="kwb-head">
         <div className="kwb-tabs" role="tablist" aria-label="Workbench tools">
           <button
@@ -729,16 +816,22 @@ export default function KovaWorkbench({
               ))}
             </div>
             {urlError && <p className="kwb-err" role="alert">{urlError}</p>}
-            <div className="kwb-frame-wrap">
-              {available ? (
-                <div className="kwb-empty">
-                  <strong>Open in System Browser</strong>
-                  <span>For security, KOVA&apos;s desktop CSP isolates embedded frames. Launch URLs directly in your default browser.</span>
-                  <button type="button" className="kwb-btn" onClick={openExternalUrl}>
-                    Open {activeUrl || urlInput}
-                  </button>
-                </div>
-              ) : activeUrl ? (
+            <div ref={frameWrapRef} className="kwb-frame-wrap">
+              {available && activeUrl ? (
+                embedErr ? (
+                  <div className="kwb-empty">
+                    <strong>Embedded browser unavailable</strong>
+                    <span>{embedErr}</span>
+                    <button type="button" className="kwb-btn" onClick={openExternalUrl}>
+                      Open in system browser
+                    </button>
+                  </div>
+                ) : (
+                  <div className="kwb-empty" style={{ opacity: 0.5 }}>
+                    <span>Loading {activeUrl}…</span>
+                  </div>
+                )
+              ) : !available && activeUrl ? (
                 <iframe
                   key={`${activeUrl}-${frameKey}`}
                   className="kwb-frame"
@@ -750,16 +843,21 @@ export default function KovaWorkbench({
               ) : (
                 <div className="kwb-empty">
                   <strong>Built-in Browser</strong>
-                  <span>Preview local dev servers or frameable docs side by side with your session.</span>
-                  <button type="button" className="kwb-btn" onClick={() => navigateBrowser('http://localhost:3000')}>
-                    Open localhost:3000
-                  </button>
+                  <span>Open any website or local dev server right inside KOVA WORK.</span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+                    <button type="button" className="kwb-btn" onClick={() => navigateBrowser('https://oqviangroup.com')}>
+                      oqviangroup.com
+                    </button>
+                    <button type="button" className="kwb-btn" onClick={() => navigateBrowser('http://localhost:3000')}>
+                      localhost:3000
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
             <div className="kwb-note">
-              <span>http/https only · sandboxed iframe</span>
-              <span>Blocked sites open externally</span>
+              <span>{available ? 'isolated native webview · main CSP intact' : 'http/https only · sandboxed iframe'}</span>
+              <span>Drag left edge to resize</span>
             </div>
           </>
         )}

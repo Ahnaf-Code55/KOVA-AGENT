@@ -167,6 +167,16 @@ function App() {
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
+  const [workbenchPx,setWorkbenchPx] = useState<number>(() => {
+    const saved = Number(safeGetItem('kova-workbench-px'));
+    return Number.isFinite(saved) && saved >= 360 && saved <= 1120 ? Math.round(saved) : 500;
+  });
+  function updateWorkbenchPx(px: number) {
+    const clamped = Math.max(360, Math.min(1120, Math.round(px)));
+    setWorkbenchPx(clamped);
+    setWorkbenchWidth(clamped >= 620 ? 'wide' : 'dock');
+    safeSetItem('kova-workbench-px', String(clamped));
+  }
   const sessionScope = workspaceId ?? workspace;
   const [chatSessions,setChatSessions] = useState<ChatSessionItem[]>(() => loadChatSessions('company'));
   const [pinnedIds,setPinnedIds] = useState<string[]>(() => {
@@ -478,7 +488,13 @@ function App() {
       </div>
     );
   }
-  return <div className="app" data-sidebar-hidden={sidebarHidden || inSettings} data-in-settings={inSettings} data-workbench={section === 'KOVA Agent' && workbenchOpen ? workbenchWidth : undefined}>
+  return <div
+    className="app"
+    data-sidebar-hidden={sidebarHidden || inSettings}
+    data-in-settings={inSettings}
+    data-workbench={section === 'KOVA Agent' && workbenchOpen ? workbenchWidth : undefined}
+    style={section === 'KOVA Agent' && workbenchOpen ? ({ '--kwb-w': `${workbenchPx}px` } as React.CSSProperties) : undefined}
+  >
     <SplashFeather />
     <a className="skip-link" href="#kova-main-content">Skip to content</a>
     <nav className="app-rail" aria-label="KOVA navigation" hidden={!sidebarHidden && !inSettings}>
@@ -738,7 +754,9 @@ function App() {
         widthMode={workbenchWidth}
         activeView={workbenchView}
         onSelectView={setWorkbenchView}
-        onToggleWidth={() => setWorkbenchWidth(prev => (prev === 'wide' ? 'dock' : 'wide'))}
+        onToggleWidth={() => updateWorkbenchPx(workbenchPx >= 620 ? 500 : 680)}
+        onResizeWidth={updateWorkbenchPx}
+        suppressBrowser={inSettings || paletteOpen || shortcutsOpen || menu}
         onClose={() => setWorkbenchOpen(false)}
         onOpenTrustedRepos={() => openSettingsSection('repos')}
         kits={kits}

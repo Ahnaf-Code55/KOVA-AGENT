@@ -358,8 +358,95 @@ pub fn tool_definitions_openai() -> Value {
     tool_definitions_openai_with_mcp(&[])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolTier {
+    /// Zero tool schemas — pure chat / greetings (~27 base tokens total).
+    None,
+    /// Pi-class 4-tool core (read_file, write_file, edit_file, run_command).
+    Lean,
+    /// Full 14 built-in tools plus enabled dynamic MCP tools.
+    Full,
+}
+
+const LEAN_CORE_TOOLS: &[&str] = &["read_file", "write_file", "edit_file", "run_command"];
+
+/// Zero-cost deterministic tool tier router wired to Settings → Capabilities → Tool access.
+pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolTier {
+    let mode = tool_access.unwrap_or("auto").trim().to_ascii_lowercase();
+    if mode == "always" {
+        return ToolTier::Full;
+    }
+
+    let lower = prompt.to_ascii_lowercase();
+    const FULL_KEYWORDS: &[&str] = &[
+        "git ", "git\n", "diff", "commit", "branch", "status",
+        "search", "grep", "find ", "rename", "move ", "delete ", "remove ",
+        "mkdir", "create dir", "list dir", "ls ", "tree", "folder",
+        "memory", "remember", "recall", "mcp", "connector", "extension",
+        "plugin", "lsp", "diagnostic", "typecheck", "lint",
+    ];
+    let wants_full = FULL_KEYWORDS.iter().any(|kw| lower.contains(kw))
+        || (mode == "on_demand" && (lower.contains('@') || lower.contains('/')));
+    if wants_full {
+        return ToolTier::Full;
+    }
+
+    const CODE_EXTS: &[&str] = &[
+        ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".go",
+        ".css", ".html", ".json", ".toml", ".yaml", ".yml", ".md", ".sh", ".sql",
+    ];
+    const LEAN_KEYWORDS: &[&str] = &[
+        "read ", "write file", "write code", "write test", "write script", "write function",
+        "write to ", "edit ", "patch", "fix ", "bug", "error", "crash",
+        "refactor", "build", "test", "compile", "cargo", "npm ", "node ",
+        "python", "script", "implement", "update ", "change ", "debug",
+        "file", "repo", "codebase", "project", "inspect", "open ",
+        "create a file", "create file", "add a ", "modify", "rewrite", "run ",
+    ];
+    let wants_lean = CODE_EXTS.iter().any(|ext| lower.contains(ext))
+        || LEAN_KEYWORDS.iter().any(|kw| lower.contains(kw))
+        || (lower.contains('/') && !lower.contains("http://") && !lower.contains("https://"));
+
+    if wants_lean {
+        ToolTier::Lean
+    } else {
+        ToolTier::None
+    }
+}
+
+fn filter_tools_for_tier(all: Value, tier: ToolTier) -> Value {
+    match tier {
+        ToolTier::None => Value::Array(Vec::new()),
+        ToolTier::Full => all,
+        ToolTier::Lean => {
+            let filtered = all
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|item| {
+                            item.get("function")
+                                .and_then(|f| f.get("name"))
+                                .and_then(Value::as_str)
+                                .is_some_and(|n| LEAN_CORE_TOOLS.contains(&n))
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Value::Array(filtered)
+        }
+    }
+}
+
 pub(crate) fn tool_definitions_gemini_with_mcp(dynamic_mcp: &[MountedMcpTool]) -> Value {
-    let list = tool_definitions_openai_with_mcp(dynamic_mcp);
+    tool_definitions_gemini_for_tier(dynamic_mcp, ToolTier::Full)
+}
+
+pub(crate) fn tool_definitions_gemini_for_tier(dynamic_mcp: &[MountedMcpTool], tier: ToolTier) -> Value {
+    if tier == ToolTier::None {
+        return Value::Array(Vec::new());
+    }
+    let list = filter_tools_for_tier(tool_definitions_openai_with_mcp(dynamic_mcp), tier);
     let arr = list.as_array().cloned().unwrap_or_default();
     let decls: Vec<Value> = arr
         .into_iter()
@@ -380,7 +467,14 @@ pub fn tool_definitions_gemini() -> Value {
 }
 
 pub(crate) fn tool_definitions_anthropic_with_mcp(dynamic_mcp: &[MountedMcpTool]) -> Value {
-    let list = tool_definitions_openai_with_mcp(dynamic_mcp);
+    tool_definitions_anthropic_for_tier(dynamic_mcp, ToolTier::Full)
+}
+
+pub(crate) fn tool_definitions_anthropic_for_tier(dynamic_mcp: &[MountedMcpTool], tier: ToolTier) -> Value {
+    if tier == ToolTier::None {
+        return Value::Array(Vec::new());
+    }
+    let list = filter_tools_for_tier(tool_definitions_openai_with_mcp(dynamic_mcp), tier);
     let arr = list.as_array().cloned().unwrap_or_default();
     Value::Array(
         arr.into_iter()
@@ -1240,6 +1334,7 @@ fn dispatch_turn_http(
     system_prompt: &str,
     messages: &[Value],
     dynamic_mcp: &[MountedMcpTool],
+    tool_tier: ToolTier,
     secret: Option<&str>,
     expected_key_label: &str,
     provider_label: &str,
@@ -1282,14 +1377,16 @@ fn dispatch_turn_http(
                     json!({ "role": role, "parts": [{ "text": txt }] })
                 })
                 .collect();
+            let mut payload = json!({
+                "systemInstruction": { "parts": [{ "text": system_prompt }] },
+                "contents": gem_contents
+            });
+            if tool_tier != ToolTier::None {
+                payload["tools"] = tool_definitions_gemini_for_tier(dynamic_mcp, tool_tier);
+            }
             (
                 format!("{base}/models/{model}:streamGenerateContent?alt=sse"),
-                json!({
-                    "systemInstruction": { "parts": [{ "text": system_prompt }] },
-                    "tools": tool_definitions_gemini_with_mcp(dynamic_mcp),
-                    "contents": gem_contents
-                })
-                .to_string(),
+                payload.to_string(),
             )
         }
         ApiProtocol::Anthropic => {
@@ -1298,18 +1395,17 @@ fn dispatch_turn_http(
             })?;
             headers.push(("x-api-key".into(), key.to_string()));
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
-            (
-                format!("{base}/messages"),
-                json!({
-                    "model": model,
-                    "max_tokens": 4096,
-                    "stream": true,
-                    "system": system_prompt,
-                    "tools": tool_definitions_anthropic_with_mcp(dynamic_mcp),
-                    "messages": messages
-                })
-                .to_string(),
-            )
+            let mut payload = json!({
+                "model": model,
+                "max_tokens": 4096,
+                "stream": true,
+                "system": system_prompt,
+                "messages": messages
+            });
+            if tool_tier != ToolTier::None {
+                payload["tools"] = tool_definitions_anthropic_for_tier(dynamic_mcp, tool_tier);
+            }
+            (format!("{base}/messages"), payload.to_string())
         }
         _ => {
             if !is_loopback_http {
@@ -1326,9 +1422,11 @@ fn dispatch_turn_http(
                 "model": model,
                 "max_tokens": 4096,
                 "stream": true,
-                "tools": tool_definitions_openai_with_mcp(dynamic_mcp),
                 "messages": full_msgs
             });
+            if tool_tier != ToolTier::None {
+                payload["tools"] = filter_tools_for_tier(tool_definitions_openai_with_mcp(dynamic_mcp), tool_tier);
+            }
             if !is_loopback_http {
                 payload["stream_options"] = json!({ "include_usage": true });
             }
@@ -1984,6 +2082,7 @@ pub(crate) fn start_engine_run_inner(
     max_turns: Option<usize>,
     permission_mode: Option<PermissionMode>,
     system_prompt_override: Option<String>,
+    tool_access: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
@@ -2027,17 +2126,25 @@ pub(crate) fn start_engine_run_inner(
         }
     };
 
-    let default_base_prompt = "You are a helpful AI assistant inside Kova Work with access to local repository tools. For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. When asked who you are, be honest about the underlying model you are running.";
+    let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
+    let default_base_prompt = match tool_tier {
+        ToolTier::None => "You are a helpful, concise AI assistant inside Kova Work. Be honest about the underlying model you are running.",
+        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work with access to local repository tools. For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. When asked who you are, be honest about the underlying model you are running.",
+    };
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
         .filter(|s| !s.is_empty());
     let mut system_parts = vec![custom_base.unwrap_or_else(|| default_base_prompt.to_string())];
-    if let Some(ext) = build_session_extensions_context(1536) {
-        system_parts.push(ext);
+    if tool_tier == ToolTier::Full {
+        if let Some(ext) = build_session_extensions_context(1536) {
+            system_parts.push(ext);
+        }
     }
-    if let Ok(conn) = store_state.0.lock() {
-        if let Some(mem) = recall_memories_context(&conn, &workspace_id, &prompt, 5, 1024) {
-            system_parts.push(mem);
+    if tool_tier != ToolTier::None {
+        if let Ok(conn) = store_state.0.lock() {
+            if let Some(mem) = recall_memories_context(&conn, &workspace_id, &prompt, 5, 1024) {
+                system_parts.push(mem);
+            }
         }
     }
     let system_prompt = system_parts.join("\n\n");
@@ -2119,9 +2226,13 @@ pub(crate) fn start_engine_run_inner(
     let turns = max_turns.unwrap_or(DEFAULT_MAX_TURNS);
     let store_worker = store_state.clone();
     thread::spawn(move || {
-        // DSH-class reversible per-run dynamic MCP tool mount: discovered at
-        // run start and dropped automatically when this worker thread exits.
-        let dynamic_mcp = discover_enabled_mcp_tools(MAX_DYNAMIC_MCP_TOOLS);
+        // DSH-class reversible per-run dynamic MCP tool mount: only pay MCP
+        // startup cost when the prompt actually routes to Full tier.
+        let dynamic_mcp = if tool_tier == ToolTier::Full {
+            discover_enabled_mcp_tools(MAX_DYNAMIC_MCP_TOOLS)
+        } else {
+            Vec::new()
+        };
         if !dynamic_mcp.is_empty() {
             if let Ok(conn) = store_worker.0.lock() {
                 let names: Vec<&str> = dynamic_mcp.iter().map(|m| m.fn_name.as_str()).collect();
@@ -2199,6 +2310,7 @@ pub(crate) fn start_engine_run_inner(
                     &system_prompt,
                     msgs,
                     &dynamic_mcp,
+                    tool_tier,
                     secret.as_deref(),
                     &expected_key_label,
                     &provider_label,
@@ -2316,6 +2428,7 @@ pub fn engine_run_start(
     max_turns: Option<usize>,
     permission_mode: Option<PermissionMode>,
     system_prompt: Option<String>,
+    tool_access: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     let _g = harness_lock.0.lock().map_err(|_| "harness lock poisoned")?;
     start_engine_run_inner(
@@ -2331,6 +2444,7 @@ pub fn engine_run_start(
         max_turns,
         permission_mode,
         system_prompt,
+        tool_access,
     )
 }
 
@@ -2786,5 +2900,24 @@ mod tests {
         assert!(friendly_http_error(22, "curl: (22) The requested URL returned error: 401").contains("Secret vault"));
         assert!(friendly_http_error(28, "").contains("timed out"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn tool_tier_routes_chat_lean_and_full_with_lean_schema_budget() {
+        assert_eq!(select_tool_tier("hi", Some("auto")), ToolTier::None);
+        assert_eq!(select_tool_tier("write me a poem", Some("auto")), ToolTier::None);
+        assert_eq!(select_tool_tier("can you code?", Some("auto")), ToolTier::None);
+        assert_eq!(select_tool_tier("fix the bug in src/main.rs", Some("auto")), ToolTier::Lean);
+        assert_eq!(select_tool_tier("check git diff and run search", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("hi", Some("always")), ToolTier::Full);
+
+        let none_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::None);
+        let lean_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Lean);
+        let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
+        assert_eq!(none_tools.as_array().unwrap().len(), 0);
+        assert_eq!(lean_tools.as_array().unwrap().len(), 4);
+        assert_eq!(full_tools.as_array().unwrap().len(), 14);
+        let lean_est_tokens = lean_tools.to_string().len() / 4;
+        assert!(lean_est_tokens < 400, "expected lean tools under 400 tokens, got {lean_est_tokens}");
     }
 }

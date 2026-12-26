@@ -2,6 +2,7 @@ pub mod agent_engine;
 pub mod agent_exec;
 pub mod agent_store;
 mod audit;
+pub mod browser;
 mod bundle;
 mod checkpoint;
 mod comms;
@@ -153,6 +154,9 @@ pub fn run() {
             harness::harness_current_dir,
             harness::harness_pick_folder,
             harness::shell_open_url,
+            browser::browser_embed_open,
+            browser::browser_embed_sync,
+            browser::browser_embed_close,
             harness::harness_trusted_repos_list,
             harness::harness_trusted_repo_add,
             harness::harness_trusted_repo_remove,
