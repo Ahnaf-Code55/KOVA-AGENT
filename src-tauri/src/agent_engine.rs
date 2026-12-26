@@ -19,7 +19,7 @@ use crate::extensions::{
     looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
-    add_reflection_internal, harness_budget_check, release_breaker_probe,
+    add_reflection_internal, harness_budget_check, open_breaker_ids, release_breaker_probe,
     record_breaker_internal, run_command_captured_with_timeout, try_acquire_breaker_slot,
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
@@ -38,7 +38,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -64,7 +64,16 @@ const MAX_STREAM_TEXT_BYTES: usize = 512 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 64 * 1024;
 const MAX_SUBPROCESS_KILL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WEB_FETCH_BYTES: usize = 2 * 1024 * 1024;
-const MAX_WEB_SEARCH_BYTES: usize = 1024 * 1024;
+const MAX_WEB_SEARCH_BYTES: usize = 524_288;
+const BRAVE_SEARCH_KEY: &str = "brave_search_api_key";
+const TAVILY_SEARCH_KEY: &str = "tavily_api_key";
+const EXA_SEARCH_KEY: &str = "exa_api_key";
+const FALLBACK_PROVIDERS: &[(&str, &str)] = &[
+    ("kilocode-api", "anthropic/claude-sonnet-4"),
+    ("openrouter-api", "anthropic/claude-sonnet-4"),
+    ("gemini-api", "gemini-2.5-flash"),
+    ("tokenharbor-api", "gpt-4.1"),
+];
 const CMD_TIMEOUT: Duration = Duration::from_secs(60);
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(18);
@@ -300,6 +309,9 @@ pub struct EngineRunSnapshot {
     pub permission_mode: PermissionMode,
     pub error: Option<String>,
     pub done: bool,
+    pub fallback_from: Option<String>,
+    pub max_tokens_budget: u64,
+    pub last_event_seq: Option<i64>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -1328,6 +1340,425 @@ fn parse_ddg_results(html: &str, limit: usize) -> Vec<(String, String)> {
     results
 }
 
+fn escape_search_curl_value(raw: &str) -> Result<String, String> {
+    if raw.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+        return Err("Search request value contains invalid control characters".into());
+    }
+    Ok(raw.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn run_search_http(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    json_body: Option<&str>,
+    secret_to_redact: Option<&str>,
+    cancelled: &AtomicBool,
+    active_child: &Arc<Mutex<Option<Child>>>,
+) -> Result<(u16, String), String> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Run cancelled".into());
+    }
+    let mut cfg = String::new();
+    cfg.push_str("silent\nshow-error\nlocation\n");
+    cfg.push_str("proto = \"=https\"\n");
+    cfg.push_str("proto-redir = \"=https\"\n");
+    cfg.push_str("max-redirs = 3\n");
+    cfg.push_str("connect-timeout = 10\n");
+    cfg.push_str("speed-limit = 1\n");
+    cfg.push_str("speed-time = 20\n");
+    cfg.push_str("max-time = 12\n");
+    cfg.push_str(&format!("max-filesize = {MAX_WEB_SEARCH_BYTES}\n"));
+    cfg.push_str("tlsv1.2\n");
+    cfg.push_str(&format!("request = \"{}\"\n", escape_search_curl_value(method)?));
+    for (k, v) in headers {
+        let ek = escape_search_curl_value(k)?;
+        let ev = escape_search_curl_value(v)?;
+        cfg.push_str(&format!("header = \"{ek}: {ev}\"\n"));
+    }
+    cfg.push_str(&format!("url = \"{}\"\n", escape_search_curl_value(url)?));
+    cfg.push_str("write-out = \"\\n%{http_code}\"\n");
+
+    let mut args = vec!["--config".to_string(), "-".to_string()];
+    let _body_file = if let Some(body) = json_body {
+        let tmp = PrivateTempBody::write(body.as_bytes())
+            .map_err(|e| redact_secret(&e, secret_to_redact))?;
+        args.push("--data-binary".to_string());
+        args.push(tmp.curl_arg());
+        Some(tmp)
+    } else {
+        None
+    };
+
+    let mut child = Command::new("curl")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| redact_secret(&format!("Failed spawning curl: {e}"), secret_to_redact))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write_all(cfg.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(redact_secret(
+                &format!("Failed writing curl config: {e}"),
+                secret_to_redact,
+            ));
+        }
+    }
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Failed capturing curl stdout".into());
+    };
+    let Some(mut stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Failed capturing curl stderr".into());
+    };
+    {
+        let mut slot = active_child.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(child);
+    }
+    let _child_guard = ActiveChildGuard(active_child);
+
+    let max_out = (MAX_WEB_SEARCH_BYTES + 4096) as u64;
+    let (out_tx, out_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.by_ref().take(max_out).read_to_end(&mut buf);
+        let _ = out_tx.send(buf);
+    });
+    let (err_tx, err_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.by_ref().take(16 * 1024).read_to_end(&mut buf);
+        let _ = err_tx.send(buf);
+    });
+
+    let deadline = Instant::now() + WEB_SEARCH_TIMEOUT;
+    let status = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            kill_active_child(active_child);
+            return Err("Run cancelled".into());
+        }
+        let poll = {
+            let mut slot = active_child.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.as_mut() {
+                Some(c) => c.try_wait(),
+                None => return Err("Run cancelled".into()),
+            }
+        };
+        match poll {
+            Ok(Some(st)) => {
+                let mut slot = active_child.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = slot.take();
+                break st;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    kill_active_child(active_child);
+                    return Err("Web search request timed out.".into());
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                kill_active_child(active_child);
+                return Err(redact_secret(
+                    &format!("Web search wait failed: {e}"),
+                    secret_to_redact,
+                ));
+            }
+        }
+    };
+
+    let out_bytes = out_rx
+        .recv_timeout(Duration::from_millis(1000))
+        .unwrap_or_default();
+    let err_bytes = err_rx
+        .recv_timeout(Duration::from_millis(1000))
+        .unwrap_or_default();
+
+    if !status.success() {
+        let code = status.code().unwrap_or(-1);
+        let stderr_str = redact_secret(
+            String::from_utf8_lossy(&err_bytes).trim(),
+            secret_to_redact,
+        );
+        return Err(redact_secret(
+            &friendly_web_error(code, &stderr_str),
+            secret_to_redact,
+        ));
+    }
+
+    let raw = String::from_utf8_lossy(&out_bytes);
+    let (body, http_code) = match raw.rfind('\n') {
+        Some(idx) => (
+            raw[..idx].to_string(),
+            raw[idx + 1..].trim().parse::<u16>().unwrap_or(0),
+        ),
+        None => (raw.into_owned(), 0),
+    };
+    Ok((http_code, body))
+}
+
+fn clean_search_snippet(raw: &str) -> String {
+    let text = html_to_readable_text(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.len() <= 220 {
+        text
+    } else {
+        cap_utf8(&text, 220)
+    }
+}
+
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn parse_brave_search_results(raw: &str, limit: usize) -> Vec<(String, String, String)> {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(items) = val
+        .get("web")
+        .and_then(|w| w.get("results"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if out.len() >= limit {
+            break;
+        }
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        let url = item.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        if title.is_empty() || !is_http_url(url) {
+            continue;
+        }
+        let snippet = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(clean_search_snippet)
+            .unwrap_or_default();
+        out.push((title.to_string(), url.to_string(), snippet));
+    }
+    out
+}
+
+fn parse_tavily_search_results(raw: &str, limit: usize) -> Vec<(String, String, String)> {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(items) = val.get("results").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if out.len() >= limit {
+            break;
+        }
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        let url = item.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        if title.is_empty() || !is_http_url(url) {
+            continue;
+        }
+        let snippet = item
+            .get("content")
+            .and_then(Value::as_str)
+            .map(clean_search_snippet)
+            .unwrap_or_default();
+        out.push((title.to_string(), url.to_string(), snippet));
+    }
+    out
+}
+
+fn parse_exa_search_results(raw: &str, limit: usize) -> Vec<(String, String, String)> {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(items) = val.get("results").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if out.len() >= limit {
+            break;
+        }
+        let url = item.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        if !is_http_url(url) {
+            continue;
+        }
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(url);
+        let snippet = item
+            .get("text")
+            .or_else(|| item.get("summary"))
+            .and_then(Value::as_str)
+            .map(clean_search_snippet)
+            .unwrap_or_default();
+        out.push((title.to_string(), url.to_string(), snippet));
+    }
+    out
+}
+
+fn parse_wikipedia_opensearch(raw: &str, limit: usize) -> Vec<(String, String, String)> {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    if arr.len() < 4 {
+        return Vec::new();
+    }
+    let Some(titles) = arr[1].as_array() else {
+        return Vec::new();
+    };
+    let descs = arr[2].as_array();
+    let Some(urls) = arr[3].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, title_val) in titles.iter().enumerate() {
+        if out.len() >= limit {
+            break;
+        }
+        let title = title_val.as_str().unwrap_or("").trim();
+        let url = urls.get(idx).and_then(Value::as_str).unwrap_or("").trim();
+        if title.is_empty() || !is_http_url(url) {
+            continue;
+        }
+        let snippet = descs
+            .and_then(|d| d.get(idx))
+            .and_then(Value::as_str)
+            .map(clean_search_snippet)
+            .unwrap_or_default();
+        out.push((title.to_string(), url.to_string(), snippet));
+    }
+    out
+}
+
+fn parse_github_repo_search(raw: &str, limit: usize) -> Vec<(String, String, String)> {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(items) = val.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if out.len() >= limit {
+            break;
+        }
+        let name = item
+            .get("full_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let url = item
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if name.is_empty() || !is_http_url(url) {
+            continue;
+        }
+        let desc = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(clean_search_snippet)
+            .unwrap_or_default();
+        let stars = item
+            .get("stargazers_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let meta = if desc.is_empty() {
+            format!("{stars} stars")
+        } else {
+            format!("{stars} stars — {desc}")
+        };
+        out.push((name.to_string(), url.to_string(), meta));
+    }
+    out
+}
+
+fn is_coding_or_repo_query(query: &str) -> bool {
+    let lower = query.to_ascii_lowercase();
+    if lower.contains("c++") || lower.contains("c#") || lower.contains("node.js") {
+        return true;
+    }
+    let coding_tokens = [
+        "rust",
+        "cargo",
+        "crate",
+        "crates",
+        "typescript",
+        "javascript",
+        "python",
+        "pip",
+        "pytest",
+        "golang",
+        "go",
+        "java",
+        "kotlin",
+        "swift",
+        "npm",
+        "npx",
+        "node",
+        "vite",
+        "react",
+        "tauri",
+        "repo",
+        "repository",
+        "github",
+        "gitlab",
+        "library",
+        "framework",
+        "sdk",
+        "cli",
+        "api",
+        "package",
+        "module",
+        "plugin",
+        "compiler",
+        "runtime",
+        "docs",
+        "documentation",
+        "code",
+        "source",
+        "open-source",
+        "opensource",
+    ];
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .any(|tok| !tok.is_empty() && coding_tokens.contains(&tok))
+}
+
+fn format_search_results(
+    query: &str,
+    source: &str,
+    items: &[(String, String, String)],
+) -> String {
+    let mut lines = vec![format!("Web search results for \"{query}\" (source: {source}):")];
+    for (i, (title, link, snippet)) in items.iter().enumerate() {
+        if snippet.is_empty() {
+            lines.push(format!("{}. {} — {}", i + 1, title, link));
+        } else {
+            lines.push(format!("{}. {} — {} ({})", i + 1, title, link, snippet));
+        }
+    }
+    lines.join("\n")
+}
+
 fn run_web_search(
     query: &str,
     limit: usize,
@@ -1337,67 +1768,181 @@ fn run_web_search(
     if query.is_empty() || query.len() > 300 {
         return Err("Search query must be 1..300 characters".into());
     }
-    let url = format!("https://html.duckduckgo.com/html/?q={}", percent_encode(query));
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "-sSL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-redirs",
-        "3",
-        "--connect-timeout",
-        "10",
-        "--speed-limit",
-        "1",
-        "--speed-time",
-        "20",
-        "--max-time",
-        "12",
-        "--max-filesize",
-        "1048576",
-        "-A",
-        "Mozilla/5.0 (compatible; KovaWork/1.0)",
-        "-w",
-        "\n%{http_code}",
-        "--",
-        &url,
-    ]);
-    let captured = run_command_captured_with_timeout(
-        &mut cmd,
-        WEB_SEARCH_TIMEOUT,
-        MAX_WEB_SEARCH_BYTES + 1024,
-        MAX_WEB_SEARCH_BYTES + 65_536,
-        Some(cancelled),
-        Some(active_child),
-    )?;
-    if captured.status_code != Some(0) {
-        let stderr = String::from_utf8_lossy(&captured.stderr);
-        let code = captured.status_code.unwrap_or(-1);
-        return Err(friendly_web_error(code, stderr.trim()));
+    let clamped_limit = limit.clamp(1, 10);
+
+    // 1. Prefer configured Vault search providers in deterministic order.
+    if let Some(key) = read_secret_internal(BRAVE_SEARCH_KEY).filter(|k| !k.trim().is_empty()) {
+        let url = format!(
+            "https://api.search.brave.com/res/v1/web/search?q={}&count={clamped_limit}",
+            percent_encode(query)
+        );
+        let headers = [
+            ("Accept", "application/json".to_string()),
+            ("X-Subscription-Token", key.clone()),
+        ];
+        let (code, body) = run_search_http("GET", &url, &headers, None, Some(&key), cancelled, active_child)?;
+        if code != 200 {
+            return Err(format!(
+                "Brave Search returned HTTP {code}. Check your brave_search_api_key in Connectors or configure Exa or Tavily."
+            ));
+        }
+        let items = parse_brave_search_results(&body, clamped_limit);
+        if items.is_empty() {
+            return Err(format!(
+                "Brave Search returned no results for \"{query}\". Try another query or configure Exa or Tavily in Connectors."
+            ));
+        }
+        return Ok(format_search_results(query, "Brave", &items));
     }
-    let raw = String::from_utf8_lossy(&captured.stdout);
-    let (html, http_code) = match raw.rfind('\n') {
-        Some(idx) => (&raw[..idx], raw[idx + 1..].trim().parse::<u16>().unwrap_or(0)),
-        None => (raw.as_ref(), 0),
+
+    if let Some(key) = read_secret_internal(TAVILY_SEARCH_KEY).filter(|k| !k.trim().is_empty()) {
+        let url = "https://api.tavily.com/search";
+        let headers = [
+            ("Accept", "application/json".to_string()),
+            ("Content-Type", "application/json".to_string()),
+            ("Authorization", format!("Bearer {key}")),
+        ];
+        let payload = json!({
+            "query": query,
+            "max_results": clamped_limit
+        })
+        .to_string();
+        let (code, body) = run_search_http("POST", url, &headers, Some(&payload), Some(&key), cancelled, active_child)?;
+        if code != 200 {
+            return Err(format!(
+                "Tavily search returned HTTP {code}. Check your tavily_api_key in Connectors or configure Brave Search or Exa."
+            ));
+        }
+        let items = parse_tavily_search_results(&body, clamped_limit);
+        if items.is_empty() {
+            return Err(format!(
+                "Tavily returned no results for \"{query}\". Try another query or configure Brave Search or Exa in Connectors."
+            ));
+        }
+        return Ok(format_search_results(query, "Tavily", &items));
+    }
+
+    if let Some(key) = read_secret_internal(EXA_SEARCH_KEY).filter(|k| !k.trim().is_empty()) {
+        let url = "https://api.exa.ai/search";
+        let headers = [
+            ("Accept", "application/json".to_string()),
+            ("Content-Type", "application/json".to_string()),
+            ("x-api-key", key.clone()),
+        ];
+        let payload = json!({
+            "query": query,
+            "numResults": clamped_limit
+        })
+        .to_string();
+        let (code, body) = run_search_http("POST", url, &headers, Some(&payload), Some(&key), cancelled, active_child)?;
+        if code != 200 {
+            return Err(format!(
+                "Exa search returned HTTP {code}. Check your exa_api_key in Connectors or configure Brave Search or Tavily."
+            ));
+        }
+        let items = parse_exa_search_results(&body, clamped_limit);
+        if items.is_empty() {
+            return Err(format!(
+                "Exa returned no results for \"{query}\". Try another query or configure Brave Search or Tavily in Connectors."
+            ));
+        }
+        return Ok(format_search_results(query, "Exa", &items));
+    }
+
+    // 2. Zero-key path: try DuckDuckGo HTML first (never attempt to solve/bypass challenges).
+    let mut notes: Vec<String> = Vec::new();
+    let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", percent_encode(query));
+    let ddg_headers = [("User-Agent", "Mozilla/5.0 (compatible; KovaWork/1.0)".to_string())];
+    match run_search_http("GET", &ddg_url, &ddg_headers, None, None, cancelled, active_child) {
+        Ok((200, html)) => {
+            let results = parse_ddg_results(&html, clamped_limit);
+            if !results.is_empty() {
+                let formatted: Vec<(String, String, String)> = results
+                    .into_iter()
+                    .map(|(t, u)| (t, u, String::new()))
+                    .collect();
+                return Ok(format_search_results(query, "DuckDuckGo", &formatted));
+            }
+            notes.push("DuckDuckGo returned no results".to_string());
+        }
+        Ok((http_code, _)) => {
+            notes.push(format!("DuckDuckGo returned HTTP {http_code}"));
+        }
+        Err(e) if cancelled.load(Ordering::Relaxed) => return Err(e),
+        Err(e) => {
+            notes.push(format!("DuckDuckGo failed: {e}"));
+        }
+    }
+
+    // 3. Clean zero-key public API fallbacks: Wikipedia OpenSearch + GitHub repo search (for coding/repo queries).
+    let mut sources: Vec<&str> = Vec::new();
+    let mut sections: Vec<String> = Vec::new();
+
+    let wiki_url = format!(
+        "https://en.wikipedia.org/w/api.php?action=opensearch&format=json&limit={clamped_limit}&search={}",
+        percent_encode(query)
+    );
+    let wiki_headers = [
+        ("Accept", "application/json".to_string()),
+        ("User-Agent", "KovaWork/1.0 (https://github.com/kova-work)".to_string()),
+    ];
+    match run_search_http("GET", &wiki_url, &wiki_headers, None, None, cancelled, active_child) {
+        Ok((200, body)) => {
+            let items = parse_wikipedia_opensearch(&body, clamped_limit);
+            if !items.is_empty() {
+                sources.push("Wikipedia");
+                sections.push(format_search_results(query, "Wikipedia", &items));
+            } else {
+                notes.push("Wikipedia returned no results".to_string());
+            }
+        }
+        Ok((http_code, _)) => notes.push(format!("Wikipedia returned HTTP {http_code}")),
+        Err(e) if cancelled.load(Ordering::Relaxed) => return Err(e),
+        Err(e) => notes.push(format!("Wikipedia failed: {e}")),
+    }
+
+    if is_coding_or_repo_query(query) {
+        let gh_url = format!(
+            "https://api.github.com/search/repositories?q={}&per_page=3",
+            percent_encode(query)
+        );
+        let gh_headers = [
+            ("Accept", "application/vnd.github+json".to_string()),
+            ("User-Agent", "KovaWork/1.0".to_string()),
+            ("X-GitHub-Api-Version", "2022-11-28".to_string()),
+        ];
+        match run_search_http("GET", &gh_url, &gh_headers, None, None, cancelled, active_child) {
+            Ok((200, body)) => {
+                let items = parse_github_repo_search(&body, 3);
+                if !items.is_empty() {
+                    sources.push("GitHub");
+                    sections.push(format_search_results(query, "GitHub", &items));
+                } else {
+                    notes.push("GitHub returned no repositories".to_string());
+                }
+            }
+            Ok((http_code, _)) => notes.push(format!("GitHub returned HTTP {http_code}")),
+            Err(e) if cancelled.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => notes.push(format!("GitHub failed: {e}")),
+        }
+    }
+
+    if !sections.is_empty() {
+        let header = format!(
+            "Fallback web search results for \"{query}\" (source: {}):",
+            sources.join(", ")
+        );
+        return Ok(format!("{header}\n\n{}", sections.join("\n\n")));
+    }
+
+    let detail = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join("; "))
     };
-    if http_code != 200 {
-        return Err(format!(
-            "Live web search was rate-limited or challenged by the search provider (HTTP {http_code}). Stop retrying web_search; connect Brave Search, Exa, or Tavily in Connectors — or use web_fetch with a direct URL."
-        ));
-    }
-    let results = parse_ddg_results(html, limit);
-    if results.is_empty() {
-        return Ok(format!(
-            "No web results found for \"{query}\". If live search keeps returning no results, stop retrying and tell the user to connect Brave Search, Exa, or Tavily in Connectors."
-        ));
-    }
-    let mut lines = vec![format!("Web search results for \"{query}\":")];
-    for (i, (title, link)) in results.iter().enumerate() {
-        lines.push(format!("{}. {} — {}", i + 1, title, link));
-    }
-    Ok(lines.join("\n"))
+    Err(format!(
+        "Live web search returned no usable results{detail}. Stop retrying web_search; connect Brave Search, Exa, or Tavily in Connectors — or use web_fetch with a direct URL."
+    ))
 }
 
 /// Resolves a relative path strictly inside `repo_root`, blocking `..`,
@@ -2882,6 +3427,115 @@ fn should_trip_circuit_breaker(err: &str) -> bool {
         || lower.contains("run cancelled"))
 }
 
+fn canonical_fallback_provider_id(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "kilo" | "kilo-code" | "kilo_code" | "kilocode" | "kilocode-api" => "kilocode-api".into(),
+        "openrouter" | "openrouter-api" => "openrouter-api".into(),
+        "gemini" | "google" | "gemini-api" => "gemini-api".into(),
+        "tokenharbor" | "token-harbor" | "token_harbor" | "tokenharbor-api" => "tokenharbor-api".into(),
+        other => other.to_string(),
+    }
+}
+
+fn choose_fallback_provider<F>(
+    failed_provider: &str,
+    open_breakers: &[String],
+    mut has_secret_fn: F,
+) -> Option<(&'static str, &'static str)>
+where
+    F: FnMut(&str) -> bool,
+{
+    let failed_canon = canonical_fallback_provider_id(failed_provider);
+    let open_canon: Vec<String> = open_breakers
+        .iter()
+        .map(|b| canonical_fallback_provider_id(b))
+        .collect();
+    for &(provider, model_hint) in FALLBACK_PROVIDERS {
+        let cand_canon = canonical_fallback_provider_id(provider);
+        if cand_canon == failed_canon {
+            continue;
+        }
+        if open_canon.iter().any(|b| b == &cand_canon) {
+            continue;
+        }
+        if !has_secret_fn(provider) {
+            continue;
+        }
+        return Some((provider, model_hint));
+    }
+    None
+}
+
+fn is_retryable_fallback_error(err: &str) -> bool {
+    if !should_trip_circuit_breaker(err) {
+        return false;
+    }
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("rate limit")
+        || lower.contains("too many requests")
+        || lower.contains("http 429")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("service unavailable")
+        || lower.contains("bad gateway")
+        || lower.contains("gateway timeout")
+        || lower.contains("overloaded")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+    {
+        return true;
+    }
+    for (idx, _) in lower.match_indices("http ") {
+        let digits: String = lower[idx + 5..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if digits.len() == 3 {
+            if let Ok(code) = digits.parse::<u16>() {
+                if code == 429 || (500..=599).contains(&code) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn resolve_provider_secret(
+    provider: &str,
+    explicit_secret_name: Option<&str>,
+) -> (Option<String>, String, Option<String>) {
+    let secret_meta = lookup_provider_config(provider).or_else(|| {
+        default_providers()
+            .into_iter()
+            .find(|p| p.id == provider || p.id.starts_with(&format!("{provider}-")))
+    });
+    let effective_secret_name = explicit_secret_name
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| secret_meta.as_ref().and_then(|p| p.secret_name.clone()));
+    let env_var_fallback = secret_meta.as_ref().and_then(|p| p.env_var.clone());
+    let secret = effective_secret_name
+        .as_deref()
+        .and_then(read_secret_internal)
+        .or_else(|| {
+            env_var_fallback
+                .as_deref()
+                .and_then(|ev| std::env::var(ev).ok())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+    let expected_key_label = effective_secret_name
+        .clone()
+        .unwrap_or_else(|| format!("{provider}_api_key"));
+    (secret, expected_key_label, effective_secret_name)
+}
+
+fn record_event_seq(slot: Option<&AtomicI64>, seq: i64) {
+    if let Some(atom) = slot {
+        atom.fetch_max(seq, Ordering::Relaxed);
+    }
+}
+
 fn friendly_http_error(code: i32, stderr: &str) -> String {
     if code == 28 {
         return format!("Model turn timed out after {HTTP_TURN_TIMEOUT_SECS}s");
@@ -3063,12 +3717,15 @@ fn execute_gated_tool(
     saw_untrusted_data: bool,
     cancelled: &AtomicBool,
     active_child: &Arc<Mutex<Option<Child>>>,
+    last_event_seq: Option<&AtomicI64>,
     tc: &ToolCall,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
 ) -> (ToolOutcome, bool) {
     if let Some(st) = store {
         if let Ok(conn) = st.0.lock() {
-            let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
+            if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
+                record_event_seq(last_event_seq, ev.seq);
+            }
         }
     }
     let mut executed = false;
@@ -3076,12 +3733,14 @@ fn execute_gated_tool(
         let decision = approve(tc, *mode);
         if let Some(st) = store {
             if let Ok(conn) = st.0.lock() {
-                let _ = append_event(
+                if let Ok(ev) = append_event(
                     &conn,
                     session_id,
                     "tool_approval_decision",
                     &json!({ "callId": tc.id, "tool": tc.name, "decision": decision }).to_string(),
-                );
+                ) {
+                    record_event_seq(last_event_seq, ev.seq);
+                }
             }
         }
         match decision {
@@ -3160,12 +3819,16 @@ struct LoopOptions<'a> {
     max_total_tokens: u64,
     enforce_persisted_budget: bool,
     saw_untrusted_flag: Option<&'a AtomicBool>,
+    skip_initial_user_prompt_event: bool,
+    fallback_from: Option<&'a str>,
+    last_event_seq: Option<&'a AtomicI64>,
 }
 
 fn load_prior_conversation_messages(
     protocol: ApiProtocol,
     store: &AgentStoreState,
     session_id: &str,
+    max_seq: Option<i64>,
 ) -> Vec<Value> {
     let Ok(conn) = store.0.lock() else {
         return Vec::new();
@@ -3173,8 +3836,12 @@ fn load_prior_conversation_messages(
     let Ok(events) = list_events(&conn, session_id) else {
         return Vec::new();
     };
+    let filtered: Vec<_> = events
+        .iter()
+        .filter(|ev| max_seq.is_none_or(|cap| ev.seq <= cap))
+        .collect();
     let mut out = Vec::new();
-    for ev in events.iter().rev().take(24).rev() {
+    for ev in filtered.iter().rev().take(24).rev() {
         let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
             continue;
         };
@@ -3264,6 +3931,9 @@ where
         max_total_tokens: MAX_RUN_TOTAL_TOKENS,
         enforce_persisted_budget: false,
         saw_untrusted_flag: None,
+        skip_initial_user_prompt_event: false,
+        fallback_from: None,
+        last_event_seq: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -3323,15 +3993,25 @@ where
     let mut consecutive_tool_fails: HashMap<String, usize> = HashMap::new();
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();
     let mut saw_untrusted_data = false;
+    let mut last_event_seq: Option<i64> = opts
+        .last_event_seq
+        .map(|a| a.load(Ordering::Relaxed))
+        .filter(|&s| s > 0);
+    let fallback_from = opts.fallback_from.map(str::to_string);
 
-    if let Some(st) = store {
-        if let Ok(conn) = st.0.lock() {
-            let _ = append_event(
-                &conn,
-                session_id,
-                "user_prompt",
-                &json!({ "text": prompt.trim() }).to_string(),
-            );
+    if !opts.skip_initial_user_prompt_event {
+        if let Some(st) = store {
+            if let Ok(conn) = st.0.lock() {
+                if let Ok(ev) = append_event(
+                    &conn,
+                    session_id,
+                    "user_prompt",
+                    &json!({ "text": prompt.trim() }).to_string(),
+                ) {
+                    last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                    record_event_seq(opts.last_event_seq, ev.seq);
+                }
+            }
         }
     }
 
@@ -3339,7 +4019,15 @@ where
         if cancelled.load(Ordering::Relaxed) {
             if let Some(st) = store {
                 if let Ok(conn) = st.0.lock() {
-                    let _ = append_event(&conn, session_id, "run_cancelled", &json!({ "turn": turn }).to_string());
+                    if let Ok(ev) = append_event(
+                        &conn,
+                        session_id,
+                        "run_cancelled",
+                        &json!({ "turn": turn }).to_string(),
+                    ) {
+                        last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                        record_event_seq(opts.last_event_seq, ev.seq);
+                    }
                 }
             }
             return Ok(EngineRunSnapshot {
@@ -3358,6 +4046,9 @@ where
                 permission_mode,
                 error: None,
                 done: true,
+                fallback_from,
+                max_tokens_budget: opts.max_total_tokens,
+                last_event_seq,
             });
         }
 
@@ -3388,12 +4079,15 @@ where
         }
         if let Some(st) = store {
             if let Ok(conn) = st.0.lock() {
-                let _ = append_event(
+                if let Ok(ev) = append_event(
                     &conn,
                     session_id,
                     "assistant_message",
                     &json!({ "turn": turn, "text": resp.text, "toolCalls": resp.tool_calls }).to_string(),
-                );
+                ) {
+                    last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                    record_event_seq(opts.last_event_seq, ev.seq);
+                }
             }
         }
 
@@ -3401,12 +4095,15 @@ where
             on_progress(turn, &final_text, &outcomes, total_in, total_out);
             if let Some(st) = store {
                 if let Ok(conn) = st.0.lock() {
-                    let _ = append_event(
+                    if let Ok(ev) = append_event(
                         &conn,
                         session_id,
                         "run_completed",
                         &json!({ "turns": turn, "inputTokens": total_in, "outputTokens": total_out }).to_string(),
-                    );
+                    ) {
+                        last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                        record_event_seq(opts.last_event_seq, ev.seq);
+                    }
                 }
                 if outcomes.iter().any(|o| o.ok) {
                     record_post_run_learning(
@@ -3418,6 +4115,15 @@ where
                         &final_text,
                         write_global_reflection,
                     );
+                    if let Ok(conn) = st.0.lock() {
+                        if let Ok(sess) = get_session(&conn, session_id) {
+                            if sess.head_seq > 0 {
+                                last_event_seq =
+                                    Some(last_event_seq.map_or(sess.head_seq, |prev| prev.max(sess.head_seq)));
+                                record_event_seq(opts.last_event_seq, sess.head_seq);
+                            }
+                        }
+                    }
                 }
             }
             return Ok(EngineRunSnapshot {
@@ -3436,6 +4142,9 @@ where
                 permission_mode,
                 error: None,
                 done: true,
+                fallback_from,
+                max_tokens_budget: opts.max_total_tokens,
+                last_event_seq,
             });
         }
 
@@ -3453,12 +4162,15 @@ where
             if cancelled.load(Ordering::Relaxed) {
                 if let Some(st) = store {
                     if let Ok(conn) = st.0.lock() {
-                        let _ = append_event(
+                        if let Ok(ev) = append_event(
                             &conn,
                             session_id,
                             "run_cancelled",
                             &json!({ "turn": turn }).to_string(),
-                        );
+                        ) {
+                            last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
                     }
                 }
                 return Ok(EngineRunSnapshot {
@@ -3477,6 +4189,9 @@ where
                     permission_mode,
                     error: None,
                     done: true,
+                    fallback_from,
+                    max_tokens_budget: opts.max_total_tokens,
+                    last_event_seq,
                 });
             }
 
@@ -3496,7 +4211,10 @@ where
                 };
                 if let Some(st) = store {
                     if let Ok(conn) = st.0.lock() {
-                        let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+                        if let Ok(ev) = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string()) {
+                            last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
                     }
                 }
                 let fails = consecutive_tool_fails.entry(tc.name.clone()).or_insert(0);
@@ -3553,9 +4271,16 @@ where
                 saw_untrusted_data,
                 cancelled,
                 opts.active_child,
+                opts.last_event_seq,
                 tc,
                 &mut approve,
             );
+            if let Some(atom) = opts.last_event_seq {
+                let s = atom.load(Ordering::Relaxed);
+                if s > 0 {
+                    last_event_seq = Some(last_event_seq.map_or(s, |prev| prev.max(s)));
+                }
+            }
             if executed && is_untrusted_external_tool(&tc.name) {
                 saw_untrusted_data = true;
                 if let Some(flag) = opts.saw_untrusted_flag {
@@ -3731,17 +4456,18 @@ pub(crate) fn start_engine_run_inner(
         active: held_half_open_probe,
     };
 
-    let (sid, initial_history) = match session_id.filter(|s| !s.trim().is_empty()) {
+    let (sid, prior_head_seq, initial_history) = match session_id.filter(|s| !s.trim().is_empty()) {
         Some(existing) => {
-            {
+            let head_seq = {
                 let conn = store_state.0.lock().map_err(|_| "agent store lock poisoned")?;
                 let sess = get_session(&conn, &existing)?;
                 if sess.workspace_id != workspace_id {
                     return Err("Session does not belong to the active workspace".into());
                 }
-            }
-            let hist = load_prior_conversation_messages(protocol, store_state, &existing);
-            (existing, hist)
+                sess.head_seq
+            };
+            let hist = load_prior_conversation_messages(protocol, store_state, &existing, Some(head_seq));
+            (existing, head_seq, hist)
         }
         None => {
             let conn = store_state.0.lock().map_err(|_| "agent store lock poisoned")?;
@@ -3754,7 +4480,7 @@ pub(crate) fn start_engine_run_inner(
                 &model,
             )?
             .id;
-            (id, Vec::new())
+            (id, 0, Vec::new())
         }
     };
 
@@ -3783,28 +4509,8 @@ pub(crate) fn start_engine_run_inner(
         }
     }
     let system_prompt = system_parts.join("\n\n");
-    let secret_meta = lookup_provider_config(&provider).or_else(|| {
-        default_providers()
-            .into_iter()
-            .find(|p| p.id == provider || p.id.starts_with(&format!("{provider}-")))
-    });
-    let effective_secret_name = secret_name
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| secret_meta.as_ref().and_then(|p| p.secret_name.clone()));
-    let env_var_fallback = secret_meta.as_ref().and_then(|p| p.env_var.clone());
-    let secret = effective_secret_name
-        .as_deref()
-        .and_then(read_secret_internal)
-        .or_else(|| {
-            env_var_fallback
-                .as_deref()
-                .and_then(|ev| std::env::var(ev).ok())
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        });
-    let expected_key_label = effective_secret_name
-        .clone()
-        .unwrap_or_else(|| format!("{provider}_api_key"));
+    let (secret, expected_key_label, effective_secret_name) =
+        resolve_provider_secret(&provider, secret_name.as_deref());
     if secret.is_none() && effective_secret_name.is_some() && !is_local_endpoint(&base_url) {
         return Err(format!(
             "Missing Vault API key '{expected_key_label}' for '{provider}'. Add it in Settings → Secret vault or switch models."
@@ -3814,6 +4520,7 @@ pub(crate) fn start_engine_run_inner(
     let run_id = format!("erun-{}", ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed));
 
     let mode = permission_mode.unwrap_or_default();
+    let initial_seq = (prior_head_seq > 0).then_some(prior_head_seq);
     let snap = Arc::new(Mutex::new(EngineRunSnapshot {
         run_id: run_id.clone(),
         session_id: sid.clone(),
@@ -3830,6 +4537,9 @@ pub(crate) fn start_engine_run_inner(
         permission_mode: mode,
         error: None,
         done: false,
+        fallback_from: None,
+        max_tokens_budget: MAX_RUN_TOTAL_TOKENS,
+        last_event_seq: initial_seq,
     }));
     let cancelled = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(ApprovalGate::default());
@@ -3890,6 +4600,10 @@ pub(crate) fn start_engine_run_inner(
             active: worker_holds_probe,
         };
 
+        let last_event_seq_t = Arc::new(AtomicI64::new(prior_head_seq));
+        let emitted_assistant_text = Arc::new(AtomicBool::new(false));
+        let completed_turns = Arc::new(AtomicUsize::new(0));
+
         // DSH-class reversible per-run dynamic MCP tool mount: only pay MCP
         // startup cost when the prompt actually routes to Full tier.
         let dynamic_mcp = if tool_tier == ToolTier::Full {
@@ -3900,158 +4614,301 @@ pub(crate) fn start_engine_run_inner(
         if !dynamic_mcp.is_empty() {
             if let Ok(conn) = store_worker.0.lock() {
                 let names: Vec<&str> = dynamic_mcp.iter().map(|m| m.fn_name.as_str()).collect();
-                let _ = append_event(
+                if let Ok(ev) = append_event(
                     &conn,
                     &sid_t,
                     "mcp_tools_mounted",
                     &json!({ "count": dynamic_mcp.len(), "tools": names }).to_string(),
-                );
+                ) {
+                    last_event_seq_t.fetch_max(ev.seq, Ordering::Relaxed);
+                    if let Ok(mut g) = snap_t.lock() {
+                        g.last_event_seq = Some(ev.seq);
+                    }
+                }
             }
         }
 
-        let opts = LoopOptions {
-            active_child: &child_t,
-            max_total_tokens: MAX_RUN_TOTAL_TOKENS,
-            enforce_persisted_budget: true,
-            saw_untrusted_flag: Some(&saw_untrusted_t),
-        };
-        let res = run_agent_loop_with_options(
-            protocol,
-            &trusted_repo,
-            &workspace_id,
-            &sid_t,
-            Some(&store_worker),
-            &dynamic_mcp,
-            &initial_history,
-            &prompt,
-            turns,
-            &cancel_t,
-            true,
-            mode,
-            opts,
-            |tc, cur_mode| {
-                let preview = cap_utf8(&tc.args.to_string(), 600);
-                let untrusted_seen = saw_untrusted_approve.load(Ordering::Relaxed);
-                let allow_accept_edits = cur_mode == PermissionMode::Ask
-                    && is_edit_tool(&tc.name)
-                    && !(untrusted_seen && tc.name == "memory_save");
-                if let Ok(mut g) = snap_t.lock() {
-                    g.status = EngineRunStatus::AwaitingApproval;
-                    g.permission_mode = cur_mode;
-                    g.pending_approval = Some(PendingApproval {
-                        call_id: tc.id.clone(),
-                        tool_name: tc.name.clone(),
-                        summary: summarize_tool_call(tc),
-                        args_preview: preview,
-                        allow_accept_edits,
-                    });
-                }
-                let decision = {
-                    let mut slot = match gate_t.decision.lock() {
-                        Ok(g) => g,
-                        Err(_) => return ApprovalDecision::Deny,
-                    };
-                    loop {
-                        if cancel_t.load(Ordering::Relaxed) {
-                            break ApprovalDecision::Deny;
-                        }
-                        if let Some((cid, dec)) = slot.take() {
-                            if cid == tc.id {
-                                break dec;
-                            }
-                        }
-                        let (next, _) = match gate_t.cv.wait_timeout(slot, Duration::from_millis(150)) {
-                            Ok(pair) => pair,
+        let run_once = |attempt_protocol: ApiProtocol,
+                        attempt_base_url: &str,
+                        attempt_model: &str,
+                        attempt_secret: Option<&str>,
+                        attempt_key_label: &str,
+                        attempt_provider_label: &str,
+                        attempt_history: &[Value],
+                        skip_initial_user_prompt_event: bool,
+                        fallback_from: Option<&str>| {
+            let opts = LoopOptions {
+                active_child: &child_t,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: true,
+                saw_untrusted_flag: Some(&saw_untrusted_t),
+                skip_initial_user_prompt_event,
+                fallback_from,
+                last_event_seq: Some(&last_event_seq_t),
+            };
+            run_agent_loop_with_options(
+                attempt_protocol,
+                &trusted_repo,
+                &workspace_id,
+                &sid_t,
+                Some(&store_worker),
+                &dynamic_mcp,
+                attempt_history,
+                &prompt,
+                turns,
+                &cancel_t,
+                true,
+                mode,
+                opts,
+                |tc, cur_mode| {
+                    let preview = cap_utf8(&tc.args.to_string(), 600);
+                    let untrusted_seen = saw_untrusted_approve.load(Ordering::Relaxed);
+                    let allow_accept_edits = cur_mode == PermissionMode::Ask
+                        && is_edit_tool(&tc.name)
+                        && !(untrusted_seen && tc.name == "memory_save");
+                    if let Ok(mut g) = snap_t.lock() {
+                        g.status = EngineRunStatus::AwaitingApproval;
+                        g.permission_mode = cur_mode;
+                        g.pending_approval = Some(PendingApproval {
+                            call_id: tc.id.clone(),
+                            tool_name: tc.name.clone(),
+                            summary: summarize_tool_call(tc),
+                            args_preview: preview,
+                            allow_accept_edits,
+                        });
+                    }
+                    let decision = {
+                        let mut slot = match gate_t.decision.lock() {
+                            Ok(g) => g,
                             Err(_) => return ApprovalDecision::Deny,
                         };
-                        slot = next;
-                    }
-                };
-                if let Ok(mut g) = snap_t.lock() {
-                    g.pending_approval = None;
-                    g.status = EngineRunStatus::Running;
-                    if decision == ApprovalDecision::AcceptEdits {
-                        g.permission_mode = PermissionMode::AcceptEdits;
-                    }
-                }
-                decision
-            },
-            |msgs| {
-                let snap_delta = Arc::clone(&snap_t);
-                let mut turn_text_cleared = false;
-                dispatch_turn_http(
-                    protocol,
-                    &base_url,
-                    &model,
-                    &system_prompt,
-                    msgs,
-                    &dynamic_mcp,
-                    tool_tier,
-                    secret.as_deref(),
-                    &expected_key_label,
-                    &provider_label,
-                    &cancel_t,
-                    &child_t,
-                    move |delta_chunk| {
-                        if let Ok(mut g) = snap_delta.lock() {
-                            if !turn_text_cleared {
-                                g.text.clear();
-                                turn_text_cleared = true;
+                        loop {
+                            if cancel_t.load(Ordering::Relaxed) {
+                                break ApprovalDecision::Deny;
                             }
-                            if g.text.len() < MAX_STREAM_TEXT_BYTES {
-                                let remain = MAX_STREAM_TEXT_BYTES - g.text.len();
-                                if delta_chunk.len() <= remain {
-                                    g.text.push_str(delta_chunk);
-                                } else {
-                                    let mut cut = remain;
-                                    while cut > 0 && !delta_chunk.is_char_boundary(cut) {
-                                        cut -= 1;
-                                    }
-                                    g.text.push_str(&delta_chunk[..cut]);
+                            if let Some((cid, dec)) = slot.take() {
+                                if cid == tc.id {
+                                    break dec;
                                 }
                             }
+                            let (next, _) = match gate_t.cv.wait_timeout(slot, Duration::from_millis(150)) {
+                                Ok(pair) => pair,
+                                Err(_) => return ApprovalDecision::Deny,
+                            };
+                            slot = next;
                         }
-                    },
-                )
-            },
-            |turn, text, outcomes, in_tok, out_tok| {
-                if let Ok(mut g) = snap_t.lock() {
-                    g.turns = turn;
-                    g.text = text.to_string();
-                    g.tool_calls = outcomes.to_vec();
-                    g.usage = EngineUsage {
-                        input_tokens: in_tok,
-                        output_tokens: out_tok,
-                        total_tokens: in_tok.saturating_add(out_tok),
                     };
-                }
-            },
+                    if let Ok(mut g) = snap_t.lock() {
+                        g.pending_approval = None;
+                        g.status = EngineRunStatus::Running;
+                        if decision == ApprovalDecision::AcceptEdits {
+                            g.permission_mode = PermissionMode::AcceptEdits;
+                        }
+                    }
+                    decision
+                },
+                |msgs| {
+                    let snap_delta = Arc::clone(&snap_t);
+                    let emitted_flag = Arc::clone(&emitted_assistant_text);
+                    let mut turn_text_cleared = false;
+                    dispatch_turn_http(
+                        attempt_protocol,
+                        attempt_base_url,
+                        attempt_model,
+                        &system_prompt,
+                        msgs,
+                        &dynamic_mcp,
+                        tool_tier,
+                        attempt_secret,
+                        attempt_key_label,
+                        attempt_provider_label,
+                        &cancel_t,
+                        &child_t,
+                        move |delta_chunk| {
+                            if !delta_chunk.is_empty() {
+                                emitted_flag.store(true, Ordering::Relaxed);
+                            }
+                            if let Ok(mut g) = snap_delta.lock() {
+                                if !turn_text_cleared {
+                                    g.text.clear();
+                                    turn_text_cleared = true;
+                                }
+                                if g.text.len() < MAX_STREAM_TEXT_BYTES {
+                                    let remain = MAX_STREAM_TEXT_BYTES - g.text.len();
+                                    if delta_chunk.len() <= remain {
+                                        g.text.push_str(delta_chunk);
+                                    } else {
+                                        let mut cut = remain;
+                                        while cut > 0 && !delta_chunk.is_char_boundary(cut) {
+                                            cut -= 1;
+                                        }
+                                        g.text.push_str(&delta_chunk[..cut]);
+                                    }
+                                }
+                            }
+                        },
+                    )
+                },
+                |turn, text, outcomes, in_tok, out_tok| {
+                    completed_turns.fetch_max(turn, Ordering::Relaxed);
+                    let latest_seq = last_event_seq_t.load(Ordering::Relaxed);
+                    if let Ok(mut g) = snap_t.lock() {
+                        g.turns = turn;
+                        g.text = text.to_string();
+                        g.tool_calls = outcomes.to_vec();
+                        g.usage = EngineUsage {
+                            input_tokens: in_tok,
+                            output_tokens: out_tok,
+                            total_tokens: in_tok.saturating_add(out_tok),
+                        };
+                        if latest_seq > 0 {
+                            g.last_event_seq = Some(latest_seq);
+                        }
+                    }
+                },
+            )
+        };
+
+        let mut res = run_once(
+            protocol,
+            &base_url,
+            &model,
+            secret.as_deref(),
+            &expected_key_label,
+            &provider_label,
+            &initial_history,
+            false,
+            None,
         );
 
-        drop(dynamic_mcp);
+        let mut active_fallback_from: Option<String> = None;
 
-        let ok = matches!(res, Ok(ref s) if s.status == EngineRunStatus::Completed);
+        // Record primary outcome before evaluating fallback so a tripped breaker is reflected immediately.
+        let primary_ok = matches!(res, Ok(ref s) if s.status == EngineRunStatus::Completed);
         if !cancel_t.load(Ordering::Relaxed) {
             let should_record = match &res {
                 Ok(_) => true,
                 Err(e) => should_trip_circuit_breaker(e),
             };
             if should_record {
-                let _ = record_breaker_internal(&provider, ok, Some(3), Some(120_000));
+                let _ = record_breaker_internal(&provider, primary_ok, Some(3), Some(120_000));
                 worker_probe.active = false;
             }
         }
 
+        // Single automatic fallback on retryable 429/5xx/unavailable turn-1 error before any assistant output text.
+        if let Err(ref primary_err) = res {
+            let can_fallback = !cancel_t.load(Ordering::Relaxed)
+                && is_retryable_fallback_error(primary_err)
+                && completed_turns.load(Ordering::Relaxed) == 0
+                && !emitted_assistant_text.load(Ordering::Relaxed)
+                && snap_t
+                    .lock()
+                    .map(|g| g.tool_calls.is_empty() && g.text.is_empty())
+                    .unwrap_or(false);
+            if can_fallback {
+                let open_breakers = open_breaker_ids();
+                if let Some((fb_provider, fb_model)) = choose_fallback_provider(
+                    &provider,
+                    &open_breakers,
+                    |cand| resolve_provider_secret(cand, None).0.is_some(),
+                ) {
+                    if let Ok((fb_protocol, fb_base_url)) = resolve_engine_provider(fb_provider) {
+                        let (fb_secret, fb_expected_key_label, _) =
+                            resolve_provider_secret(fb_provider, None);
+                        if fb_secret.is_some() || is_local_endpoint(&fb_base_url) {
+                            if let Ok(fb_is_probe) = try_acquire_breaker_slot(fb_provider, Some(120_000)) {
+                                let mut fb_probe = WorkerProbeGuard {
+                                    provider: fb_provider.to_string(),
+                                    active: fb_is_probe,
+                                };
+                                active_fallback_from = Some(provider.clone());
+                                if let Ok(conn) = store_worker.0.lock() {
+                                    let reason = cap_utf8(&redact_secret(primary_err, secret.as_deref()), 240);
+                                    if let Ok(ev) = append_event(
+                                        &conn,
+                                        &sid_t,
+                                        "provider_fallback",
+                                        &json!({
+                                            "fromProvider": provider,
+                                            "toProvider": fb_provider,
+                                            "toModel": fb_model,
+                                            "reason": reason,
+                                        })
+                                        .to_string(),
+                                    ) {
+                                        last_event_seq_t.fetch_max(ev.seq, Ordering::Relaxed);
+                                    }
+                                }
+                                let latest_seq = last_event_seq_t.load(Ordering::Relaxed);
+                                if let Ok(mut g) = snap_t.lock() {
+                                    g.fallback_from = active_fallback_from.clone();
+                                    if latest_seq > 0 {
+                                        g.last_event_seq = Some(latest_seq);
+                                    }
+                                }
+                                let fb_history = load_prior_conversation_messages(
+                                    fb_protocol,
+                                    &store_worker,
+                                    &sid_t,
+                                    Some(prior_head_seq),
+                                );
+                                res = run_once(
+                                    fb_protocol,
+                                    &fb_base_url,
+                                    fb_model,
+                                    fb_secret.as_deref(),
+                                    &fb_expected_key_label,
+                                    fb_provider,
+                                    &fb_history,
+                                    true,
+                                    active_fallback_from.as_deref(),
+                                );
+                                let fb_ok = matches!(res, Ok(ref s) if s.status == EngineRunStatus::Completed);
+                                if !cancel_t.load(Ordering::Relaxed) {
+                                    let should_record = match &res {
+                                        Ok(_) => true,
+                                        Err(e) => should_trip_circuit_breaker(e),
+                                    };
+                                    if should_record {
+                                        let _ = record_breaker_internal(fb_provider, fb_ok, Some(3), Some(120_000));
+                                        fb_probe.active = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        drop(dynamic_mcp);
+
+        let latest_seq = last_event_seq_t.load(Ordering::Relaxed);
         if let Ok(mut g) = snap_t.lock() {
             match res {
                 Ok(mut final_snap) => {
                     final_snap.run_id = run_id_t;
+                    final_snap.fallback_from = final_snap.fallback_from.or(active_fallback_from);
+                    final_snap.max_tokens_budget = MAX_RUN_TOTAL_TOKENS;
+                    if latest_seq > 0 {
+                        final_snap.last_event_seq = Some(
+                            final_snap.last_event_seq.map_or(latest_seq, |prev| prev.max(latest_seq)),
+                        );
+                    }
                     *g = final_snap;
                 }
                 Err(e) => {
                     g.status = EngineRunStatus::Failed;
                     g.error = Some(e);
                     g.done = true;
+                    g.fallback_from = active_fallback_from;
+                    g.max_tokens_budget = MAX_RUN_TOTAL_TOKENS;
+                    if latest_seq > 0 {
+                        g.last_event_seq = Some(
+                            g.last_event_seq.map_or(latest_seq, |prev| prev.max(latest_seq)),
+                        );
+                    }
                 }
             }
         }
@@ -4854,6 +5711,9 @@ mod tests {
                 max_total_tokens: 100,
                 enforce_persisted_budget: false,
                 saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -5044,6 +5904,159 @@ mod tests {
         // Truncated tool call at max tokens returns error
         let trunc = r#"{"choices":[{"finish_reason":"length","message":{"content":"","tool_calls":[{"id":"t1","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}"#;
         assert!(parse_turn_response(ApiProtocol::OpenAiCompat, trunc).unwrap_err().contains("truncated"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn parses_wikipedia_github_brave_tavily_and_exa_search_payloads() {
+        let wiki = r#"[
+            "Rust programming",
+            ["Rust (programming language)", "Empty URL"],
+            ["Systems programming language focusing on safety", "ignored"],
+            ["https://en.wikipedia.org/wiki/Rust_(programming_language)", "javascript:alert(1)"]
+        ]"#;
+        let wp = parse_wikipedia_opensearch(wiki, 5);
+        assert_eq!(wp.len(), 1);
+        assert_eq!(wp[0].0, "Rust (programming language)");
+        assert_eq!(wp[0].1, "https://en.wikipedia.org/wiki/Rust_(programming_language)");
+        assert!(wp[0].2.contains("Systems programming"));
+        assert!(parse_wikipedia_opensearch("not-json", 3).is_empty());
+
+        let gh = r#"{"items":[
+            {"full_name":"tauri-apps/tauri","html_url":"https://github.com/tauri-apps/tauri","description":"<b>Desktop</b> apps","stargazers_count":90000},
+            {"full_name":"bad/url","html_url":"ftp://example.com","description":"nope","stargazers_count":1}
+        ]}"#;
+        let gp = parse_github_repo_search(gh, 3);
+        assert_eq!(gp.len(), 1);
+        assert_eq!(gp[0].0, "tauri-apps/tauri");
+        assert_eq!(gp[0].1, "https://github.com/tauri-apps/tauri");
+        assert!(gp[0].2.contains("90000 stars"));
+        assert!(gp[0].2.contains("Desktop apps"));
+
+        let brave = r#"{"web":{"results":[
+            {"title":"Brave Result","url":"https://brave.com/search","description":"Private <em>search</em>"},
+            {"title":"Bad","url":"file:///etc/passwd","description":"nope"}
+        ]}}"#;
+        let bp = parse_brave_search_results(brave, 4);
+        assert_eq!(bp.len(), 1);
+        assert_eq!(bp[0].0, "Brave Result");
+        assert_eq!(bp[0].1, "https://brave.com/search");
+        assert_eq!(bp[0].2, "Private search");
+
+        let tavily = r#"{"results":[
+            {"title":"Tavily Doc","url":"https://docs.tavily.com","content":"Search API for agents"}
+        ]}"#;
+        let tp = parse_tavily_search_results(tavily, 4);
+        assert_eq!(tp, vec![("Tavily Doc".into(), "https://docs.tavily.com".into(), "Search API for agents".into())]);
+
+        let exa = r#"{"results":[
+            {"title":"","url":"https://exa.ai/docs","text":"Neural search"},
+            {"title":"Summary Item","url":"https://exa.ai/blog","summary":"Update notes"}
+        ]}"#;
+        let ep = parse_exa_search_results(exa, 4);
+        assert_eq!(ep.len(), 2);
+        assert_eq!(ep[0].0, "https://exa.ai/docs");
+        assert_eq!(ep[0].2, "Neural search");
+        assert_eq!(ep[1].2, "Update notes");
+
+        let formatted = format_search_results("tauri", "GitHub", &gp);
+        assert!(formatted.contains("(source: GitHub)"));
+        assert!(is_coding_or_repo_query("tauri rust library"));
+        assert!(!is_coding_or_repo_query("mango smoothie recipe"));
+    }
+
+    #[test]
+    fn choose_fallback_provider_skips_failed_open_breakers_and_missing_keys() {
+        let pick = choose_fallback_provider("kilocode-api", &[], |_| true);
+        assert_eq!(pick, Some(("openrouter-api", "anthropic/claude-sonnet-4")));
+
+        // Alias normalization prevents falling back from "gemini" to "gemini-api".
+        let pick_alias = choose_fallback_provider(
+            "gemini",
+            &["kilocode".into(), "openrouter-api".into()],
+            |_| true,
+        );
+        assert_eq!(pick_alias, Some(("tokenharbor-api", "gpt-4.1")));
+
+        // Skips providers without configured Vault/env keys.
+        let pick_key = choose_fallback_provider(
+            "anthropic",
+            &[],
+            |p| p == "gemini-api",
+        );
+        assert_eq!(pick_key, Some(("gemini-api", "gemini-2.5-flash")));
+
+        // Returns None when all candidates are excluded or missing keys.
+        let none_open = choose_fallback_provider(
+            "kilocode-api",
+            &["openrouter-api".into(), "gemini-api".into(), "tokenharbor-api".into()],
+            |_| true,
+        );
+        assert_eq!(none_open, None);
+        let none_keys = choose_fallback_provider("anthropic", &[], |_| false);
+        assert_eq!(none_keys, None);
+
+        // Retryable classification never triggers fallback on auth/config/cancel/loop-brake errors.
+        assert!(is_retryable_fallback_error("Rate limit reached (HTTP 429)."));
+        assert!(is_retryable_fallback_error("Provider is temporarily unavailable (HTTP 503)."));
+        assert!(is_retryable_fallback_error("HTTP 502: bad gateway"));
+        assert!(is_retryable_fallback_error("Model turn timed out after 90s"));
+        assert!(!is_retryable_fallback_error("Authentication failed (HTTP 401). Check your API key."));
+        assert!(!is_retryable_fallback_error("Missing Vault API key 'gemini_api_key' for 'gemini-api'."));
+        assert!(!is_retryable_fallback_error("Request rejected by provider (HTTP 400)."));
+        assert!(!is_retryable_fallback_error("Run cancelled"));
+        assert!(!is_retryable_fallback_error("Loop brake triggered: repeated identical tool call"));
+        assert!(!is_retryable_fallback_error("Circuit breaker is open for 'openrouter-api'"));
+        assert!(!is_retryable_fallback_error("HTTP 400: timeout waiting for param"));
+    }
+
+    #[test]
+    fn engine_snapshot_exposes_fallback_budget_and_event_seq_telemetry() {
+        let repo = temp_repo("telemetry");
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sid = {
+            let conn = store.0.lock().unwrap();
+            create_session(&conn, "company", "Telemetry test", &repo.to_string_lossy(), "openai", "gpt-4.1")
+                .unwrap()
+                .id
+        };
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let last_seq = AtomicI64::new(0);
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            &sid,
+            Some(&store),
+            &[],
+            &[],
+            "hello",
+            4,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: Some("kilocode-api"),
+                last_event_seq: Some(&last_seq),
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(snap.fallback_from.as_deref(), Some("kilocode-api"));
+        assert_eq!(snap.max_tokens_budget, MAX_RUN_TOTAL_TOKENS);
+        assert!(snap.last_event_seq.unwrap_or(0) >= 3);
+        let val = serde_json::to_value(&snap).unwrap();
+        assert_eq!(val["fallbackFrom"], "kilocode-api");
+        assert_eq!(val["maxTokensBudget"], MAX_RUN_TOTAL_TOKENS);
+        assert_eq!(val["lastEventSeq"], snap.last_event_seq.unwrap());
         let _ = fs::remove_dir_all(&repo);
     }
 }

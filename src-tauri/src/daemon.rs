@@ -30,6 +30,7 @@ const EXT_MAX_PENDING: usize = 16;
 const EXT_MAX_INFLIGHT: usize = 64;
 const EXT_MAX_RESULTS: usize = 64;
 const EXT_RESULT_TTL: Duration = Duration::from_secs(30);
+const EXT_CONNECTED_TTL_MS: u64 = 45_000;
 const MAX_CONCURRENT_CONNECTIONS: usize = 8;
 
 #[derive(Clone, Debug, Serialize)]
@@ -51,7 +52,7 @@ struct ExtBridge {
     pending: VecDeque<ExtJob>,
     inflight: HashMap<String, Instant>,
     results: HashMap<String, ExtResultEntry>,
-    last_poll_ms: u64,
+    last_ext_poll_ms: Option<u64>,
 }
 
 static EXT_BRIDGE: OnceLock<(Mutex<ExtBridge>, Condvar)> = OnceLock::new();
@@ -74,10 +75,22 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_extension_connected(last_ext_poll_ms: Option<u64>, now_ms: u64) -> bool {
+    matches!(last_ext_poll_ms, Some(last) if last > 0 && now_ms.saturating_sub(last) <= EXT_CONNECTED_TTL_MS)
+}
+
+fn extension_connected() -> bool {
+    let (mtx, _) = ext_bridge();
+    let Ok(g) = mtx.lock() else {
+        return false;
+    };
+    is_extension_connected(g.last_ext_poll_ms, now_epoch_ms())
+}
+
 fn ext_bridge_poll() -> Option<ExtJob> {
     let (mtx, _) = ext_bridge();
     let mut g = mtx.lock().ok()?;
-    g.last_poll_ms = now_epoch_ms();
+    g.last_ext_poll_ms = Some(now_epoch_ms());
     prune_ext_bridge_locked(&mut g, Instant::now());
     g.pending.pop_front()
 }
@@ -145,8 +158,11 @@ pub(crate) fn run_extension_action(
     let (mtx, cvar) = ext_bridge();
     let mut g = mtx.lock().map_err(|_| "extension bridge lock poisoned")?;
     prune_ext_bridge_locked(&mut g, Instant::now());
-    let last = g.last_poll_ms;
-    if last == 0 || now_epoch_ms().saturating_sub(last) > 12_000 {
+    let connected_recently = matches!(
+        g.last_ext_poll_ms,
+        Some(last) if last > 0 && now_epoch_ms().saturating_sub(last) <= 12_000
+    );
+    if !connected_recently {
         return Err("Chromium extension is not connected. Open KOVA WORK Companion in Chrome/Chromium, enable Live control, and paste the daemon token (port 48129).".into());
     }
     if g.pending.len() >= EXT_MAX_PENDING || g.inflight.len() >= EXT_MAX_INFLIGHT {
@@ -190,6 +206,7 @@ pub struct DaemonStatus {
     pub running: bool,
     pub port: u16,
     pub url: String,
+    pub extension_connected: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -790,11 +807,13 @@ pub fn daemon_status(state: State<'_, DaemonState>) -> Result<DaemonStatus, Stri
             running: true,
             port: d.port,
             url: format!("http://127.0.0.1:{}", d.port),
+            extension_connected: extension_connected(),
         }),
         None => Ok(DaemonStatus {
             running: false,
             port: DEFAULT_DAEMON_PORT,
             url: format!("http://127.0.0.1:{DEFAULT_DAEMON_PORT}"),
+            extension_connected: false,
         }),
     }
 }
@@ -833,6 +852,7 @@ pub fn daemon_stop(state: State<'_, DaemonState>) -> Result<DaemonStatus, String
         running: false,
         port: DEFAULT_DAEMON_PORT,
         url: format!("http://127.0.0.1:{DEFAULT_DAEMON_PORT}"),
+        extension_connected: false,
     })
 }
 
@@ -986,7 +1006,7 @@ mod tests {
             g.pending.clear();
             g.inflight.clear();
             g.results.clear();
-            g.last_poll_ms = now_epoch_ms();
+            g.last_ext_poll_ms = Some(now_epoch_ms());
         }
         let h = thread::spawn(|| {
             run_extension_action("list_tabs", json!({}), Duration::from_secs(2))
@@ -1038,5 +1058,29 @@ mod tests {
         }
         assert_eq!(bridge.results.len(), EXT_MAX_RESULTS);
         assert!(bridge.results.contains_key("newest-live"));
+    }
+
+    #[test]
+    fn extension_connected_recency_and_camel_case_serialization() {
+        let now = 100_000;
+        assert!(!is_extension_connected(None, now));
+        assert!(!is_extension_connected(Some(0), now));
+        assert!(is_extension_connected(Some(now), now));
+        assert!(is_extension_connected(Some(now - 1_000), now));
+        assert!(is_extension_connected(Some(now - EXT_CONNECTED_TTL_MS), now));
+        assert!(!is_extension_connected(Some(now - EXT_CONNECTED_TTL_MS - 1), now));
+        assert!(is_extension_connected(Some(now + 2_000), now));
+
+        let status = DaemonStatus {
+            running: true,
+            port: DEFAULT_DAEMON_PORT,
+            url: format!("http://127.0.0.1:{DEFAULT_DAEMON_PORT}"),
+            extension_connected: true,
+        };
+        let json = serde_json::to_value(&status).expect("serialize DaemonStatus");
+        assert_eq!(json["extensionConnected"], true);
+        assert_eq!(json["running"], true);
+        assert_eq!(json["port"], DEFAULT_DAEMON_PORT);
+        assert_eq!(json.get("extension_connected"), None);
     }
 }
