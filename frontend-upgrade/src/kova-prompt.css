@@ -93,39 +93,37 @@
 .kova-run-state[data-state="error"] { color: var(--danger); }
 
 .kova-run-panel {
-  border: 1px solid var(--sp-hairline, var(--line));
-  border-radius: 12px;
-  background: var(--sp-card-bg, var(--surface));
-  padding: 10px 12px;
-  box-shadow: var(--sp-specular), var(--sp-shadow-card, var(--shadow-sm));
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
 }
 
 .kova-run-error {
-  margin: 0 8px;
+  margin: 0 2px;
   color: var(--danger);
-  font-size: 10.5px;
-  line-height: 1.4;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .kova-turns {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-height: min(46vh, 380px);
-  overflow-y: auto;
-  padding: 2px 2px 4px;
+  gap: 20px;
+  padding: 2px 0 8px;
 }
 
 .kova-turn {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 
 .kova-msg {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 .kova-msg-user {
@@ -133,7 +131,51 @@
 }
 
 .kova-msg-ai {
+  align-items: stretch;
+  gap: 6px;
+}
+
+.kova-ai-row {
+  display: flex;
   align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.kova-ai-gutter {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border-radius: 6px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.kova-ai-gutter img {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.kova-ai-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 0;
+  border-left: 2px solid transparent;
+  transition: border-color 180ms ease, padding-left 180ms ease;
+}
+
+.kova-msg-ai[data-running="true"] .kova-ai-body {
+  border-left-color: var(--sp-hairline-strong, var(--line-strong, var(--line)));
+  padding-left: 12px;
 }
 
 .kova-msg-ai .kova-run-panel {
@@ -142,21 +184,240 @@
 
 .kova-msg-bubble {
   margin: 0;
-  max-width: 82%;
-  padding: 6.5px 11px;
-  border-radius: 14px;
+  max-width: 78%;
+  padding: 9px 14px;
+  border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--sp-ink, var(--text));
-  font-size: 11.5px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 [data-theme="light"] .kova-msg-bubble {
-  border-color: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.09);
   background: rgba(15, 23, 42, 0.045);
+}
+
+/* Open editorial Markdown rendering — zero outer box */
+.kova-md {
+  color: var(--sp-ink, var(--text));
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.kova-md > :first-child { margin-top: 0; }
+.kova-md > :last-child { margin-bottom: 0; }
+
+.kova-md-p {
+  margin: 0 0 11px;
+}
+
+.kova-md-h1,
+.kova-md-h2,
+.kova-md-h3 {
+  margin: 18px 0 8px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.kova-md-h1 { font-size: 18px; }
+.kova-md-h2 { font-size: 16px; }
+.kova-md-h3 { font-size: 14.5px; }
+
+.kova-md-list {
+  margin: 4px 0 12px;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kova-md-list li {
+  line-height: 1.6;
+}
+
+.kova-md-quote {
+  margin: 10px 0 12px;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.kova-md-hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 16px 0;
+}
+
+.kova-md-inline-code {
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  background: var(--hover);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+}
+
+.kova-md-link {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 2px;
+}
+
+.kova-md-link:hover {
+  text-decoration-color: var(--text);
+}
+
+.kova-md-code {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--sp-recessed-bg, var(--surface));
+  overflow: hidden;
+}
+
+.kova-md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.kova-md-code-lang {
+  text-transform: lowercase;
+}
+
+.kova-md-code-copy {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.kova-md-code-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.kova-md-code-pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+/* Unique KOVA thinking indicator — monochrome architectural beacon */
+@keyframes kova-beacon-step {
+  0%, 100% { opacity: 0.25; transform: scaleY(0.55); }
+  50% { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes kova-verb-fade {
+  0% { opacity: 0; transform: translateY(3px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes kova-ink-pulse {
+  0%, 100% { color: var(--muted); }
+  50% { color: var(--text); }
+}
+
+.kova-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.kova-thinking-compact {
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+
+.kova-beacon {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 13px;
+}
+
+.kova-beacon-seg {
+  display: block;
+  width: 2.5px;
+  height: 12px;
+  border-radius: 1px;
+  background: var(--text);
+  transform-origin: center;
+  animation: kova-beacon-step 1.05s ease-in-out infinite;
+}
+
+.kova-beacon-b { animation-delay: 0.16s; }
+.kova-beacon-c { animation-delay: 0.32s; }
+
+.kova-thinking-verb {
+  font-weight: 500;
+  color: var(--text);
+  animation: kova-verb-fade 220ms ease-out, kova-ink-pulse 2s ease-in-out infinite;
+}
+
+.kova-thinking-meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.kova-thinking-time {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.kova-thinking-stop {
+  margin-left: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent);
+  background: transparent;
+  color: var(--danger);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.kova-thinking-stop:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kova-beacon-seg,
+  .kova-thinking-verb {
+    animation: none;
+  }
+  .kova-ai-body {
+    transition: none;
+  }
 }
 
 /* Tiny Claude-style Copy / Fork / Revert icon row */
@@ -177,8 +438,8 @@
 .kova-msg-act {
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -207,21 +468,21 @@
 .kova-tool-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 4px;
+  gap: 5px;
+  padding: 0 0 0 34px;
 }
 
 .kova-tool-chip {
   display: inline-flex;
   align-items: center;
-  height: 19px;
-  padding: 0 7px;
+  height: 21px;
+  padding: 0 8px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.09);
   background: rgba(255, 255, 255, 0.04);
   color: var(--sp-ink-secondary, var(--muted));
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10.5px;
 }
 
 [data-theme="light"] .kova-tool-chip {
@@ -245,13 +506,12 @@
 
 .kova-run-log {
   margin: 0;
-  max-height: 260px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--sp-ink, var(--text));
 }
 

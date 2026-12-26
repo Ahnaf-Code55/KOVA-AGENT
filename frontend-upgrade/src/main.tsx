@@ -153,6 +153,7 @@ function App() {
   const [homeDraft,setHomeDraft] = useState('');
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
   const [homeRunBusy,setHomeRunBusy] = useState(false);
+  const [homeHasTurns,setHomeHasTurns] = useState(false);
   const [homeStopSignal,setHomeStopSignal] = useState(0);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
   const [homeModel,setHomeModel] = useState('OpenRouter API · Claude Sonnet 4');
@@ -744,10 +745,12 @@ function App() {
         onDeleteKit={deleteKit}
         capabilities={capabilities}
       />
-      <div className="chat-home-inner">
-        <BlurFade duration={0.22} offset={5} blur="2px">
-          <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span><h1>Kova Work</h1></div>
-        </BlurFade>
+      <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
+        {!homeHasTurns && (
+          <BlurFade duration={0.22} offset={5} blur="2px">
+            <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span><h1>Kova Work</h1></div>
+          </BlurFade>
+        )}
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
           providerId={homeProviderId}
@@ -761,6 +764,7 @@ function App() {
           onClearPending={() => setHomeRunPrompt('')}
           onOpenSettings={() => openSettingsSection('repos')}
           onBusyChange={setHomeRunBusy}
+          onActiveChange={setHomeHasTurns}
           stopSignal={homeStopSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}
           kitsEnabled={capabilities.kits}

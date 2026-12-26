@@ -355,6 +355,42 @@
 }
 .shell-content .chat-home-inner > .kova-prompt {
   width: 100%;
+  flex: none;
+}
+.shell-content .chat-home:has(.chat-home-inner[data-has-turns="true"]) {
+  height: calc(100vh - var(--topbar-height));
+  padding-top: 28px;
+  padding-left: 32px;
+  padding-bottom: 18px;
+  justify-content: stretch;
+  overflow: hidden;
+}
+.shell-content .chat-home-inner[data-has-turns="true"] {
+  flex: 1 1 auto;
+  height: 100%;
+  width: min(100%, 880px);
+  max-height: 100%;
+  justify-content: flex-end;
+  gap: 14px;
+}
+.shell-content .chat-home-inner[data-has-turns="true"] > .kova-run {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 6px 18px;
+  margin-bottom: 0;
+}
+.shell-content .chat-home-inner[data-has-turns="true"] .kova-turns {
+  max-height: none;
+  overflow: visible;
+  gap: 24px;
+  padding: 0 0 8px;
+}
+.shell-content .chat-home-inner[data-has-turns="true"] .kova-run-log {
+  max-height: none;
+}
+.shell-content .chat-home-inner[data-has-turns="true"] > .kova-prompt {
+  margin-inline: auto;
 }
 @media (max-width: 680px) {
   .shell-breadcrumb > span:first-child,

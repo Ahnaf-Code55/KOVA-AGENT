@@ -5,6 +5,9 @@ import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
 import { emitToast } from './toastLogic';
+import { MarkdownOutput } from './components/MarkdownOutput';
+import { KovaThinking } from './components/KovaThinking';
+import kovaLogo from './assets/kova-logo.png';
 import './kits.css';
 
 type RunHandle = { runId: string; providerId: string; bin: string; repoCwd: string };
@@ -53,6 +56,7 @@ type MessageTurn = {
   toolCalls?: EngineToolOutcome[];
   usage?: EngineUsage;
   chainStatus?: 'ok' | 'broken';
+  startedAt?: number;
   status: 'running' | 'done' | 'error';
 };
 
@@ -146,6 +150,7 @@ export default function KovaWorkRun({
   onKitsExtracted,
   onOpenKit,
   kitsEnabled = true,
+  onActiveChange,
 }: {
   workspaceId?: string;
   providerId: string;
@@ -165,6 +170,7 @@ export default function KovaWorkRun({
   onKitsExtracted?: (kits: KitItem[]) => void;
   onOpenKit?: (kit: KitItem) => void;
   kitsEnabled?: boolean;
+  onActiveChange?: (active: boolean) => void;
 }) {
   const available = isTauri();
   const [repoCwd, setRepoCwd] = useState('');
@@ -182,7 +188,7 @@ export default function KovaWorkRun({
   const [turns, setTurns] = useState<MessageTurn[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const offsetRef = useRef(0);
-  const logRef = useRef<HTMLPreElement>(null);
+  const runScrollRef = useRef<HTMLElement>(null);
   const sessionIdRef = useRef<string | null>(null);
   const prevStopRef = useRef(stopSignal ?? 0);
   const emittedKitTurnsRef = useRef(new Set<string>());
@@ -292,7 +298,7 @@ export default function KovaWorkRun({
         setTurns(prev => [...prev, { id, mode, prompt, output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
         return;
       }
-      setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [] }]);
+      setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now() }]);
       setActiveTurnId(id);
       invoke<EngineHandle>('engine_run_start', {
         workspaceId: workspaceId || 'company',
@@ -317,7 +323,7 @@ export default function KovaWorkRun({
       return;
     }
 
-    setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: '', status: 'running' }]);
+    setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: '', status: 'running', startedAt: Date.now() }]);
     setActiveTurnId(id);
     offsetRef.current = 0;
     invoke<RunHandle>('agent_run_start', {
@@ -459,7 +465,7 @@ export default function KovaWorkRun({
         offsetRef.current = res.nextOffset;
         if (res.chunk) {
           setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, output: t.output + res.chunk } : t)));
-          if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+          if (runScrollRef.current) runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
         }
         if (res.done) {
           const nextError = res.error
@@ -542,11 +548,21 @@ export default function KovaWorkRun({
   }
 
   const running = activeTurnId !== null;
-  const lastTurn = turns[turns.length - 1];
-  if (!running && turns.length === 0 && !trustPrompt) return null;
+  const hasContent = running || turns.length > 0 || Boolean(trustPrompt);
+
+  useEffect(() => {
+    onActiveChange?.(hasContent);
+  }, [hasContent, onActiveChange]);
+
+  useEffect(() => {
+    if (!hasContent || !runScrollRef.current) return;
+    runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+  }, [hasContent, turns]);
+
+  if (!hasContent) return null;
 
   return (
-    <section className="kova-run" aria-label="Live agent output">
+    <section ref={runScrollRef} className="kova-run" aria-label="Live agent output">
       {trustPrompt && (
         <div className="kova-trust-card" role="dialog" aria-label="Trust this folder">
           <strong className="kova-trust-title">Do you trust this folder?</strong>
@@ -602,17 +618,6 @@ export default function KovaWorkRun({
           </div>
         </div>
       )}
-      {running && (
-        <div className="kova-run-controls">
-          <button type="button" className="kova-run-stop" onClick={() => void cancelRun()}>Stop</button>
-          {lastTurn && (
-            <span className="kova-run-state" data-state={lastTurn.status}>
-              Running {lastTurn.bin || ''}…
-            </span>
-          )}
-        </div>
-      )}
-
       {turns.length > 0 && (
         <div className="kova-turns">
           {turns.map((turn, idx) => (
@@ -673,43 +678,73 @@ export default function KovaWorkRun({
                 </p>
               )}
 
-              {turn.output && (
-                <div className="kova-msg kova-msg-ai">
-                  <div className="kova-run-panel">
-                    <pre ref={idx === turns.length - 1 ? logRef : undefined} className="kova-run-log">{turn.output}</pre>
+              {(turn.output || turn.status === 'running') && (
+                <div className="kova-msg kova-msg-ai" data-running={turn.status === 'running' ? 'true' : undefined}>
+                  <div className="kova-ai-row">
+                    <span className="kova-ai-gutter" aria-hidden="true">
+                      <img src={kovaLogo} alt="" width={20} height={20} />
+                    </span>
+                    <div className="kova-ai-body">
+                      {turn.status === 'running' && !turn.output && (
+                        <KovaThinking
+                          startedAt={turn.startedAt}
+                          label={turn.toolCalls && turn.toolCalls.length > 0
+                            ? turn.toolCalls[turn.toolCalls.length - 1].name
+                            : (turn.bin || undefined)}
+                          onStop={() => void cancelRun()}
+                        />
+                      )}
+                      {turn.output && (
+                        <div className="kova-run-panel">
+                          <MarkdownOutput text={turn.output} />
+                        </div>
+                      )}
+                      {turn.status === 'running' && turn.output && (
+                        <KovaThinking
+                          compact
+                          startedAt={turn.startedAt}
+                          label={turn.toolCalls && turn.toolCalls.length > 0
+                            ? turn.toolCalls[turn.toolCalls.length - 1].name
+                            : undefined}
+                          onStop={() => void cancelRun()}
+                        />
+                      )}
+                      {(() => {
+                        const turnKits = kitsEnabled && turn.status === 'done' ? extractKitsFromOutput(turn.output, turn.id, turn.prompt) : [];
+                        if (turnKits.length === 0) return null;
+                        return (
+                          <div className="kova-kit-cards" aria-label="Generated Kits">
+                            {turnKits.map(kit => (
+                              <button
+                                key={kit.id}
+                                type="button"
+                                className="kova-kit-card"
+                                onClick={() => onOpenKit?.(kit)}
+                              >
+                                <span className="kova-kit-card-left">
+                                  <span className="kits-kind-pill">{kitKindLabel(kit.kind, kit.language)}</span>
+                                  <span className="kova-kit-card-copy">
+                                    <span className="kova-kit-card-title">{kit.title}</span>
+                                    <span className="kova-kit-card-meta">v{kit.version} · {kit.content.split('\n').length} lines</span>
+                                  </span>
+                                </span>
+                                <span className="kova-kit-card-cta">Open Kit ›</span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                      {turn.output && (
+                        <MessageActions
+                          targetKey={`${turn.id}-a`}
+                          copiedKey={copiedKey}
+                          onCopy={() => copyText(`${turn.id}-a`, turn.output)}
+                          onFork={() => onForkPrompt(turn.prompt)}
+                          onRevert={() => revertTo(idx)}
+                        />
+                      )}
+                    </div>
                   </div>
-                  {(() => {
-                    const turnKits = kitsEnabled && turn.status === 'done' ? extractKitsFromOutput(turn.output, turn.id, turn.prompt) : [];
-                    if (turnKits.length === 0) return null;
-                    return (
-                      <div className="kova-kit-cards" aria-label="Generated Kits">
-                        {turnKits.map(kit => (
-                          <button
-                            key={kit.id}
-                            type="button"
-                            className="kova-kit-card"
-                            onClick={() => onOpenKit?.(kit)}
-                          >
-                            <span className="kova-kit-card-left">
-                              <span className="kits-kind-pill">{kitKindLabel(kit.kind, kit.language)}</span>
-                              <span className="kova-kit-card-copy">
-                                <span className="kova-kit-card-title">{kit.title}</span>
-                                <span className="kova-kit-card-meta">v{kit.version} · {kit.content.split('\n').length} lines</span>
-                              </span>
-                            </span>
-                            <span className="kova-kit-card-cta">Open Kit ›</span>
-                          </button>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                  <MessageActions
-                    targetKey={`${turn.id}-a`}
-                    copiedKey={copiedKey}
-                    onCopy={() => copyText(`${turn.id}-a`, turn.output)}
-                    onFork={() => onForkPrompt(turn.prompt)}
-                    onRevert={() => revertTo(idx)}
-                  />
                 </div>
               )}
             </div>
