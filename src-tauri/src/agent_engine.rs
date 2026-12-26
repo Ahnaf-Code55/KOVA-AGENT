@@ -2705,6 +2705,74 @@ pub(crate) fn execute_tool_with_runtime(
     }
 }
 
+/// Parses tool-call JSON arguments, with a safe narrow fallback that strips
+/// markdown code fences, stray surrounding prose, and trailing commas outside strings.
+fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
+    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+        return Ok(v);
+    }
+    let first_err = serde_json::from_str::<Value>(raw)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "invalid JSON".into());
+    let trimmed = raw.trim();
+    let unfenced = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(str::trim_start)
+        .and_then(|s| s.strip_suffix("```").map(str::trim_end))
+        .unwrap_or(trimmed);
+    let candidate = match (unfenced.find('{'), unfenced.rfind('}')) {
+        (Some(start), Some(end)) if end >= start => &unfenced[start..=end],
+        _ => unfenced,
+    };
+    let repaired = strip_trailing_json_commas(candidate);
+    serde_json::from_str::<Value>(&repaired).map_err(|_| first_err)
+}
+
+fn strip_trailing_json_commas(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = input[i..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        if in_str {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += len;
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            i += len;
+            continue;
+        }
+        if ch == ',' {
+            let mut j = i + len;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'}' || bytes[j] == b']') {
+                i += len;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += len;
+    }
+    out
+}
+
 fn check_finish_reason(
     protocol: ApiProtocol,
     finish_reason: Option<&str>,
@@ -2915,10 +2983,10 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     if !name.is_empty() {
                         let args = match args_val {
                             Value::String(s) if s.trim().is_empty() => json!({}),
-                            Value::String(s) => match serde_json::from_str::<Value>(&s) {
+                            Value::String(s) => match parse_tool_args_json(&s) {
                                 Ok(parsed) => parsed,
                                 Err(e) => {
-                                    tool_args_errors.push((id.clone(), name.clone(), e.to_string()));
+                                    tool_args_errors.push((id.clone(), name.clone(), e));
                                     json!({})
                                 }
                             },
@@ -3208,10 +3276,10 @@ impl SseTurnAccumulator {
                     let args = if c.args_buf.trim().is_empty() {
                         json!({})
                     } else {
-                        match serde_json::from_str::<Value>(&c.args_buf) {
+                        match parse_tool_args_json(&c.args_buf) {
                             Ok(v) => v,
                             Err(e) => {
-                                tool_args_errors.push((id.clone(), c.name.clone(), e.to_string()));
+                                tool_args_errors.push((id.clone(), c.name.clone(), e));
                                 json!({})
                             }
                         }
@@ -3229,10 +3297,10 @@ impl SseTurnAccumulator {
                     let args = if c.args_buf.trim().is_empty() {
                         json!({})
                     } else {
-                        match serde_json::from_str::<Value>(&c.args_buf) {
+                        match parse_tool_args_json(&c.args_buf) {
                             Ok(v) => v,
                             Err(e) => {
-                                tool_args_errors.push((id.clone(), c.name.clone(), e.to_string()));
+                                tool_args_errors.push((id.clone(), c.name.clone(), e));
                                 json!({})
                             }
                         }
