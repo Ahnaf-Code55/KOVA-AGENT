@@ -130,8 +130,10 @@
 @media (max-width: 680px) {
   .app[data-sidebar-hidden=true] { grid-template-columns: var(--rail-width) minmax(0,1fr); }
 }
-.sidebar-brand { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.sidebar-brand > div { display: grid; gap: 4px; }
+.sidebar-brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sidebar-brand-id { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.sidebar-brand-logo { width: 24px; height: 24px; border-radius: 6px; object-fit: contain; flex: none; display: block; }
+.sidebar-brand-id strong { font-size: 15px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; }
 .sidebar-brand .sidebar-toggle { display: grid; place-items: center; width: 30px; height: 30px; color: var(--shell-muted); border-radius: 6px; }
 .sidebar-brand .sidebar-toggle:hover { background: var(--shell-active); color: var(--shell-ink); }
 .rail-profile { position: relative; }

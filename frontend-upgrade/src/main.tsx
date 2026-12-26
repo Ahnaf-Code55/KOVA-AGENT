@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
-import { BlurFade } from './components/BlurFade';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -490,7 +489,7 @@ function App() {
       <div className="rail-bottom">{renderUtilities(false)}</div>
     </nav>
     <aside className="app-sidebar" id="kova-sidebar" hidden={sidebarHidden || inSettings}>
-      <div className="sidebar-brand"><div><strong>KOVA</strong><span>Agent workspace</span></div><button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
+      <div className="sidebar-brand"><div className="sidebar-brand-id"><img src={kovaLogo} alt="" width={24} height={24} className="sidebar-brand-logo"/><strong>KOVA WORK</strong></div><button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
       <div className="sidebar-mode-wrap">
         <div className="sidebar-mode-switch" role="group" aria-label="Sidebar view" data-mode={sidebarMode}>
           <span className="sidebar-mode-thumb" aria-hidden="true" />
@@ -746,11 +745,6 @@ function App() {
         capabilities={capabilities}
       />
       <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
-        {!homeHasTurns && (
-          <BlurFade duration={0.22} offset={5} blur="2px">
-            <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA WORK"><img src={kovaLogo} alt="" width={29} height={29}/></span><h1>KOVA WORK</h1></div>
-          </BlurFade>
-        )}
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
           providerId={homeProviderId}

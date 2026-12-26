@@ -92,9 +92,9 @@
   outline-offset: -1px;
 }
 
-/* Keep drawer shift instantaneous without per-frame layout reflow jank */
+/* Keep drawer shift instantaneous without per-frame layout reflow jank (no contain:layout so fixed children stay viewport-anchored) */
 .chat-home {
-  contain: layout style;
+  position: relative;
 }
 
 .app[data-workbench="dock"] .chat-home {

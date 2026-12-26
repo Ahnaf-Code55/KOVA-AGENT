@@ -19,7 +19,6 @@ export const WORKBENCH_LAUNCHER_ITEMS: ReadonlyArray<{
   keys: readonly [string, string, string];
   keyCode: string;
 }> = [
-  { id: 'kits', label: 'Kits', keys: ['CTRL', 'ALT', 'K'], keyCode: 'k' },
   { id: 'changes', label: 'Review', keys: ['CTRL', 'ALT', 'R'], keyCode: 'r' },
   { id: 'diff', label: 'Diff', keys: ['CTRL', 'ALT', 'D'], keyCode: 'd' },
   { id: 'browser', label: 'Browser', keys: ['CTRL', 'ALT', 'B'], keyCode: 'b' },
