@@ -18,9 +18,11 @@ export type RetryHandoffPacket = {
 
 export type RetryStepResult = {
   taskId: string;
-  status: 'passed' | 'retry' | 'stopped';
+  status: 'passed' | 'retry' | 'stopped' | 'backoff';
   attempt: number;
   maxAttempts: number;
+  /** Milliseconds to wait before retrying when status is "backoff". */
+  retryAfterMs: number;
   checkpoint: { id: string; label: string; commit: string; createdAt: number } | null;
   verifyReport: { ok: boolean; cwd: string; checks: unknown[] } | null;
   reflectionsUsed: number;
@@ -62,7 +64,8 @@ export function isRetryStepResult(value: unknown): value is RetryStepResult {
     typeof (r.verifyReport as Record<string, unknown>).ok === 'boolean'
   );
   return typeof r.taskId === 'string' &&
-    (r.status === 'passed' || r.status === 'retry' || r.status === 'stopped') &&
+    (r.status === 'passed' || r.status === 'retry' || r.status === 'stopped' || r.status === 'backoff') &&
+    typeof r.retryAfterMs === 'number' && Number.isFinite(r.retryAfterMs) && r.retryAfterMs >= 0 &&
     typeof r.attempt === 'number' && Number.isFinite(r.attempt) &&
     typeof r.maxAttempts === 'number' && Number.isFinite(r.maxAttempts) &&
     cpOk && vrOk &&
