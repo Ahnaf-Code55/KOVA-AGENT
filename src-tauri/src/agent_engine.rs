@@ -2128,8 +2128,8 @@ pub(crate) fn start_engine_run_inner(
 
     let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
     let default_base_prompt = match tool_tier {
-        ToolTier::None => "You are a helpful, concise AI assistant inside Kova Work. Be honest about the underlying model you are running.",
-        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work with access to local repository tools. For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. When asked who you are, be honest about the underlying model you are running.",
+        ToolTier::None => "You are a helpful, concise AI assistant running inside Kova Work — a local-first desktop AI coding and workspace app (Rust tool engine, local file read/write/edit, shell commands, git diffs, LSP diagnostics, MCP connectors, multi-provider BYOK & local models, integrated terminal, browser, and Kits/Canvas). Be honest about the underlying model you are running.",
+        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with access to local repository tools. For greetings or general questions, reply directly and concisely without calling tools. Only call tools when the user asks you to inspect, edit, or run something in the workspace. Be honest about the underlying model you are running.",
     };
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
