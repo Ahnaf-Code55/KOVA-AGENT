@@ -21,6 +21,7 @@ export type SavedTurn = {
   usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
   chainStatus?: 'ok' | 'broken' | 'error';
   startedAt?: number;
+  durationMs?: number;
   status: 'running' | 'done' | 'error';
 };
 
@@ -110,6 +111,9 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
     usage,
     chainStatus: r.chainStatus === 'ok' || r.chainStatus === 'broken' || r.chainStatus === 'error' ? r.chainStatus : undefined,
     startedAt: typeof r.startedAt === 'number' && Number.isFinite(r.startedAt) ? r.startedAt : undefined,
+    durationMs: typeof r.durationMs === 'number' && Number.isFinite(r.durationMs) && r.durationMs > 0
+      ? Math.round(r.durationMs)
+      : undefined,
     status: rawStatus,
   };
 }
@@ -159,6 +163,9 @@ export function saveSessionTurns(
       fallbackFrom: sanitizeFallbackFrom(t.fallbackFrom),
       maxTokensBudget: sanitizeMaxTokensBudget(t.maxTokensBudget),
       toolCalls: sanitizeToolCalls(t.toolCalls),
+      durationMs: typeof t.durationMs === 'number' && Number.isFinite(t.durationMs) && t.durationMs > 0
+        ? Math.round(t.durationMs)
+        : undefined,
       status: interrupted ? 'error' : t.status,
     };
   });

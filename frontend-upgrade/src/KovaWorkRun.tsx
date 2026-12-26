@@ -66,6 +66,17 @@ function formatTokenCount(count: number): string {
   return `${Math.round(count / 1000)}k`;
 }
 
+function formatTokensPerSecond(turn: MessageTurn): string | null {
+  if (!turn.usage) return null;
+  const tok = turn.usage.outputTokens > 0 ? turn.usage.outputTokens : turn.usage.totalTokens;
+  if (!Number.isFinite(tok) || tok <= 0) return null;
+  const elapsedMs = turn.durationMs ?? (turn.startedAt ? Date.now() - turn.startedAt : 0);
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 50) return null;
+  const rate = tok / (elapsedMs / 1000);
+  if (!Number.isFinite(rate) || rate <= 0) return null;
+  return `${rate >= 100 ? Math.round(rate) : rate.toFixed(1)} t/s`;
+}
+
 type MessageTurn = {
   id: string;
   mode: 'cli' | 'engine';
@@ -81,6 +92,7 @@ type MessageTurn = {
   usage?: EngineUsage;
   chainStatus?: 'ok' | 'broken' | 'error';
   startedAt?: number;
+  durationMs?: number;
   status: 'running' | 'done' | 'error';
 };
 
@@ -786,6 +798,9 @@ export default function KovaWorkRun({
                 endSeq: typeof res.lastEventSeq === 'number' && Number.isFinite(res.lastEventSeq) && res.lastEventSeq >= 0
                   ? Math.floor(res.lastEventSeq)
                   : t.endSeq,
+                durationMs: res.done && t.startedAt
+                  ? Math.max(100, Date.now() - t.startedAt)
+                  : t.durationMs,
                 status: res.done ? (res.status === 'completed' ? 'done' : 'error') : 'running',
                 error: res.error ?? (res.status === 'cancelled' ? 'Cancelled' : ''),
               }
@@ -873,16 +888,6 @@ export default function KovaWorkRun({
       await invoke(cmd, { runId: current.runId });
     } catch {
       // Poll loop surfaces errors.
-    }
-  }
-
-  async function verifyTurnChain(turnId: string, sessionId: string) {
-    if (!available) return;
-    try {
-      const res = await invoke<{ ok: boolean }>('engine_session_verify', { sessionId });
-      setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, chainStatus: res.ok ? 'ok' : 'broken' } : t)));
-    } catch {
-      setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, chainStatus: 'error' } : t)));
     }
   }
 
@@ -1102,51 +1107,23 @@ export default function KovaWorkRun({
                   )}
                 </div>
 
-                {((turn.toolCalls && turn.toolCalls.length > 0) || Boolean(turn.fallbackFrom) || Boolean(turn.usage && turn.usage.totalTokens > 0)) && (
-                  <div className="kova-tool-chips" aria-label="Tool calls and run status">
-                    {turn.fallbackFrom && (
-                      <span
-                        className="kova-tool-chip"
-                        title={`Primary provider failed before output; switched from ${turn.fallbackFrom}`}
-                      >
-                        Switched from {turn.fallbackFrom}
-                      </span>
-                    )}
-                    {turn.toolCalls?.map(tc => (
-                      <span key={tc.call_id} className="kova-tool-chip" data-ok={tc.ok ? 'true' : 'false'} title={tc.output.slice(0, 240)}>
-                        {tc.name} {tc.ok ? '✓' : '×'}
-                      </span>
-                    ))}
-                    {turn.usage && turn.usage.totalTokens > 0 && (() => {
-                      const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
-                      return (
-                        <span
-                          className="kova-tool-chip kova-usage-chip"
-                          title={`${turn.usage.totalTokens.toLocaleString()} / ${budget.toLocaleString()} tokens`}
-                        >
-                          {formatTokenCount(turn.usage.totalTokens)} / {formatTokenCount(budget)} tok
-                        </span>
-                      );
-                    })()}
-                    {turn.sessionId && turn.toolCalls && turn.toolCalls.length > 0 && (
-                      <button
-                        type="button"
-                        className="kova-tool-chip kova-chain-btn"
-                        data-ok={turn.chainStatus === 'ok' ? 'true' : turn.chainStatus === 'broken' ? 'false' : undefined}
-                        title={turn.chainStatus === 'error' ? 'Could not verify chain (IPC error). Click to retry.' : undefined}
-                        onClick={() => void verifyTurnChain(turn.id, turn.sessionId!)}
-                      >
-                        {turn.chainStatus === 'ok'
-                          ? 'Chain ✓'
-                          : turn.chainStatus === 'broken'
-                            ? 'Broken!'
-                            : turn.chainStatus === 'error'
-                              ? 'Verify failed'
-                              : 'Verify chain'}
-                      </button>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const tps = formatTokensPerSecond(turn);
+                  if (!tps && !turn.fallbackFrom) return null;
+                  const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
+                  const tipParts: string[] = [];
+                  if (turn.usage && turn.usage.totalTokens > 0) {
+                    tipParts.push(`${formatTokenCount(turn.usage.outputTokens)} out · ${formatTokenCount(turn.usage.totalTokens)} / ${formatTokenCount(budget)} tok`);
+                  }
+                  if (turn.durationMs) tipParts.push(`${(turn.durationMs / 1000).toFixed(1)}s`);
+                  return (
+                    <p className="kova-run-tps" title={tipParts.join(' · ') || undefined}>
+                      {tps ?? ''}
+                      {tps && turn.fallbackFrom ? ' · ' : ''}
+                      {turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : ''}
+                    </p>
+                  );
+                })()}
 
                 {turn.error && (() => {
                   const targetSection = settingsSectionForError(turn.error);

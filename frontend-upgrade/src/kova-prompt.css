@@ -1060,3 +1060,13 @@
 .kova-trust-btn:hover:not(:disabled) {
   background: var(--hover);
 }
+
+/* Quiet ChatGPT-style generation speed line (no pill clutter) */
+.kova-run-tps {
+  margin: -2px 2px 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
