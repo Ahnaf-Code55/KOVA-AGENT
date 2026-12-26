@@ -568,23 +568,30 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--line);
+  padding: 2px 0;
+  border: 0;
   background: transparent;
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
+  outline: none;
 }
 
 .kova-steps-toggle:hover {
-  background: var(--hover);
+  background: transparent;
   color: var(--text);
 }
 
+.kova-steps-toggle:focus-visible {
+  outline: none;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .kova-steps-body {
-  padding: 8px 12px;
-  border-left: 2px solid var(--line);
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--line);
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--muted);
