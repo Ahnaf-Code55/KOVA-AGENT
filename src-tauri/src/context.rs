@@ -1115,6 +1115,235 @@ pub fn ox_related_files(
     })
 }
 
+const MAX_FUNCTION_EDGES: usize = 64;
+
+// ---------------------------------------------------------------------------
+// Function-level Code Graph (`ox_function_edges`)
+// ---------------------------------------------------------------------------
+// Tracks caller -> callee edges inside a single file so the agent can answer
+// change-impact questions ("if I edit scheduler.rs, which functions break?")
+// and scope skill suggestions by graph proximity (#257, #231).
+// Disk-cached under <cache_dir>/kova-agent/ox-ctx/keyed by file fingerprint.
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionEdge {
+    pub caller: String,
+    pub callee: String,
+    pub file: String,
+    pub line: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedFunctionGraph {
+    fingerprint: String,
+    edges: Vec<FunctionEdge>,
+}
+
+fn function_graph_cache_file_path(abs_path: &Path) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv1a_update(h, abs_path.to_string_lossy().as_bytes());
+    Some(
+        base.join("kova-agent")
+            .join("ox-ctx")
+            .join(format!("func-{h:016x}.json")),
+    )
+}
+
+fn compute_file_fingerprint(abs_path: &Path) -> String {
+    let mut h = 0xcbf29ce484222325u64;
+    if let Ok(meta) = fs::metadata(abs_path) {
+        if let Ok(ts) = meta.modified() {
+            h = fnv1a_update(h, &ts.elapsed().unwrap_or_default().as_nanos().to_le_bytes());
+        }
+        h = fnv1a_update(h, &meta.len().to_le_bytes());
+    }
+    if let Ok(content) = fs::read(abs_path) {
+        h = fnv1a_update(h, &content);
+    }
+    format!("{h:016x}")
+}
+
+/// Extracts function definitions and call sites from Rust source.
+/// Heuristic: `fn <name>` defines a function; `<ident>(` at statement start
+/// or after `.` indicates a call. Not a full parser — good enough for graph
+/// edges used in change-impact scoping.
+fn extract_function_edges(rel_path: &str, content: &str) -> Vec<FunctionEdge> {
+    let mut edges: Vec<FunctionEdge> = Vec::new();
+    let mut current_fn: Option<String> = None;
+
+    for (line_no, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+
+        // Function definition: `fn name(...)` or `async fn name(...)`
+        if let Some(rest) = trimmed.strip_prefix("pub fn ")
+            .or_else(|| trimmed.strip_prefix("fn "))
+            .or_else(|| trimmed.strip_prefix("pub(crate) fn "))
+            .or_else(|| trimmed.strip_prefix("pub(async) fn "))
+            .or_else(|| trimmed.strip_prefix("async fn "))
+        {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                current_fn = Some(name.clone());
+                edges.push(FunctionEdge {
+                    caller: name.clone(),
+                    callee: format!("{name}::definition"),
+                    file: rel_path.to_string(),
+                    line: line_no + 1,
+                });
+            }
+            continue;
+        }
+
+        // Impl block: `impl Name {` or `impl Trait for Name {`
+        if trimmed.starts_with("impl ") {
+            let name: String = trimmed
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                current_fn = Some(format!("impl {name}"));
+            }
+            continue;
+        }
+
+        // Close of impl/fn scope: reset current context at `}` at column 0
+        if trimmed == "}" {
+            current_fn = None;
+            continue;
+        }
+
+        // Call site: `<ident>(` or `.<ident>(` — only when inside a function
+        if let Some(ref caller) = current_fn {
+            let callers = if let Some(dot) = trimmed.rfind('.') {
+                let after_dot = &trimmed[dot + 1..];
+                let name: String = after_dot
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() && after_dot.starts_with(&name) {
+                    Some(name)
+                } else {
+                    None
+                }
+            } else {
+                // `<ident>(` at start of a statement
+                let name: String = trimmed
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty()
+                    && trimmed.len() > name.len()
+                    && trimmed.as_bytes()[name.len()] == b'('
+                    && !["if", "while", "for", "loop", "match", "unsafe", "async"]
+                        .contains(&name.as_str())
+                {
+                    Some(name)
+                } else {
+                    None
+                }
+            };
+            if let Some(callee) = callers {
+                if callee.as_str() != caller.as_str() {
+                    edges.push(FunctionEdge {
+                        caller: caller.clone(),
+                        callee,
+                        file: rel_path.to_string(),
+                        line: line_no + 1,
+                    });
+                }
+            }
+        }
+    }
+
+    edges
+}
+
+fn load_or_build_function_graph(abs_path: &Path, rel_path: &str) -> Vec<FunctionEdge> {
+    let cache_path = function_graph_cache_file_path(abs_path);
+    if let Some(ref cp) = cache_path {
+        let fingerprint = compute_file_fingerprint(abs_path);
+        if let Ok(raw) = fs::read_to_string(cp) {
+            if let Ok(entry) = serde_json::from_str::<CachedFunctionGraph>(&raw) {
+                if entry.fingerprint == fingerprint {
+                    return entry.edges;
+                }
+            }
+        }
+    }
+
+    let Ok(content) = fs::read_to_string(abs_path) else {
+        return Vec::new();
+    };
+    let edges = extract_function_edges(rel_path, &content);
+
+    if let Some(ref cp) = cache_path {
+        if let Some(parent) = cp.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let entry = CachedFunctionGraph {
+                    fingerprint: compute_file_fingerprint(abs_path),
+                    edges: edges.clone(),
+                };
+                if let Ok(bytes) = serde_json::to_vec(&entry) {
+                    let tmp = cp.with_extension(format!("func-tmp-{}", std::process::id()));
+                    if let Ok(mut f) = File::create(&tmp) {
+                        if f.write_all(&bytes).is_ok() {
+                            drop(f);
+                            let _ = fs::rename(&tmp, cp);
+                        } else {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    edges
+}
+
+/// Returns function-level caller -> callee edges for a single source file.
+/// Used for change-impact scoping and skill-suggestion proximity (#257).
+#[tauri::command]
+pub fn ox_function_edges(
+    path: String,
+    repo_cwd: Option<String>,
+) -> Result<Vec<FunctionEdge>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || has_traversal(trimmed) || Path::new(trimmed).is_absolute() {
+        return Err("invalid relative path".to_string());
+    }
+    let root = resolve_repo(repo_cwd)?;
+    let target_abs = fs::canonicalize(root.join(trimmed))
+        .map_err(|e| format!("target file not found: {e}"))?;
+    if !target_abs.starts_with(&root) || !target_abs.is_file() {
+        return Err("target path escapes repository root".to_string());
+    }
+    let target_rel = target_abs
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map_err(|_| "failed computing relative target path".to_string())?;
+
+    let ext = target_abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "rs" {
+        return Err("function graph currently supports Rust (.rs) files only".to_string());
+    }
+
+    let mut edges = load_or_build_function_graph(&target_abs, &target_rel);
+    edges.truncate(MAX_FUNCTION_EDGES);
+    Ok(edges)
+}
+
 // ---------------------------------------------------------------------------
 // Structural File Outline (`ox_outline`, inspired by Zed)
 // ---------------------------------------------------------------------------

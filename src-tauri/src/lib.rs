@@ -186,6 +186,7 @@ pub fn run() {
             context::ox_symbol_search,
             context::ox_related_files,
             context::ox_outline,
+            context::ox_function_edges,
             context::ox_syntax_check,
             context::ox_discover_context,
             context::ox_expand_refs,
