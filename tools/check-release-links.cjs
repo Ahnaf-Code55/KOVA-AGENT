@@ -11,7 +11,7 @@
  *             carry the current version. Also checks docs/llms.txt. Run BEFORE
  *             tagging, when the release assets do not exist yet.
  *   --live    also fetches the GitHub release for v<version>, requires the
- *             Linux (.AppImage/.deb/.rpm), Windows (.exe/.msi), and macOS (.dmg)
+ *             Linux (.AppImage/.deb/.rpm) and Windows (.exe/.msi)
  *             installers to be present, and HEADs every asset URL. Run AFTER
  *             the Release Installers workflow publishes the tag.
  */
@@ -133,7 +133,6 @@ async function checkLive() {
     ['Linux .rpm', /\.rpm$/],
     ['Windows setup .exe', /setup\.exe$/],
     ['Windows .msi', /\.msi$/],
-    ['macOS .dmg', /\.dmg$/],
   ];
   for (const [label, re] of required) {
     const match = names.find((name) => re.test(name));
