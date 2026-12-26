@@ -1,29 +1,35 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { CONNECTOR_CATALOG, type ConnectorCategory, type ConnectorPreset } from '../connectorCatalog';
 import {
-  PREVIEW_PROVIDERS,
-  methodBadgeLabel,
-  type ProviderStatus,
-} from '../providersCatalog';
+  parseMcpServers,
+  parseMcpTools,
+  validateMcpServerInput,
+  type McpServer,
+  type McpToolMeta,
+} from '../extensions';
 import { LoadingSkeleton } from '../UiStates';
-import { Icon } from './work-icons';
 import { BlurFade } from '../components/BlurFade';
 import { NumberTicker } from '../components/NumberTicker';
+import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
 import './connectors.css';
 
-type FilterMode = 'all' | 'connected' | 'api_key' | 'cli' | 'local';
-type ProbeResult = { id: string; ok: boolean; kind: string; summary: string };
+type FilterMode = 'all' | 'connected' | 'remote' | 'local' | ConnectorCategory;
 
-type ServiceTile = {
-  id: string;
-  label: string;
-  meta: string;
-  live: boolean;
-  onClick: () => void;
-};
+function errText(reason: unknown): string {
+  if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
+  const s = String(reason ?? '').trim();
+  return s || 'Request failed';
+}
+
+function monogram(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return name.slice(0, 2).toUpperCase();
+}
 
 export default function Connectors({
   onNavigate,
@@ -33,148 +39,130 @@ export default function Connectors({
   onOpenVault: () => void;
 }) {
   const available = isTauri();
-  const [providers, setProviders] = useState<ProviderStatus[]>(available ? [] : PREVIEW_PROVIDERS);
+  const [servers, setServers] = useState<McpServer[]>([]);
   const [loading, setLoading] = useState(available);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [query, setQuery] = useState('');
-  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
-  const [probes, setProbes] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [toolsById, setToolsById] = useState<Record<string, McpToolMeta[]>>({});
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const [mcpCount, setMcpCount] = useState<number | null>(null);
-  const [pluginCount, setPluginCount] = useState<number | null>(null);
-  const [skillCount, setSkillCount] = useState<number | null>(null);
-  const [relayLive, setRelayLive] = useState(false);
-
-  const loadAll = useCallback(async () => {
+  const loadServers = useCallback(async () => {
     if (!available) return;
     setLoading(true);
     setError('');
-    const [provRes, mcpRes, bundleRes, relayRes] = await Promise.allSettled([
-      invoke<ProviderStatus[]>('providers_list'),
-      invoke<Array<{ enabled?: boolean }>>('mcp_server_list'),
-      invoke<Array<{ kind?: string; enabled?: boolean }>>('plugin_bundle_list'),
-      invoke<{ running?: boolean }>('relay_status'),
-    ]);
-    if (provRes.status === 'fulfilled' && Array.isArray(provRes.value)) {
-      setProviders(provRes.value);
-    } else if (provRes.status === 'rejected') {
-      setError(String(provRes.reason));
+    try {
+      const raw = await invoke<unknown>('mcp_server_list');
+      setServers(parseMcpServers(raw));
+    } catch (reason) {
+      setError(errText(reason));
+    } finally {
+      setLoading(false);
     }
-    if (mcpRes.status === 'fulfilled' && Array.isArray(mcpRes.value)) {
-      setMcpCount(mcpRes.value.filter(s => s.enabled !== false).length);
-    }
-    if (bundleRes.status === 'fulfilled' && Array.isArray(bundleRes.value)) {
-      const enabled = bundleRes.value.filter(b => b.enabled !== false);
-      setPluginCount(enabled.filter(b => b.kind === 'plugin').length);
-      setSkillCount(enabled.filter(b => b.kind === 'skill').length);
-    }
-    if (relayRes.status === 'fulfilled') {
-      setRelayLive(Boolean(relayRes.value?.running));
-    }
-    setLoading(false);
   }, [available]);
 
   useEffect(() => {
-    if (available) void loadAll();
-  }, [available, loadAll]);
+    if (available) void loadServers();
+  }, [available, loadServers]);
 
-  function replaceProvider(updated: ProviderStatus) {
-    setProviders(prev => prev.map(p => (p.id === updated.id ? updated : p)));
-  }
-
-  async function saveKey(item: ProviderStatus) {
-    const val = (keyDrafts[item.id] ?? '').trim();
-    if (!available || !val || busyId) return;
-    setBusyId(item.id);
-    setError('');
-    setNotice('');
-    try {
-      const updated = await invoke<ProviderStatus>('providers_set_api_key', { id: item.id, apiKey: val });
-      replaceProvider(updated);
-      setKeyDrafts(prev => ({ ...prev, [item.id]: '' }));
-      setNotice(`Saved API key for ${updated.label} to OS Keychain / Vault.`);
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function toggleProvider(item: ProviderStatus) {
-    if (!available || busyId) return;
-    setBusyId(item.id);
-    setError('');
-    try {
-      const updated = await invoke<ProviderStatus>('providers_toggle', { id: item.id, enabled: !item.enabled });
-      replaceProvider(updated);
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function testProvider(item: ProviderStatus) {
-    if (!available || busyId) return;
-    setBusyId(item.id);
-    setError('');
-    try {
-      const res = await invoke<ProbeResult>('providers_test', { id: item.id });
-      setProbes(prev => ({ ...prev, [item.id]: { ok: res.ok, text: res.summary } }));
-    } catch (reason) {
-      setProbes(prev => ({ ...prev, [item.id]: { ok: false, text: String(reason) } }));
-    } finally {
-      setBusyId(null);
-    }
-  }
+  const serverMap = useMemo(() => new Map(servers.map(s => [s.id, s])), [servers]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return providers.filter(p => {
-      if (filter === 'connected' && !p.ready) return false;
-      if (filter === 'api_key' && p.authMethod !== 'api_key') return false;
-      if (filter === 'cli' && p.authMethod !== 'subscription' && p.authMethod !== 'oauth') return false;
-      if (filter === 'local' && p.authMethod !== 'local') return false;
-      if (q && !(`${p.label} ${p.id} ${p.modelHint ?? ''}`).toLowerCase().includes(q)) return false;
+    return CONNECTOR_CATALOG.filter(item => {
+      const connected = serverMap.has(item.id);
+      if (filter === 'connected' && !connected) return false;
+      if (filter === 'remote' && item.transport !== 'https') return false;
+      if (filter === 'local' && item.transport !== 'stdio') return false;
+      if (['Engineering', 'Productivity', 'Design', 'Data', 'Local'].includes(filter) && item.category !== filter) return false;
+      if (q && !(`${item.name} ${item.vendor} ${item.description} ${item.category}`).toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [providers, filter, query]);
+  }, [filter, query, serverMap]);
 
-  const serviceTiles: ServiceTile[] = [
-    {
-      id: 'mcp',
-      label: 'MCP Servers',
-      meta: available ? `${mcpCount ?? 0} enabled` : 'Desktop app',
-      live: Boolean(available && (mcpCount ?? 0) > 0),
-      onClick: () => onNavigate('MCP'),
-    },
-    {
-      id: 'plugins',
-      label: 'Plugins',
-      meta: available ? `${pluginCount ?? 0} enabled` : 'Desktop app',
-      live: Boolean(available && (pluginCount ?? 0) > 0),
-      onClick: () => onNavigate('Plugins'),
-    },
-    {
-      id: 'skills',
-      label: 'Skills',
-      meta: available ? `${skillCount ?? 0} installed` : 'Desktop app',
-      live: Boolean(available && (skillCount ?? 0) > 0),
-      onClick: () => onNavigate('Skills'),
-    },
-    {
-      id: 'relay',
-      label: 'Shared Office Relay',
-      meta: available ? (relayLive ? 'Running' : 'Stopped') : 'Desktop app',
-      live: relayLive,
-      onClick: () => onNavigate('Recent'),
-    },
-  ];
+  async function connectPreset(preset: ConnectorPreset) {
+    if (!available || busyId) return;
+    setBusyId(preset.id);
+    setError('');
+    setNotice('');
+    try {
+      const payload = validateMcpServerInput({
+        id: preset.id,
+        name: preset.name,
+        transport: preset.transport,
+        command: preset.command,
+        args: preset.args,
+        url: preset.url,
+        secretName: preset.suggestedSecretName,
+      });
+      await invoke('mcp_server_add', payload);
+      await loadServers();
+      setNotice(
+        preset.suggestedSecretName
+          ? `Added ${preset.name}. Save your token as '${preset.suggestedSecretName}' in Secret vault.`
+          : `Connected ${preset.name} MCP server.`,
+      );
+    } catch (reason) {
+      setError(errText(reason));
+    } finally {
+      setBusyId(null);
+    }
+  }
 
-  const connectedCount = providers.filter(p => p.ready).length;
+  async function toggleServer(server: McpServer) {
+    if (!available || busyId) return;
+    setBusyId(server.id);
+    setError('');
+    try {
+      await invoke('mcp_server_set_enabled', { id: server.id, enabled: !server.enabled });
+      await loadServers();
+    } catch (reason) {
+      setError(errText(reason));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function disconnectServer(server: McpServer) {
+    if (!available || busyId) return;
+    setBusyId(server.id);
+    setError('');
+    setNotice('');
+    try {
+      await invoke('mcp_server_remove', { id: server.id });
+      setToolsById(prev => {
+        const next = { ...prev };
+        delete next[server.id];
+        return next;
+      });
+      await loadServers();
+      setNotice(`Disconnected ${server.name}.`);
+    } catch (reason) {
+      setError(errText(reason));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function discoverTools(server: McpServer) {
+    if (!available || busyId) return;
+    setBusyId(server.id);
+    setError('');
+    try {
+      const raw = await invoke<unknown>('mcp_server_tools', { id: server.id });
+      const tools = parseMcpTools(raw);
+      setToolsById(prev => ({ ...prev, [server.id]: tools }));
+      setNotice(`${server.name} reported ${tools.length} tool${tools.length === 1 ? '' : 's'}.`);
+    } catch (reason) {
+      setError(`${server.name}: ${errText(reason)}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const connectedCatalogCount = CONNECTOR_CATALOG.filter(c => serverMap.has(c.id)).length;
+  const customServers = servers.filter(s => !CONNECTOR_CATALOG.some(c => c.id === s.id));
 
   return (
     <main className="kova-diagnostics kova-ops ops-v1 conn-screen">
@@ -182,43 +170,36 @@ export default function Connectors({
         <div>
           <span className="ops-eyebrow">Workspace · Connectors</span>
           <h1>Connectors</h1>
-          <p>Connect model providers, local CLIs, endpoints, and tools. API keys are stored write-only in your OS Keychain / Vault.</p>
+          <p>Connect KOVA-WORK to external apps, docs, issue trackers, databases, and design tools via official MCP servers. Model providers live in Settings → Model router.</p>
         </div>
         <div className="kova-ops-row">
+          <button type="button" className="ops-btn" onClick={() => onNavigate('MCP')}>
+            <Icon name="branch" size={14} />
+            Custom MCP
+          </button>
           <button type="button" className="ops-btn" onClick={onOpenVault}>
             <Icon name="database" size={14} />
             Secret vault
           </button>
           {available && (
-            <button type="button" className="ops-btn" disabled={loading || Boolean(busyId)} onClick={() => void loadAll()}>
+            <button type="button" className="ops-btn" disabled={loading || Boolean(busyId)} onClick={() => void loadServers()}>
               Refresh
             </button>
           )}
         </div>
       </header>
 
-      <section className="conn-services-strip" aria-label="Tool connectors">
-        {serviceTiles.map(tile => (
-          <button key={tile.id} type="button" className="conn-service-tile" onClick={tile.onClick}>
-            <span className="conn-service-copy">
-              <strong>{tile.label}</strong>
-              <span>{tile.meta}</span>
-            </span>
-            <span className="kova-ops-badge" data-state={tile.live ? 'ok' : undefined}>
-              {tile.live ? 'Active' : 'Open'}
-            </span>
-          </button>
-        ))}
-      </section>
-
       <div className="conn-toolbar">
-        <div className="conn-chips" role="group" aria-label="Filter connectors">
+        <div className="conn-chips" role="group" aria-label="Filter app connectors">
           {([
-            ['all', 'All', providers.length],
-            ['connected', 'Connected', connectedCount],
-            ['api_key', 'API keys', null],
-            ['cli', 'CLIs', null],
+            ['all', 'All', CONNECTOR_CATALOG.length],
+            ['connected', 'Connected', connectedCatalogCount],
+            ['remote', 'Remote', null],
             ['local', 'Local', null],
+            ['Engineering', 'Engineering', null],
+            ['Productivity', 'Productivity', null],
+            ['Design', 'Design', null],
+            ['Data', 'Data', null],
           ] as Array<[FilterMode, string, number | null]>).map(([id, label, count]) => (
             <button key={id} type="button" className="conn-chip" aria-pressed={filter === id} onClick={() => setFilter(id)}>
               {label}{count !== null ? <> (<NumberTicker value={count} />)</> : null}
@@ -228,8 +209,8 @@ export default function Connectors({
         <input
           type="search"
           className="conn-search"
-          aria-label="Search connectors"
-          placeholder="Search providers…"
+          aria-label="Search app connectors"
+          placeholder="Search apps (GitHub, Notion, Figma…)"
           value={query}
           onChange={e => setQuery(e.target.value)}
         />
@@ -237,7 +218,7 @@ export default function Connectors({
 
       {!available && (
         <p className="ops-notice" role="status">
-          Browser preview shows the connector catalog. Open the Tauri desktop app to store Vault keys and test connections.
+          Browser preview shows the official MCP connector directory. Open the desktop app to connect apps via Rust MCP + Secret vault.
         </p>
       )}
       {error && <p className="ops-alert" role="alert">{error}</p>}
@@ -245,68 +226,91 @@ export default function Connectors({
 
       {loading ? (
         <section className="kova-ops-panel">
-          <LoadingSkeleton label="Loading connectors" count={4} variant="row" />
+          <LoadingSkeleton label="Loading app connectors" count={4} variant="row" />
         </section>
       ) : (
         <BlurFade duration={0.2} offset={4} blur="1.5px">
-          <ul className="conn-grid" aria-label="Model and CLI connectors">
-          {filtered.map(item => {
-            const probe = probes[item.id];
-            const isBusy = busyId === item.id;
-            return (
-              <li key={item.id} className="conn-card">
-                <div className="conn-card-head">
-                  <div className="conn-card-title">
-                    <strong>{item.label}</strong>
-                    <span className="conn-card-sub">{methodBadgeLabel(item.authMethod)}{item.modelHint ? ` · ${item.modelHint}` : ''}</span>
+          <ul className="conn-grid" aria-label="Official MCP app connectors">
+            {filtered.map(preset => {
+              const installed = serverMap.get(preset.id);
+              const isBusy = busyId === preset.id;
+              const tools = installed ? toolsById[installed.id] : undefined;
+              return (
+                <li key={preset.id} className="conn-card">
+                  <div className="conn-card-head">
+                    <div className="conn-head-left">
+                      <span className="conn-monogram" aria-hidden="true">{monogram(preset.name)}</span>
+                      <div className="conn-card-title">
+                        <strong>{preset.name}</strong>
+                        <span className="conn-card-sub">{preset.vendor} · {preset.transport === 'https' ? 'Remote MCP' : 'Local stdio'}</span>
+                      </div>
+                    </div>
+                    <span className="kova-ops-badge" data-state={installed?.enabled ? 'ok' : undefined}>
+                      {installed ? (installed.enabled ? 'Connected' : 'Paused') : preset.category}
+                    </span>
                   </div>
-                  <span className="kova-ops-badge" data-state={item.ready ? 'ok' : item.enabled ? undefined : 'missing'}>
-                    {item.ready ? 'Ready' : item.enabled ? 'Setup' : 'Off'}
-                  </span>
-                </div>
-                <p className="conn-card-summary">{item.statusSummary}</p>
-                {available && item.authMethod === 'api_key' && (
-                  <form
-                    className="conn-key-row"
-                    onSubmit={e => {
-                      e.preventDefault();
-                      void saveKey(item);
-                    }}
-                  >
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      aria-label={`API key for ${item.label}`}
-                      placeholder={item.vaultKeyPresent ? 'Key saved (paste to replace)' : 'Paste API key → Vault'}
-                      value={keyDrafts[item.id] ?? ''}
-                      disabled={isBusy}
-                      onChange={e => setKeyDrafts(prev => ({ ...prev, [item.id]: e.target.value }))}
-                    />
-                    <button type="submit" className="ops-btn ops-btn--sm" disabled={isBusy || !(keyDrafts[item.id] ?? '').trim()}>
-                      Save
-                    </button>
-                  </form>
-                )}
-                {item.loginCommand && !item.ready && (
-                  <p className="conn-card-sub">Login: <code>{item.loginCommand}</code></p>
-                )}
-                {probe && (
-                  <p className="conn-probe" data-ok={probe.ok ? 'true' : 'false'}>{probe.text}</p>
-                )}
-                {available && (
+                  <p className="conn-card-summary">{preset.description}</p>
+                  <p className="conn-card-endpoint">
+                    <code>{preset.url ?? `${preset.command} ${preset.args.join(' ')}`}</code>
+                  </p>
+                  <p className="conn-card-sub">
+                    {preset.authNote}
+                    {preset.suggestedSecretName ? <> · Vault key: <code>{preset.suggestedSecretName}</code></> : null}
+                  </p>
+                  {tools && (
+                    <p className="conn-probe" data-ok="true">
+                      {tools.length} tool{tools.length === 1 ? '' : 's'} discovered
+                    </p>
+                  )}
                   <div className="conn-actions">
-                    <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void toggleProvider(item)}>
-                      {item.enabled ? 'Disable' : 'Enable'}
-                    </button>
-                    <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void testProvider(item)}>
-                      {isBusy ? 'Testing…' : 'Test'}
-                    </button>
+                    {!installed ? (
+                      <button
+                        type="button"
+                        className="ops-btn ops-btn--sm kova-ops-primary"
+                        disabled={!available || isBusy}
+                        onClick={() => void connectPreset(preset)}
+                      >
+                        {isBusy ? 'Connecting…' : 'Connect'}
+                      </button>
+                    ) : (
+                      <>
+                        <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void toggleServer(installed)}>
+                          {installed.enabled ? 'Pause' : 'Enable'}
+                        </button>
+                        <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void discoverTools(installed)}>
+                          {isBusy ? 'Checking…' : 'Tools'}
+                        </button>
+                        <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void disconnectServer(installed)}>
+                          Disconnect
+                        </button>
+                      </>
+                    )}
+                    {preset.suggestedSecretName && (
+                      <button type="button" className="ops-btn ops-btn--sm" onClick={onOpenVault}>
+                        Vault key
+                      </button>
+                    )}
                   </div>
-                )}
-              </li>
-            );
-          })}
+                </li>
+              );
+            })}
           </ul>
+          {customServers.length > 0 && (
+            <section className="kova-ops-panel" style={{ marginTop: 14 }} aria-label="Custom MCP connectors">
+              <div className="kova-ops-head">
+                <h2>Custom connectors ({customServers.length})</h2>
+                <button type="button" className="ops-btn ops-btn--sm" onClick={() => onNavigate('MCP')}>Manage in MCP</button>
+              </div>
+              <ul className="kova-ops-list">
+                {customServers.map(s => (
+                  <li key={s.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                    <span><strong>{s.name}</strong> <code className="conn-card-sub">{s.url ?? `${s.command} ${s.args.join(' ')}`}</code></span>
+                    <span className="kova-ops-badge" data-state={s.enabled ? 'ok' : undefined}>{s.enabled ? 'Connected' : 'Paused'}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </BlurFade>
       )}
     </main>

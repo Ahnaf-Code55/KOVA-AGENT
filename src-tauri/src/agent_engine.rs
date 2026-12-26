@@ -1419,17 +1419,10 @@ fn dispatch_turn_http(
     drop(body_file);
     if !status.success() {
         let code = status.code().unwrap_or(-1);
-        let msg = if code == 28 {
-            format!("Model turn timed out after {HTTP_TURN_TIMEOUT_SECS}s")
-        } else {
-            stderr_text.trim().to_string()
-        };
-        let scrubbed = secret.map(|s| msg.replace(s, "[REDACTED]")).unwrap_or(msg);
-        return Err(if scrubbed.is_empty() {
-            format!("HTTP request failed (exit {code})")
-        } else {
-            scrubbed
-        });
+        let scrubbed = secret
+            .map(|s| stderr_text.trim().replace(s, "[REDACTED]"))
+            .unwrap_or_else(|| stderr_text.trim().to_string());
+        return Err(friendly_http_error(code, &scrubbed));
     }
     if saw_sse {
         acc.finish(protocol)
@@ -1439,6 +1432,33 @@ fn dispatch_turn_http(
             on_delta(&resp.text);
         }
         Ok(resp)
+    }
+}
+
+fn friendly_http_error(code: i32, stderr: &str) -> String {
+    if code == 28 {
+        return format!("Model turn timed out after {HTTP_TURN_TIMEOUT_SECS}s");
+    }
+    let trimmed = stderr.trim();
+    if code == 22 {
+        if let Some(status) = trimmed
+            .rsplit(':')
+            .next()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+        {
+            return match status {
+                401 | 403 => format!("Authentication failed (HTTP {status}). Check your API key in Settings → Secret vault."),
+                404 => "Model or endpoint not found (HTTP 404). Try another model in the picker.".into(),
+                429 => "Rate limit reached (HTTP 429). Free-tier models get throttled upstream — wait a moment or pick another model.".into(),
+                500..=599 => format!("Provider is temporarily unavailable (HTTP {status}). Retry or switch models."),
+                _ => format!("Provider returned HTTP {status}. Try again or switch models."),
+            };
+        }
+    }
+    if trimmed.is_empty() {
+        format!("HTTP request failed (exit {code})")
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -2757,6 +2777,9 @@ mod tests {
         }
         assert!(has_git_internal_component("./.git/config"));
         assert!(has_git_internal_component(" .git/config"));
+        assert!(friendly_http_error(22, "curl: (22) The requested URL returned error: 429").contains("Rate limit"));
+        assert!(friendly_http_error(22, "curl: (22) The requested URL returned error: 401").contains("Secret vault"));
+        assert!(friendly_http_error(28, "").contains("timed out"));
         let _ = fs::remove_dir_all(&repo);
     }
 }
