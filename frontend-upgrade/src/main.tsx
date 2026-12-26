@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
+import { BlurFade } from './components/BlurFade';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -744,7 +745,9 @@ function App() {
         capabilities={capabilities}
       />
       <div className="chat-home-inner">
-        <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span><h1>Kova Work</h1></div>
+        <BlurFade duration={0.22} offset={5} blur="2px">
+          <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span><h1>Kova Work</h1></div>
+        </BlurFade>
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
           providerId={homeProviderId}

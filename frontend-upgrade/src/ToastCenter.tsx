@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   TOAST_EVENT,
   dismissToast,
@@ -13,6 +14,9 @@ const DEFAULT_DISMISS_MS = 5000;
 
 export default function ToastCenter() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const prefersReduced = useReducedMotion();
+  const appReduced = typeof document !== 'undefined' && document.documentElement.getAttribute('data-reduced-motion') === 'true';
+  const reduce = Boolean(prefersReduced || appReduced);
 
   useEffect(() => {
     const timers = new Map<string, number>();
@@ -56,41 +60,51 @@ export default function ToastCenter() {
     };
   }, []);
 
-  if (toasts.length === 0) return null;
-
   return (
     <div className="kova-toast-stack" role="region" aria-label="Notifications" aria-live="polite">
-      {toasts.map(item => (
-        <article key={item.id} className="kova-toast" data-category={item.category} role={item.category === 'question_permission' ? 'alert' : 'status'}>
-          <span className="kova-toast-dot" aria-hidden="true" />
-          <div className="kova-toast-copy">
-            <strong className="kova-toast-title">{item.title}</strong>
-            {item.body && <p className="kova-toast-body">{item.body}</p>}
-            {item.actionLabel && item.onAction && (
-              <div className="kova-toast-actions">
-                <button
-                  type="button"
-                  className="kova-toast-btn"
-                  onClick={() => {
-                    item.onAction?.();
-                    setToasts(prev => dismissToast(prev, item.id));
-                  }}
-                >
-                  {item.actionLabel}
-                </button>
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            className="kova-toast-close"
-            aria-label={`Dismiss notification: ${item.title}`}
-            onClick={() => setToasts(prev => dismissToast(prev, item.id))}
+      <AnimatePresence initial={false}>
+        {toasts.map(item => (
+          <motion.article
+            key={item.id}
+            layout={!reduce}
+            initial={reduce ? false : { opacity: 0, y: -8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduce ? undefined : { opacity: 0, x: 14, scale: 0.97 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="kova-toast"
+            data-category={item.category}
+            role={item.category === 'question_permission' ? 'alert' : 'status'}
           >
-            ×
-          </button>
-        </article>
-      ))}
+            <span className="kova-toast-dot" aria-hidden="true" />
+            <div className="kova-toast-copy">
+              <strong className="kova-toast-title">{item.title}</strong>
+              {item.body && <p className="kova-toast-body">{item.body}</p>}
+              {item.actionLabel && item.onAction && (
+                <div className="kova-toast-actions">
+                  <button
+                    type="button"
+                    className="kova-toast-btn"
+                    onClick={() => {
+                      item.onAction?.();
+                      setToasts(prev => dismissToast(prev, item.id));
+                    }}
+                  >
+                    {item.actionLabel}
+                  </button>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              className="kova-toast-close"
+              aria-label={`Dismiss notification: ${item.title}`}
+              onClick={() => setToasts(prev => dismissToast(prev, item.id))}
+            >
+              ×
+            </button>
+          </motion.article>
+        ))}
+      </AnimatePresence>
     </div>
   );
 }

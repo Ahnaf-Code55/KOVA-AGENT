@@ -10,6 +10,8 @@ import {
   type KitItem,
   type KitKind,
 } from './kits';
+import { BlurFade } from './components/BlurFade';
+import { NumberTicker } from './components/NumberTicker';
 import './kits.css';
 
 function renderKitPreview(kit: KitItem, available: boolean, onDownload: () => void) {
@@ -144,7 +146,7 @@ export default function KitsPane({
         <div className="kits-new-bar">
           <div className="kits-title-wrap">
             <span className="kits-title">Kits</span>
-            <span className="kits-meta">{kits.length} saved · Docs, code, SVG, CSV, JSON &amp; HTML</span>
+            <span className="kits-meta"><NumberTicker value={kits.length} /> saved · Docs, code, SVG, CSV, JSON &amp; HTML</span>
           </div>
           <div className="kits-bar-right">
             <button type="button" className="kwb-btn" onClick={() => onCreateKit('markdown')}>+ Note</button>
@@ -227,7 +229,7 @@ export default function KitsPane({
           </button>
         </div>
       </div>
-      <div className="kits-body">
+      <BlurFade key={active.id} className="kits-body" duration={0.18} offset={4} blur="1.5px">
         {viewMode === 'code' ? (
           <textarea
             className="kits-editor"
@@ -239,7 +241,7 @@ export default function KitsPane({
         ) : (
           renderKitPreview(active, available, () => downloadKit(active))
         )}
-      </div>
+      </BlurFade>
     </div>
   );
 }

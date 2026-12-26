@@ -7,6 +7,8 @@ import {
 } from '../providersCatalog';
 import { LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
+import { BlurFade } from '../components/BlurFade';
+import { NumberTicker } from '../components/NumberTicker';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -212,14 +214,14 @@ export default function Connectors({
       <div className="conn-toolbar">
         <div className="conn-chips" role="group" aria-label="Filter connectors">
           {([
-            ['all', `All (${providers.length})`],
-            ['connected', `Connected (${connectedCount})`],
-            ['api_key', 'API keys'],
-            ['cli', 'CLIs'],
-            ['local', 'Local'],
-          ] as Array<[FilterMode, string]>).map(([id, label]) => (
+            ['all', 'All', providers.length],
+            ['connected', 'Connected', connectedCount],
+            ['api_key', 'API keys', null],
+            ['cli', 'CLIs', null],
+            ['local', 'Local', null],
+          ] as Array<[FilterMode, string, number | null]>).map(([id, label, count]) => (
             <button key={id} type="button" className="conn-chip" aria-pressed={filter === id} onClick={() => setFilter(id)}>
-              {label}
+              {label}{count !== null ? <> (<NumberTicker value={count} />)</> : null}
             </button>
           ))}
         </div>
@@ -246,7 +248,8 @@ export default function Connectors({
           <LoadingSkeleton label="Loading connectors" count={4} variant="row" />
         </section>
       ) : (
-        <ul className="conn-grid" aria-label="Model and CLI connectors">
+        <BlurFade duration={0.2} offset={4} blur="1.5px">
+          <ul className="conn-grid" aria-label="Model and CLI connectors">
           {filtered.map(item => {
             const probe = probes[item.id];
             const isBusy = busyId === item.id;
@@ -303,7 +306,8 @@ export default function Connectors({
               </li>
             );
           })}
-        </ul>
+          </ul>
+        </BlurFade>
       )}
     </main>
   );
