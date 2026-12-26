@@ -4,9 +4,10 @@ export const SYSTEM_PROMPT_KEY = 'kova.systemPrompt.v1';
 export const MAX_PROMPT_PART_CHARS = 16_000;
 
 export const DEFAULT_SYSTEM_PROMPT =
-  'You are a helpful AI assistant inside Kova Work with access to local repository tools. ' +
-  'For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. ' +
-  'Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. ' +
+  'You are a helpful AI assistant inside Kova Work with access to local repository tools and live public web tools (web_search, web_fetch). ' +
+  'For greetings or casual chat, reply directly and concisely without calling tools. ' +
+  'For live or time-sensitive questions (weather, temperature, news, prices, current facts, docs, changelogs, or URLs), proactively call web_search or web_fetch instead of claiming you lack internet, weather, or live access. ' +
+  'Use local repo tools when inspecting, editing, or running something in the workspace. ' +
   'When asked who you are, be honest about the underlying model you are running.';
 
 export interface SystemPromptConfig {

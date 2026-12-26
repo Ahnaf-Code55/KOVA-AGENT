@@ -529,6 +529,44 @@ pub(crate) enum ToolTier {
 
 const LEAN_CORE_TOOLS: &[&str] = &["read_file", "write_file", "edit_file", "run_command"];
 
+fn contains_word(haystack: &str, word: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|token| token == word)
+}
+
+/// Converts unix epoch seconds to `YYYY-MM-DD HH:MM:SS UTC (Day)` using Hinnant's civil calendar math.
+pub(crate) fn format_utc_timestamp(epoch_secs: u64) -> String {
+    const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let days = (epoch_secs / 86_400) as i64;
+    let secs_of_day = epoch_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+    let weekday = WEEKDAYS[(days.rem_euclid(7)) as usize];
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC ({weekday})")
+}
+
+fn current_utc_timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format_utc_timestamp(secs)
+}
+
 /// Zero-cost deterministic tool tier router wired to Settings → Capabilities → Tool access.
 pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolTier {
     let mode = tool_access.unwrap_or("auto").trim().to_ascii_lowercase();
@@ -547,9 +585,21 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "latest", "changelog", "release", "news", "today", "current ",
         "http://", "https://", "website", "url", "docs ", "documentation",
         "price", "weather", "compare ", "versus", " vs ",
+        "time now", "what time", "time in ", "current time", "local time",
+        "time is it", "time zone", "what date", "date today", "today's date",
+        "current date", "what day", "right now", "as of ", "who won",
+        "live score", "score of", "exchange rate", "search the",
+        "check online", "on the internet", "from the internet", "google ",
         "chrome", "chromium", "browser", "open tab", "active tab", "click ", "fill ", "scroll",
     ];
+    const FULL_WORDS: &[&str] = &[
+        "temp", "temps", "temperature", "temperatures", "forecast", "humidity",
+        "rain", "raining", "sunny", "cloudy", "snowing", "timezone", "clock",
+        "celsius", "fahrenheit", "stock", "stocks", "crypto", "bitcoin",
+        "btc", "eth", "forex", "tweet", "tweets", "headline", "headlines",
+    ];
     let wants_full = FULL_KEYWORDS.iter().any(|kw| lower.contains(kw))
+        || FULL_WORDS.iter().any(|w| contains_word(&lower, w))
         || ["@git", "@browser", "@web", "@docs", "@mcp", "@skill", "@plugin", "@terminal", "@computer", "@tasks", "@kits"]
             .iter()
             .any(|m| lower.contains(m))
@@ -4487,7 +4537,8 @@ pub(crate) fn start_engine_run_inner(
     let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
     let default_base_prompt = match tool_tier {
         ToolTier::None => "You are a helpful, concise AI assistant running inside Kova Work — a local-first desktop AI coding and workspace app (Rust tool engine, local file read/write/edit, shell commands, git diffs, LSP diagnostics, MCP connectors, multi-provider BYOK & local models, integrated terminal, browser, and Kits/Canvas). Be honest about the underlying model you are running.",
-        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with access to local repository tools, live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and live Chromium companion extension tools (browser_tabs, browser_snapshot, browser_action). For greetings or general questions, reply directly and concisely without calling tools. Use web_search/web_fetch freely when asked for current info, docs, changelogs, or URLs. Use local repo or browser tools only when relevant. Be honest about the underlying model you are running.",
+        ToolTier::Lean => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with local repository tools (read_file, write_file, edit_file, run_command). For general questions, reply directly and concisely without calling tools. Use local repo tools when inspecting, editing, or running commands in the workspace. Be honest about the underlying model you are running.",
+        ToolTier::Full => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with access to local repository tools, live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and live Chromium companion extension tools (browser_tabs, browser_snapshot, browser_action). For live or time-sensitive questions (weather, temperature, news, prices, sports, current facts, docs, changelogs, or URLs), proactively call web_search or web_fetch instead of claiming you lack internet, weather, or live access. Compute requested local times from the Current UTC time provided below. Use local repo or browser tools only when relevant. Be honest about the underlying model you are running.",
     };
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
@@ -4497,6 +4548,10 @@ pub(crate) fn start_engine_run_inner(
         UNTRUSTED_DATA_SECURITY_RULE.to_string(),
     ];
     if tool_tier == ToolTier::Full {
+        system_parts.push(format!(
+            "Current UTC time: {}. Compute requested city/timezone local times from this clock.",
+            current_utc_timestamp()
+        ));
         if let Some(ext) = build_session_extensions_context(1536) {
             system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
         }
@@ -5457,6 +5512,16 @@ mod tests {
         assert_eq!(select_tool_tier("fix the bug in src/main.rs", Some("auto")), ToolTier::Lean);
         assert_eq!(select_tool_tier("check git diff and run search", Some("auto")), ToolTier::Full);
         assert_eq!(select_tool_tier("pull the latest OpenCode changelog", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("time now in cyberjaya and temp?", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("what time is it in Tokyo?", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("current temperature in London", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("is it raining in Kuala Lumpur", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("btc price right now", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("update my template file", Some("auto")), ToolTier::Lean);
+        assert_eq!(select_tool_tier("make a temporary helper", Some("auto")), ToolTier::None);
+        assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00 UTC (Thu)");
+        assert_eq!(format_utc_timestamp(1_709_210_096), "2024-02-29 12:34:56 UTC (Thu)");
+        assert_eq!(format_utc_timestamp(1_798_263_759), "2026-12-26 05:42:39 UTC (Sat)");
         assert_eq!(select_tool_tier("hi", Some("always")), ToolTier::Full);
         assert_eq!(select_tool_tier("@git status", Some("auto")), ToolTier::Full);
         assert_eq!(select_tool_tier("@browser summarize", Some("auto")), ToolTier::Full);
