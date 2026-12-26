@@ -11,8 +11,7 @@ export type CapabilityId =
   | 'pluginsSkills'
   | 'voiceInput'
   | 'autoMemory'
-  | 'floatingAssistant'
-  | 'homeSnow';
+  | 'floatingAssistant';
 
 export type CapabilityGroup = 'Workbench' | 'Agent & Tools' | 'Interface';
 
@@ -113,13 +112,6 @@ export const CAPABILITY_CATALOG: ReadonlyArray<CapabilityMeta> = [
     description: 'Dock the quick-prompt KOVA button in the bottom-right corner across screens',
     defaultEnabled: false,
   },
-  {
-    id: 'homeSnow',
-    group: 'Interface',
-    label: 'Home snow & snowman',
-    description: 'Calm falling snow and interactive snowman on Home (turn off to lower CPU usage)',
-    defaultEnabled: true,
-  },
 ];
 
 export type CapabilitiesState = Record<CapabilityId, boolean> & {
@@ -127,7 +119,7 @@ export type CapabilitiesState = Record<CapabilityId, boolean> & {
 };
 
 export function defaultCapabilities(): CapabilitiesState {
-  const out = { toolAccess: 'auto' as ToolAccessMode } as CapabilitiesState;
+  const out = { toolAccess: 'always' as ToolAccessMode } as CapabilitiesState;
   for (const item of CAPABILITY_CATALOG) out[item.id] = item.defaultEnabled;
   return out;
 }

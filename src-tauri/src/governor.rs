@@ -5,20 +5,46 @@ use crate::util::{
     hive_root, now_epoch_ms, read_json_capped, require_json_object, required_json_field,
     write_json_atomic,
 };
+use std::io::Read;
 use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 use tauri::State;
 
 const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
 const DEFAULT_MAX_FAILURES: u32 = 3;
 const DEFAULT_COOLDOWN_MS: u64 = 120_000;
 const MAX_REFLECTIONS: usize = 200;
+const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const CLI_PROBE_MAX_BYTES: usize = 4 * 1024;
+const DEFAULT_HALF_OPEN_LEASE_MS: u64 = 120_000;
 static REFLECT_SEQ: AtomicU64 = AtomicU64::new(1);
+static BREAKER_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static HALF_OPEN_LEASES: OnceLock<Mutex<BTreeMap<String, u64>>> = OnceLock::new();
+
+fn breaker_file_lock() -> std::sync::MutexGuard<'static, ()> {
+    BREAKER_FILE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn half_open_leases() -> std::sync::MutexGuard<'static, BTreeMap<String, u64>> {
+    HALF_OPEN_LEASES
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn canonical_breaker_id(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
+}
 
 #[derive(Default)]
 pub struct GovernorLock(Mutex<()>);
@@ -55,13 +81,16 @@ pub struct AgentBreaker {
     pub updated_at_ms: u64,
 }
 
+fn effective_opened_at_ms(b: &AgentBreaker) -> u64 {
+    b.opened_at_ms.unwrap_or(b.updated_at_ms)
+}
+
 fn eval_effective_state(b: &AgentBreaker, now: u64) -> BreakerState {
     match b.state {
         BreakerState::Open => {
-            if let Some(opened) = b.opened_at_ms {
-                if now.saturating_sub(opened) >= b.cooldown_ms {
-                    return BreakerState::HalfOpen;
-                }
+            let opened = effective_opened_at_ms(b);
+            if now.saturating_sub(opened) >= b.cooldown_ms {
+                return BreakerState::HalfOpen;
             }
             BreakerState::Open
         }
@@ -77,17 +106,25 @@ fn apply_outcome(
     cooldown_ms: u64,
     now: u64,
 ) -> (AgentBreaker, Option<&'static str>) {
+    let canonical = canonical_breaker_id(agent_id);
+    let had_existing = existing.is_some();
     let mut b = existing.unwrap_or(AgentBreaker {
-        agent_id: agent_id.to_string(),
+        agent_id: canonical.clone(),
         state: BreakerState::Closed,
         consecutive_failures: 0,
-        max_failures,
+        max_failures: max_failures.clamp(1, 20),
         opened_at_ms: None,
-        cooldown_ms,
+        cooldown_ms: cooldown_ms.clamp(1_000, 3_600_000),
         updated_at_ms: now,
     });
-    b.max_failures = max_failures.clamp(1, 20);
-    b.cooldown_ms = cooldown_ms.clamp(1_000, 3_600_000);
+    b.agent_id = canonical;
+    if !had_existing {
+        b.max_failures = max_failures.clamp(1, 20);
+        b.cooldown_ms = cooldown_ms.clamp(1_000, 3_600_000);
+    } else {
+        b.max_failures = b.max_failures.clamp(1, 20);
+        b.cooldown_ms = b.cooldown_ms.clamp(1_000, 3_600_000);
+    }
     b.updated_at_ms = now;
 
     let eff = eval_effective_state(&b, now);
@@ -95,8 +132,12 @@ fn apply_outcome(
         // A success before the cooldown elapsed must not clear a tripped breaker
         // (otherwise an agent can flip fail->ok during cooldown and bypass it).
         let pre_cooldown_open = matches!(b.state, BreakerState::Open)
-            && b.opened_at_ms.is_some_and(|t| now < t.saturating_add(b.cooldown_ms));
+            && now < effective_opened_at_ms(&b).saturating_add(b.cooldown_ms);
         if pre_cooldown_open {
+            // Preserve a concrete opened_at_ms if legacy state omitted it.
+            if b.opened_at_ms.is_none() {
+                b.opened_at_ms = Some(effective_opened_at_ms(&b));
+            }
             return (b, None);
         }
         let recovered = matches!(eff, BreakerState::Open | BreakerState::HalfOpen);
@@ -106,11 +147,22 @@ fn apply_outcome(
         return (b, if recovered { Some("breaker_recovered") } else { None });
     }
 
+    if matches!(eff, BreakerState::Open) {
+        // In-flight failures arriving while already Open during cooldown must NOT
+        // reset opened_at_ms (prevents indefinite lockout extension).
+        b.consecutive_failures = b.consecutive_failures.saturating_add(1).min(b.max_failures);
+        if b.opened_at_ms.is_none() {
+            b.opened_at_ms = Some(effective_opened_at_ms(&b));
+        }
+        return (b, None);
+    }
+
     b.consecutive_failures = b.consecutive_failures.saturating_add(1);
     if matches!(eff, BreakerState::HalfOpen) || b.consecutive_failures >= b.max_failures {
         let newly_opened = !matches!(b.state, BreakerState::Open);
         b.state = BreakerState::Open;
         b.opened_at_ms = Some(now);
+        b.consecutive_failures = b.consecutive_failures.min(b.max_failures);
         (b, if newly_opened { Some("breaker_tripped") } else { None })
     } else {
         b.state = BreakerState::Closed;
@@ -137,30 +189,123 @@ fn write_breakers(map: &BTreeMap<String, AgentBreaker>) -> Result<(), String> {
     write_json_atomic(&path, &json!({ "breakers": map }), MAX_JSON_BYTES)
 }
 
-/// Returns IDs of agents/providers whose circuit breaker is currently `open`.
+fn find_breaker_key_case_insensitive(
+    map: &BTreeMap<String, AgentBreaker>,
+    canonical_id: &str,
+) -> Option<String> {
+    if map.contains_key(canonical_id) {
+        return Some(canonical_id.to_string());
+    }
+    map.keys()
+        .find(|k| canonical_breaker_id(k) == canonical_id)
+        .cloned()
+}
+
+fn eval_cooldown_secs_from_map(
+    map: &BTreeMap<String, AgentBreaker>,
+    canonical_id: &str,
+    now: u64,
+) -> Option<(BreakerState, Option<u64>)> {
+    let key = find_breaker_key_case_insensitive(map, canonical_id)?;
+    let b = map.get(&key)?;
+    let eff = eval_effective_state(b, now);
+    if eff != BreakerState::Open {
+        return Some((eff, None));
+    }
+    let opened = effective_opened_at_ms(b);
+    let remain_ms = opened.saturating_add(b.cooldown_ms).saturating_sub(now);
+    Some((eff, Some(remain_ms.div_ceil(1000).max(1))))
+}
+
+fn try_acquire_half_open_lease_in_memory(
+    leases: &mut BTreeMap<String, u64>,
+    canonical_id: &str,
+    now: u64,
+    lease_ms: u64,
+) -> Option<u64> {
+    if let Some(&expires_at) = leases.get(canonical_id) {
+        if now < expires_at {
+            return Some(expires_at.saturating_sub(now).div_ceil(1000).max(1));
+        }
+    }
+    leases.insert(canonical_id.to_string(), now.saturating_add(lease_ms.clamp(1_000, 3_600_000)));
+    None
+}
+
+/// Returns canonical lowercase IDs of agents/providers whose circuit breaker is currently `open`.
 /// Used by `router.rs` to automatically fail over to healthy providers.
 pub fn open_breaker_ids() -> Vec<String> {
+    let _file_guard = breaker_file_lock();
     let Ok(map) = read_breakers() else {
         return Vec::new();
     };
     let now = now_epoch_ms();
-    map.into_values()
+    let mut ids: Vec<String> = map
+        .into_values()
         .filter(|b| eval_effective_state(b, now) == BreakerState::Open)
-        .map(|b| b.agent_id)
-        .collect()
+        .map(|b| canonical_breaker_id(&b.agent_id))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// Returns remaining cooldown seconds if `agent_id`'s circuit breaker is currently `open`.
 pub fn open_breaker_cooldown_secs(agent_id: &str) -> Option<u64> {
-    let map = read_breakers().ok()?;
-    let b = map.get(agent_id)?;
-    let now = now_epoch_ms();
-    if eval_effective_state(b, now) != BreakerState::Open {
+    let canonical = canonical_breaker_id(agent_id);
+    if canonical.is_empty() {
         return None;
     }
-    let opened = b.opened_at_ms?;
-    let remain_ms = opened.saturating_add(b.cooldown_ms).saturating_sub(now);
-    Some(remain_ms.div_ceil(1000).max(1))
+    let _file_guard = breaker_file_lock();
+    let map = read_breakers().ok()?;
+    let now = now_epoch_ms();
+    eval_cooldown_secs_from_map(&map, &canonical, now).and_then(|(_, secs)| secs)
+}
+
+/// Atomically checks breaker state and acquires a single-probe lease when `HalfOpen`
+/// so concurrent callers cannot stampede a recovering provider.
+/// Returns `Ok(true)` if caller holds a HalfOpen probe lease (must call `release_breaker_probe`
+/// if it exits without calling `record_breaker_internal`), `Ok(false)` if breaker is Closed,
+/// or `Err(remaining_secs)` if blocked by Open cooldown or an active HalfOpen probe.
+pub fn try_acquire_breaker_slot(agent_id: &str, lease_ms: Option<u64>) -> Result<bool, u64> {
+    let canonical = canonical_breaker_id(agent_id);
+    if canonical.is_empty() {
+        return Ok(false);
+    }
+    let _file_guard = breaker_file_lock();
+    let Ok(map) = read_breakers() else {
+        return Ok(false);
+    };
+    let now = now_epoch_ms();
+    let Some((eff, cooldown)) = eval_cooldown_secs_from_map(&map, &canonical, now) else {
+        return Ok(false);
+    };
+    match eff {
+        BreakerState::Closed => Ok(false),
+        BreakerState::Open => Err(cooldown.unwrap_or(1)),
+        BreakerState::HalfOpen => {
+            let mut leases = half_open_leases();
+            match try_acquire_half_open_lease_in_memory(
+                &mut leases,
+                &canonical,
+                now,
+                lease_ms.unwrap_or(DEFAULT_HALF_OPEN_LEASE_MS),
+            ) {
+                None => Ok(true),
+                Some(remain_secs) => Err(remain_secs),
+            }
+        }
+    }
+}
+
+/// Releases an in-flight `HalfOpen` probe lease (e.g., if a run was cancelled before reporting).
+pub fn release_breaker_probe(agent_id: &str) {
+    let canonical = canonical_breaker_id(agent_id);
+    if canonical.is_empty() {
+        return;
+    }
+    let mut leases = half_open_leases();
+    leases.remove(&canonical);
 }
 
 #[tauri::command]
@@ -168,14 +313,22 @@ pub fn harness_breaker_status(
     lock: State<'_, GovernorLock>,
     agent_id: Option<String>,
 ) -> Result<Vec<AgentBreaker>, String> {
-    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    let _g = lock.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _file_guard = breaker_file_lock();
     let now = now_epoch_ms();
     let map = read_breakers()?;
-    let filter = agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let filter = agent_id
+        .map(|s| canonical_breaker_id(&s))
+        .filter(|s| !s.is_empty());
     Ok(map
         .into_values()
-        .filter(|b| filter.as_deref().is_none_or(|id| b.agent_id == id))
+        .filter(|b| {
+            filter
+                .as_deref()
+                .is_none_or(|id| canonical_breaker_id(&b.agent_id) == id)
+        })
         .map(|mut b| {
+            b.agent_id = canonical_breaker_id(&b.agent_id);
             b.state = eval_effective_state(&b, now);
             b
         })
@@ -189,26 +342,34 @@ pub fn record_breaker_internal(
     max_failures: Option<u32>,
     cooldown_ms: Option<u64>,
 ) -> Result<AgentBreaker, String> {
-    if !valid_id(agent_id) {
+    let canonical = canonical_breaker_id(agent_id);
+    if !valid_id(&canonical) {
         return Err("invalid agent_id".to_string());
     }
-    let mut map = read_breakers()?;
-    let (updated, event_kind) = apply_outcome(
-        map.remove(agent_id),
-        agent_id,
-        ok,
-        max_failures.unwrap_or(DEFAULT_MAX_FAILURES),
-        cooldown_ms.unwrap_or(DEFAULT_COOLDOWN_MS),
-        now_epoch_ms(),
-    );
-    map.insert(agent_id.to_string(), updated.clone());
-    write_breakers(&map)?;
+    let (updated, event_kind) = {
+        let _file_guard = breaker_file_lock();
+        let mut map = read_breakers()?;
+        let existing = find_breaker_key_case_insensitive(&map, &canonical)
+            .and_then(|k| map.remove(&k));
+        let (updated, event_kind) = apply_outcome(
+            existing,
+            &canonical,
+            ok,
+            max_failures.unwrap_or(DEFAULT_MAX_FAILURES),
+            cooldown_ms.unwrap_or(DEFAULT_COOLDOWN_MS),
+            now_epoch_ms(),
+        );
+        map.insert(canonical.clone(), updated.clone());
+        write_breakers(&map)?;
+        half_open_leases().remove(&canonical);
+        (updated, event_kind)
+    };
     if let Some(ev) = event_kind {
         crate::events::publish(
             ev,
-            agent_id,
+            &canonical,
             json!({
-                "agentId": agent_id,
+                "agentId": canonical,
                 "state": updated.state,
                 "consecutiveFailures": updated.consecutive_failures,
             }),
@@ -216,7 +377,7 @@ pub fn record_breaker_internal(
         crate::audit::record_event(
             "governor",
             ev,
-            agent_id,
+            &canonical,
             json!({ "consecutiveFailures": updated.consecutive_failures }),
         );
     }
@@ -231,7 +392,7 @@ pub fn harness_breaker_record(
     max_failures: Option<u32>,
     cooldown_ms: Option<u64>,
 ) -> Result<AgentBreaker, String> {
-    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    let _g = lock.0.lock().unwrap_or_else(|e| e.into_inner());
     record_breaker_internal(&agent_id, ok, max_failures, cooldown_ms)
 }
 
@@ -240,15 +401,26 @@ pub fn harness_breaker_reset(
     lock: State<'_, GovernorLock>,
     agent_id: String,
 ) -> Result<bool, String> {
-    if !valid_id(&agent_id) {
+    let canonical = canonical_breaker_id(&agent_id);
+    if !valid_id(&canonical) {
         return Err("invalid agent_id".to_string());
     }
-    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    let _g = lock.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _file_guard = breaker_file_lock();
     let mut map = read_breakers()?;
-    let removed = map.remove(&agent_id).is_some();
+    let matching_keys: Vec<String> = map
+        .keys()
+        .filter(|k| canonical_breaker_id(k) == canonical)
+        .cloned()
+        .collect();
+    let mut removed = false;
+    for k in matching_keys {
+        removed |= map.remove(&k).is_some();
+    }
     if removed {
         write_breakers(&map)?;
     }
+    half_open_leases().remove(&canonical);
     Ok(removed)
 }
 
@@ -630,13 +802,206 @@ pub struct CliStatus {
     pub available: bool,
 }
 
+pub(crate) struct CapturedProcessOutput {
+    pub status_code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
+fn spawn_capped_pipe_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    retain_bytes: usize,
+    kill_bytes: usize,
+    overflow_flag: Arc<AtomicBool>,
+) -> mpsc::Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut retained = Vec::new();
+        let mut total_read = 0usize;
+        let mut truncated = false;
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total_read = total_read.saturating_add(n);
+                    if retained.len() < retain_bytes {
+                        let room = retain_bytes - retained.len();
+                        let take = n.min(room);
+                        retained.extend_from_slice(&buf[..take]);
+                        if n > room {
+                            truncated = true;
+                        }
+                    } else {
+                        truncated = true;
+                    }
+                    if total_read > kill_bytes {
+                        overflow_flag.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send((retained, truncated));
+    });
+    rx
+}
+
+struct ActiveChildClearGuard<'a>(&'a Arc<Mutex<Option<Child>>>);
+
+impl Drop for ActiveChildClearGuard<'_> {
+    fn drop(&mut self) {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut child) = slot.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// Runs a subprocess with a wall-clock timeout, cooperative cancel check,
+/// killable `active_child` slot, and streaming capped stdout/stderr readers.
+pub(crate) fn run_command_captured_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    retain_bytes: usize,
+    kill_bytes: usize,
+    cancelled: Option<&AtomicBool>,
+    active_child: Option<&Arc<Mutex<Option<Child>>>>,
+) -> Result<CapturedProcessOutput, String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed spawning process: {e}"))?;
+
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed capturing process stdout".to_string())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Failed capturing process stderr".to_string())?;
+
+    let local_slot;
+    let slot_ref = match active_child {
+        Some(s) => s,
+        None => {
+            local_slot = Arc::new(Mutex::new(None));
+            &local_slot
+        }
+    };
+    {
+        let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(child);
+    }
+    let _clear_guard = ActiveChildClearGuard(slot_ref);
+
+    let overflow = Arc::new(AtomicBool::new(false));
+    let stdout_rx = spawn_capped_pipe_reader(
+        stdout_pipe,
+        retain_bytes,
+        kill_bytes,
+        Arc::clone(&overflow),
+    );
+    let stderr_rx = spawn_capped_pipe_reader(
+        stderr_pipe,
+        retain_bytes,
+        kill_bytes,
+        Arc::clone(&overflow),
+    );
+
+    let deadline = Instant::now() + timeout;
+    let status_code = loop {
+        if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut c) = slot.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            return Err("Run cancelled".into());
+        }
+        if overflow.load(Ordering::Relaxed) {
+            let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut c) = slot.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            return Err(format!(
+                "Process output exceeded safety limit ({kill_bytes} bytes) and was terminated"
+            ));
+        }
+        let exited = {
+            let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.as_mut() {
+                Some(c) => match c.try_wait() {
+                    Ok(Some(st)) => {
+                        let _ = slot.take();
+                        Some(Ok(st.code()))
+                    }
+                    Ok(None) => None,
+                    Err(e) => {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                        let _ = slot.take();
+                        Some(Err(format!("Failed waiting on process: {e}")))
+                    }
+                },
+                None => Some(Err("Process terminated unexpectedly".to_string())),
+            }
+        };
+        if let Some(result) = exited {
+            break result?;
+        }
+        if Instant::now() >= deadline {
+            let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut c) = slot.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            return Err(format!(
+                "Process timed out after {:.1}s",
+                timeout.as_secs_f64()
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let (stdout, stdout_truncated) = stdout_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    let (stderr, stderr_truncated) = stderr_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+
+    Ok(CapturedProcessOutput {
+        status_code,
+        stdout,
+        stderr,
+        stdout_truncated,
+        stderr_truncated,
+    })
+}
+
 fn cli_available(bin: &str) -> bool {
-    Command::new(bin)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version");
+    run_command_captured_with_timeout(
+        &mut cmd,
+        CLI_PROBE_TIMEOUT,
+        CLI_PROBE_MAX_BYTES,
+        CLI_PROBE_MAX_BYTES * 8,
+        None,
+        None,
+    )
+    .is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -943,10 +1308,8 @@ mod spam_tests {
             b = next;
         }
 
-        // Failures during cooldown re-stamp opened_at (cooldown restarts on each
-        // failure), so recover against the *latest* stamp.
         let last_opened = b.opened_at_ms.expect("still open before recovery");
-        assert!(last_opened >= opened, "opened_at moved backwards");
+        assert_eq!(last_opened, opened, "failures during cooldown must not reset opened_at_ms");
         let (b3, ev3) = apply_outcome(Some(b), "spam", true, 3, 5_000, last_opened + 5_000);
         assert_eq!(b3.state, BreakerState::Closed);
         assert_eq!(b3.consecutive_failures, 0);
@@ -999,5 +1362,119 @@ mod spam_tests {
             hits += 1;
         }
         assert_eq!(hits, 10);
+    }
+
+    #[test]
+    fn breaker_canonical_id_open_without_timestamp_and_half_open_lease() {
+        // Mixed-case canonicalization
+        let (b, _) = apply_outcome(None, "OpenAI", false, 1, 10_000, 1_000);
+        assert_eq!(b.agent_id, "openai");
+        assert_eq!(b.state, BreakerState::Open);
+        assert_eq!(b.opened_at_ms, Some(1_000));
+
+        // Failure while already Open must NOT extend opened_at_ms or exceed max_failures
+        let (b_again, ev_again) = apply_outcome(Some(b.clone()), "OPENAI", false, 5, 60_000, 5_000);
+        assert_eq!(ev_again, None);
+        assert_eq!(b_again.opened_at_ms, Some(1_000));
+        assert_eq!(b_again.max_failures, 1);
+        assert_eq!(b_again.cooldown_ms, 10_000);
+        assert_eq!(b_again.consecutive_failures, 1);
+
+        // Open + opened_at_ms: None behaves identically in eval_effective_state and cooldown calc
+        let legacy = AgentBreaker {
+            agent_id: "anthropic".into(),
+            state: BreakerState::Open,
+            consecutive_failures: 3,
+            max_failures: 3,
+            opened_at_ms: None,
+            cooldown_ms: 10_000,
+            updated_at_ms: 2_000,
+        };
+        let mut map = BTreeMap::new();
+        map.insert("Anthropic".to_string(), legacy);
+        let (eff_during, cd_during) = eval_cooldown_secs_from_map(&map, "anthropic", 5_000).unwrap();
+        assert_eq!(eff_during, BreakerState::Open);
+        assert_eq!(cd_during, Some(7));
+        let (eff_after, cd_after) = eval_cooldown_secs_from_map(&map, "anthropic", 12_000).unwrap();
+        assert_eq!(eff_after, BreakerState::HalfOpen);
+        assert_eq!(cd_after, None);
+
+        // Single-probe HalfOpen lease blocks second concurrent caller until expiry or release
+        let mut leases = BTreeMap::new();
+        assert_eq!(try_acquire_half_open_lease_in_memory(&mut leases, "anthropic", 12_000, 30_000), None);
+        assert_eq!(try_acquire_half_open_lease_in_memory(&mut leases, "anthropic", 15_000, 30_000), Some(27));
+        assert_eq!(try_acquire_half_open_lease_in_memory(&mut leases, "anthropic", 42_000, 30_000), None);
+    }
+
+    #[test]
+    fn cli_timeout_and_byte_cap_kill_runaway_process() {
+        #[cfg(unix)]
+        {
+            let mut slow = Command::new("sleep");
+            slow.arg("10");
+            let err = run_command_captured_with_timeout(
+                &mut slow,
+                Duration::from_millis(120),
+                1024,
+                4096,
+                None,
+                None,
+            )
+            .err()
+            .expect("expected timeout error");
+            assert!(err.contains("timed out"), "got: {err}");
+
+            let mut noisy = Command::new("sh");
+            noisy.args(["-c", "while true; do printf '0123456789abcdef'; done"]);
+            let cap_err = run_command_captured_with_timeout(
+                &mut noisy,
+                Duration::from_secs(2),
+                128,
+                2048,
+                None,
+                None,
+            )
+            .err()
+            .expect("expected byte cap error");
+            assert!(cap_err.contains("safety limit"), "got: {cap_err}");
+
+            let cancelled = AtomicBool::new(true);
+            let mut cancelled_cmd = Command::new("sleep");
+            cancelled_cmd.arg("10");
+            let cancel_err = run_command_captured_with_timeout(
+                &mut cancelled_cmd,
+                Duration::from_secs(2),
+                128,
+                4096,
+                Some(&cancelled),
+                None,
+            )
+            .err()
+            .expect("expected cancel error");
+            assert!(cancel_err.contains("cancelled"), "got: {cancel_err}");
+        }
+    }
+
+    #[test]
+    fn breaker_file_lock_serializes_concurrent_updates() {
+        let counter = Arc::new(Mutex::new(0usize));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let c = Arc::clone(&counter);
+                thread::spawn(move || {
+                    for _ in 0..50 {
+                        let _g = breaker_file_lock();
+                        let mut v = c.lock().unwrap();
+                        let cur = *v;
+                        thread::yield_now();
+                        *v = cur + 1;
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(*counter.lock().unwrap(), 400);
     }
 }

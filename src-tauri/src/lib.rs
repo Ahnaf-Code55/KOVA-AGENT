@@ -302,6 +302,7 @@ pub fn run() {
             relay::relay_e2e_decrypt,
         ])
         .setup(|app| {
+            browser::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
             Ok(())
         })

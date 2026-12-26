@@ -10,6 +10,7 @@ import {
 } from './activityCenterLogic';
 import type { ActivityItem } from './activityCenterLogic';
 import { Icon } from './screens/work-icons';
+import { useVisibilityPoll } from './hooks/useVisibilityPoll';
 import './screens/page2.css';
 
 export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: string) => void }) {
@@ -23,11 +24,18 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const lastSeenSeqRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
-  const loadRecent = useCallback(async () => {
-    if (!available) return;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const loadRecent = useCallback(async (): Promise<boolean> => {
+    if (!available) return true;
     try {
       const raw = await invoke<unknown>('event_stream_recent', { limit: ACTIVITY_MAX_ITEMS });
+      if (!mountedRef.current) return true;
       const mapped = mapActivityBatch(raw, ACTIVITY_MAX_ITEMS);
       setItems(prev => mergeActivityItems(prev, mapped, ACTIVITY_MAX_ITEMS));
       setError('');
@@ -41,17 +49,19 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
           setAnnouncement(buildActivityAnnouncement(fresh));
         }
       }
+      return true;
     } catch (reason) {
-      setError(formatActivityError(reason));
+      if (mountedRef.current) setError(formatActivityError(reason));
+      return false;
     }
   }, [available]);
 
-  useEffect(() => {
-    void loadRecent();
-    if (!available) return;
-    const timer = window.setInterval(() => { void loadRecent(); }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [available, loadRecent]);
+  useVisibilityPoll(loadRecent, {
+    intervalMs: 10_000,
+    maxBackoffMs: 60_000,
+    enabled: available,
+    immediate: true,
+  });
 
   useEffect(() => {
     if (!open) return;

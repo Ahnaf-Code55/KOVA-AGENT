@@ -20,31 +20,52 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
+
+const EXT_MAX_PENDING: usize = 16;
+const EXT_MAX_INFLIGHT: usize = 64;
+const EXT_MAX_RESULTS: usize = 64;
+const EXT_RESULT_TTL: Duration = Duration::from_secs(30);
+const EXT_CONNECTED_TTL_MS: u64 = 45_000;
+const MAX_CONCURRENT_CONNECTIONS: usize = 8;
 
 #[derive(Clone, Debug, Serialize)]
 struct ExtJob {
     id: String,
     action: String,
     args: Value,
+    #[serde(skip)]
+    expires_at: Instant,
+}
+
+struct ExtResultEntry {
+    value: Result<Value, String>,
+    expires_at: Instant,
 }
 
 #[derive(Default)]
 struct ExtBridge {
     pending: VecDeque<ExtJob>,
-    results: HashMap<String, Result<Value, String>>,
-    last_poll_ms: u64,
+    inflight: HashMap<String, Instant>,
+    results: HashMap<String, ExtResultEntry>,
+    last_ext_poll_ms: Option<u64>,
 }
 
-static EXT_BRIDGE: OnceLock<Mutex<ExtBridge>> = OnceLock::new();
+static EXT_BRIDGE: OnceLock<(Mutex<ExtBridge>, Condvar)> = OnceLock::new();
 static EXT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn ext_bridge() -> &'static Mutex<ExtBridge> {
-    EXT_BRIDGE.get_or_init(|| Mutex::new(ExtBridge::default()))
+fn ext_bridge() -> &'static (Mutex<ExtBridge>, Condvar) {
+    EXT_BRIDGE.get_or_init(|| (Mutex::new(ExtBridge::default()), Condvar::new()))
+}
+
+fn prune_ext_bridge_locked(g: &mut ExtBridge, now: Instant) {
+    g.pending.retain(|j| j.expires_at > now);
+    g.inflight.retain(|_, exp| *exp > now);
+    g.results.retain(|_, r| r.expires_at > now);
 }
 
 fn now_epoch_ms() -> u64 {
@@ -54,26 +75,76 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_extension_connected(last_ext_poll_ms: Option<u64>, now_ms: u64) -> bool {
+    matches!(last_ext_poll_ms, Some(last) if last > 0 && now_ms.saturating_sub(last) <= EXT_CONNECTED_TTL_MS)
+}
+
+pub(crate) fn extension_connected() -> bool {
+    let (mtx, _) = ext_bridge();
+    let Ok(g) = mtx.lock() else {
+        return false;
+    };
+    is_extension_connected(g.last_ext_poll_ms, now_epoch_ms())
+}
+
 fn ext_bridge_poll() -> Option<ExtJob> {
-    let mut g = ext_bridge().lock().ok()?;
-    g.last_poll_ms = now_epoch_ms();
+    let (mtx, _) = ext_bridge();
+    let mut g = mtx.lock().ok()?;
+    g.last_ext_poll_ms = Some(now_epoch_ms());
+    prune_ext_bridge_locked(&mut g, Instant::now());
     g.pending.pop_front()
 }
 
-fn ext_bridge_resolve(id: &str, ok: bool, result: Value, error: Option<String>) -> bool {
-    let Ok(mut g) = ext_bridge().lock() else {
+fn evict_earliest_result(results: &mut HashMap<String, ExtResultEntry>) {
+    if let Some(oldest_id) = results
+        .iter()
+        .min_by_key(|(_, entry)| entry.expires_at)
+        .map(|(id, _)| id.clone())
+    {
+        results.remove(&oldest_id);
+    }
+}
+
+fn ext_bridge_resolve_at(
+    g: &mut ExtBridge,
+    id: &str,
+    ok: bool,
+    result: Value,
+    error: Option<String>,
+    now: Instant,
+) -> bool {
+    prune_ext_bridge_locked(g, now);
+    let Some(expires_at) = g.inflight.remove(id) else {
         return false;
     };
-    if g.results.len() > 64 {
-        g.results.clear();
+    while g.results.len() >= EXT_MAX_RESULTS {
+        evict_earliest_result(&mut g.results);
     }
     let val = if ok {
         Ok(result)
     } else {
         Err(error.unwrap_or_else(|| "Extension action failed".into()))
     };
-    g.results.insert(id.to_string(), val);
+    g.results.insert(
+        id.to_string(),
+        ExtResultEntry {
+            value: val,
+            expires_at: expires_at.max(now + EXT_RESULT_TTL),
+        },
+    );
     true
+}
+
+fn ext_bridge_resolve(id: &str, ok: bool, result: Value, error: Option<String>) -> bool {
+    let (mtx, cvar) = ext_bridge();
+    let Ok(mut g) = mtx.lock() else {
+        return false;
+    };
+    let ok = ext_bridge_resolve_at(&mut g, id, ok, result, error, Instant::now());
+    if ok {
+        cvar.notify_all();
+    }
+    ok
 }
 
 /// Dispatches a live action to the connected KOVA WORK Chromium MV3 extension.
@@ -83,34 +154,44 @@ pub(crate) fn run_extension_action(
     timeout: Duration,
 ) -> Result<Value, String> {
     let id = format!("ext-{}", EXT_JOB_SEQ.fetch_add(1, Ordering::Relaxed));
-    {
-        let mut g = ext_bridge().lock().map_err(|_| "extension bridge lock poisoned")?;
-        let last = g.last_poll_ms;
-        if last == 0 || now_epoch_ms().saturating_sub(last) > 12_000 {
-            return Err("Chromium extension is not connected. Open KOVA WORK Companion in Chrome/Chromium, enable Live control, and paste the daemon token (port 48129).".into());
-        }
-        if g.pending.len() >= 16 {
-            return Err("Too many pending browser actions".into());
-        }
-        g.pending.push_back(ExtJob {
-            id: id.clone(),
-            action: action.to_string(),
-            args,
-        });
-    }
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if let Ok(mut g) = ext_bridge().lock() {
-            if let Some(res) = g.results.remove(&id) {
-                return res;
-            }
+    let (mtx, cvar) = ext_bridge();
+    let mut g = mtx.lock().map_err(|_| "extension bridge lock poisoned")?;
+    prune_ext_bridge_locked(&mut g, Instant::now());
+    let connected_recently = matches!(
+        g.last_ext_poll_ms,
+        Some(last) if last > 0 && now_epoch_ms().saturating_sub(last) <= 12_000
+    );
+    if !connected_recently {
+        return Err("Chromium extension is not connected. Open KOVA WORK Companion in Chrome/Chromium, enable Live control, and paste the daemon token (port 48129).".into());
+    }
+    if g.pending.len() >= EXT_MAX_PENDING || g.inflight.len() >= EXT_MAX_INFLIGHT {
+        return Err("Too many pending browser actions".into());
+    }
+    g.inflight.insert(id.clone(), deadline);
+    g.pending.push_back(ExtJob {
+        id: id.clone(),
+        action: action.to_string(),
+        args,
+        expires_at: deadline,
+    });
+    loop {
+        if let Some(entry) = g.results.remove(&id) {
+            g.inflight.remove(&id);
+            return entry.value;
         }
-        thread::sleep(Duration::from_millis(45));
+        let now = Instant::now();
+        if now >= deadline {
+            g.pending.retain(|j| j.id != id);
+            g.inflight.remove(&id);
+            return Err("Timed out waiting for Chromium extension response".into());
+        }
+        let rem = deadline.saturating_duration_since(now);
+        let (next_g, _) = cvar
+            .wait_timeout(g, rem)
+            .map_err(|_| "extension bridge lock poisoned")?;
+        g = next_g;
     }
-    if let Ok(mut g) = ext_bridge().lock() {
-        g.pending.retain(|j| j.id != id);
-    }
-    Err("Timed out waiting for Chromium extension response".into())
 }
 
 pub const DEFAULT_DAEMON_PORT: u16 = 48129;
@@ -125,6 +206,7 @@ pub struct DaemonStatus {
     pub running: bool,
     pub port: u16,
     pub url: String,
+    pub extension_connected: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -209,6 +291,38 @@ enum ParsedRequest {
     Error(&'static str, &'static str),
 }
 
+struct WorkerGuard(Arc<AtomicUsize>);
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn host_allowed(host: Option<&str>, port: u16) -> bool {
+    let Some(h) = host else { return false };
+    let h = h.trim().to_ascii_lowercase();
+    h == format!("127.0.0.1:{port}")
+        || h == format!("localhost:{port}")
+        || h == format!("[::1]:{port}")
+}
+
+fn origin_allowed(origin: Option<&str>, port: u16) -> bool {
+    let Some(raw) = origin else { return true };
+    let o = raw.trim().to_ascii_lowercase();
+    if o.is_empty() || o == "null" {
+        return false;
+    }
+    if let Some(ext_id) = o.strip_prefix("chrome-extension://") {
+        return ext_id.len() == 32 && ext_id.bytes().all(|b| (b'a'..=b'p').contains(&b));
+    }
+    o == format!("http://127.0.0.1:{port}")
+        || o == format!("http://localhost:{port}")
+        || o == format!("http://[::1]:{port}")
+        || o == format!("https://127.0.0.1:{port}")
+        || o == format!("https://localhost:{port}")
+        || o == format!("https://[::1]:{port}")
+}
+
 fn read_http_request(stream: &mut TcpStream) -> ParsedRequest {
     let deadline = Instant::now() + REQUEST_DEADLINE;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
@@ -249,30 +363,61 @@ fn read_http_request(stream: &mut TcpStream) -> ParsedRequest {
     let Some(h_end) = header_end else {
         return ParsedRequest::Error("400 Bad Request", "incomplete headers");
     };
-    let head = String::from_utf8_lossy(&buf[..h_end - 4]);
+    let Ok(head) = std::str::from_utf8(&buf[..h_end - 4]) else {
+        return ParsedRequest::Error("400 Bad Request", "invalid utf-8");
+    };
     let mut lines = head.split("\r\n");
     let Some(req_line) = lines.next() else {
         return ParsedRequest::Error("400 Bad Request", "missing request line");
     };
     let mut parts = req_line.split_whitespace();
-    let (Some(method), Some(target), Some(_ver)) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some(method), Some(target), Some(ver)) = (parts.next(), parts.next(), parts.next()) else {
         return ParsedRequest::Error("400 Bad Request", "malformed request line");
     };
+    if parts.next().is_some() || !matches!(ver, "HTTP/1.1" | "HTTP/1.0") {
+        return ParsedRequest::Error("400 Bad Request", "malformed request line");
+    }
 
     let mut headers = HashMap::new();
-    for line in lines.take(MAX_HEADERS) {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+    for line in lines {
+        if line.is_empty() {
+            continue;
         }
+        if headers.len() >= MAX_HEADERS {
+            return ParsedRequest::Error("431 Request Header Fields Too Large", "too many headers");
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return ParsedRequest::Error("400 Bad Request", "malformed header");
+        };
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return ParsedRequest::Error("400 Bad Request", "malformed header");
+        }
+        if headers.contains_key(&key) {
+            return ParsedRequest::Error(
+                "400 Bad Request",
+                if matches!(key.as_str(), "host" | "content-length" | "authorization" | "origin") {
+                    "duplicate security-sensitive header"
+                } else {
+                    "duplicate header"
+                },
+            );
+        }
+        headers.insert(key, v.trim().to_string());
     }
 
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if content_len > MAX_BODY_BYTES {
-        return ParsedRequest::Error("413 Payload Too Large", "body exceeds limit");
+    if headers.contains_key("transfer-encoding") {
+        return ParsedRequest::Error("400 Bad Request", "chunked encoding not supported");
     }
+
+    let content_len: usize = match headers.get("content-length") {
+        None => 0,
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if n <= MAX_BODY_BYTES => n,
+            Ok(_) => return ParsedRequest::Error("413 Payload Too Large", "body exceeds limit"),
+            Err(_) => return ParsedRequest::Error("400 Bad Request", "invalid content-length"),
+        },
+    };
 
     let mut body_bytes = buf[h_end..].to_vec();
     while body_bytes.len() < content_len {
@@ -295,6 +440,9 @@ fn read_http_request(stream: &mut TcpStream) -> ParsedRequest {
             }
             Err(_) => return ParsedRequest::Error("400 Bad Request", "body read error"),
         }
+    }
+    if body_bytes.len() < content_len {
+        return ParsedRequest::Error("400 Bad Request", "incomplete body");
     }
     body_bytes.truncate(content_len);
     let body = String::from_utf8_lossy(&body_bytes).to_string();
@@ -367,8 +515,21 @@ struct StartRunPayload {
     permission_mode: Option<crate::agent_engine::PermissionMode>,
 }
 
+fn sanitize_daemon_permission_mode(
+    mode: Option<crate::agent_engine::PermissionMode>,
+) -> Result<crate::agent_engine::PermissionMode, &'static str> {
+    match mode {
+        Some(crate::agent_engine::PermissionMode::Bypass) => {
+            Err("permission_mode 'bypass' is not allowed over the daemon")
+        }
+        Some(m) => Ok(m),
+        None => Ok(crate::agent_engine::PermissionMode::Ask),
+    }
+}
+
 fn handle_request(
     stream: &mut TcpStream,
+    port: u16,
     token: &str,
     engine_state: &AgentEngineState,
     store_state: &AgentStoreState,
@@ -385,6 +546,23 @@ fn handle_request(
             return;
         }
     };
+
+    if !host_allowed(headers.get("host").map(String::as_str), port) {
+        send_json(
+            stream,
+            "403 Forbidden",
+            &json!({ "error": "invalid host header" }).to_string(),
+        );
+        return;
+    }
+    if !origin_allowed(headers.get("origin").map(String::as_str), port) {
+        send_json(
+            stream,
+            "403 Forbidden",
+            &json!({ "error": "invalid origin header" }).to_string(),
+        );
+        return;
+    }
 
     let (path, params) = split_target(&target);
     if method == "GET" && path == "/health" {
@@ -481,6 +659,13 @@ fn handle_request(
                     return;
                 }
             };
+            let permission_mode = match sanitize_daemon_permission_mode(payload.permission_mode) {
+                Ok(m) => m,
+                Err(msg) => {
+                    send_json(stream, "403 Forbidden", &json!({ "error": msg }).to_string());
+                    return;
+                }
+            };
             match start_engine_run_inner(
                 engine_state,
                 store_state,
@@ -492,7 +677,9 @@ fn handle_request(
                 payload.session_id,
                 payload.secret_name,
                 payload.max_turns,
-                payload.permission_mode,
+                Some(permission_mode),
+                None,
+                None,
                 None,
                 None,
             ) {
@@ -573,6 +760,7 @@ fn spawn_daemon(
     let stop_worker = Arc::clone(&stop);
 
     let thread = thread::spawn(move || {
+        let active_workers = Arc::new(AtomicUsize::new(0));
         for incoming in listener.incoming() {
             if stop_worker.load(Ordering::Relaxed) {
                 break;
@@ -583,7 +771,23 @@ fn spawn_daemon(
             if stop_worker.load(Ordering::Relaxed) {
                 break;
             }
-            handle_request(&mut stream, &token_worker, &engine_state, &store_state);
+            if active_workers.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_CONNECTIONS {
+                active_workers.fetch_sub(1, Ordering::AcqRel);
+                send_json(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    &json!({ "error": "too many concurrent connections" }).to_string(),
+                );
+                continue;
+            }
+            let worker_counter = Arc::clone(&active_workers);
+            let tok = token_worker.clone();
+            let eng = engine_state.clone();
+            let st = store_state.clone();
+            thread::spawn(move || {
+                let _worker_guard = WorkerGuard(worker_counter);
+                handle_request(&mut stream, port, &tok, &eng, &st);
+            });
         }
     });
 
@@ -605,11 +809,13 @@ pub fn daemon_status(state: State<'_, DaemonState>) -> Result<DaemonStatus, Stri
             running: true,
             port: d.port,
             url: format!("http://127.0.0.1:{}", d.port),
+            extension_connected: extension_connected(),
         }),
         None => Ok(DaemonStatus {
             running: false,
             port: DEFAULT_DAEMON_PORT,
             url: format!("http://127.0.0.1:{DEFAULT_DAEMON_PORT}"),
+            extension_connected: false,
         }),
     }
 }
@@ -648,6 +854,7 @@ pub fn daemon_stop(state: State<'_, DaemonState>) -> Result<DaemonStatus, String
         running: false,
         port: DEFAULT_DAEMON_PORT,
         url: format!("http://127.0.0.1:{DEFAULT_DAEMON_PORT}"),
+        extension_connected: false,
     })
 }
 
@@ -661,11 +868,97 @@ mod tests {
         let auth_hdr = auth
             .map(|t| format!("Authorization: Bearer {t}\r\n"))
             .unwrap_or_default();
-        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth_hdr}Connection: close\r\n\r\n");
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_hdr}Connection: close\r\n\r\n"
+        );
         s.write_all(req.as_bytes()).unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         out
+    }
+
+    fn parse_over_tcp(raw: &[u8]) -> ParsedRequest {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = raw.to_vec();
+        let client = thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let _ = s.write_all(&payload);
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let res = read_http_request(&mut server);
+        client.join().unwrap();
+        res
+    }
+
+    #[test]
+    fn host_and_origin_validation_blocks_rebinding_and_allows_mv3_extension() {
+        assert!(host_allowed(Some("127.0.0.1:48129"), 48129));
+        assert!(host_allowed(Some("localhost:48129"), 48129));
+        assert!(host_allowed(Some("[::1]:48129"), 48129));
+        assert!(!host_allowed(Some("127.0.0.1"), 48129));
+        assert!(!host_allowed(Some("evil.example:48129"), 48129));
+        assert!(!host_allowed(None, 48129));
+
+        assert!(origin_allowed(None, 48129));
+        assert!(origin_allowed(Some("http://127.0.0.1:48129"), 48129));
+        assert!(origin_allowed(
+            Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop"),
+            48129
+        ));
+        assert!(!origin_allowed(Some("https://evil.example"), 48129));
+        assert!(!origin_allowed(Some("null"), 48129));
+        assert!(!origin_allowed(Some("http://127.0.0.1:9999"), 48129));
+    }
+
+    #[test]
+    fn daemon_parser_rejects_duplicates_chunked_and_truncated_body() {
+        assert!(matches!(
+            parse_over_tcp(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:1\r\nHost: evil:1\r\n\r\n"),
+            ParsedRequest::Error("400 Bad Request", _)
+        ));
+        assert!(matches!(
+            parse_over_tcp(
+                b"POST /v1/runs HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}"
+            ),
+            ParsedRequest::Error("400 Bad Request", _)
+        ));
+        assert!(matches!(
+            parse_over_tcp(
+                b"GET /v1/sessions HTTP/1.1\r\nHost: 127.0.0.1:1\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n\r\n"
+            ),
+            ParsedRequest::Error("400 Bad Request", _)
+        ));
+        assert!(matches!(
+            parse_over_tcp(
+                b"POST /v1/runs HTTP/1.1\r\nHost: 127.0.0.1:1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+            ),
+            ParsedRequest::Error("400 Bad Request", "chunked encoding not supported")
+        ));
+        assert!(matches!(
+            parse_over_tcp(
+                b"POST /v1/runs HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: 20\r\n\r\nshort"
+            ),
+            ParsedRequest::Error("400 Bad Request", "incomplete body")
+        ));
+        assert!(matches!(
+            parse_over_tcp(
+                b"POST /v1/runs HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: bad\r\n\r\n"
+            ),
+            ParsedRequest::Error("400 Bad Request", "invalid content-length")
+        ));
+    }
+
+    #[test]
+    fn daemon_disallows_bypass_permission_mode_and_defaults_to_ask() {
+        use crate::agent_engine::PermissionMode;
+        assert_eq!(sanitize_daemon_permission_mode(None).unwrap(), PermissionMode::Ask);
+        assert_eq!(
+            sanitize_daemon_permission_mode(Some(PermissionMode::Manual)).unwrap(),
+            PermissionMode::Manual
+        );
+        assert!(sanitize_daemon_permission_mode(Some(PermissionMode::Bypass)).is_err());
     }
 
     #[test]
@@ -710,10 +1003,12 @@ mod tests {
     #[test]
     fn extension_bridge_queues_and_resolves_jobs() {
         {
-            let mut g = ext_bridge().lock().unwrap();
+            let (mtx, _) = ext_bridge();
+            let mut g = mtx.lock().unwrap();
             g.pending.clear();
+            g.inflight.clear();
             g.results.clear();
-            g.last_poll_ms = now_epoch_ms();
+            g.last_ext_poll_ms = Some(now_epoch_ms());
         }
         let h = thread::spawn(|| {
             run_extension_action("list_tabs", json!({}), Duration::from_secs(2))
@@ -724,5 +1019,70 @@ mod tests {
         assert!(ext_bridge_resolve(&job.id, true, json!([{ "title": "Docs" }]), None));
         let res = h.join().unwrap().unwrap();
         assert_eq!(res[0]["title"], "Docs");
+    }
+
+    #[test]
+    fn extension_bridge_prunes_expired_jobs_and_never_wipes_live_results() {
+        let mut bridge = ExtBridge::default();
+        let now = Instant::now();
+        // Expired pending job must be pruned rather than dispatched.
+        bridge.pending.push_back(ExtJob {
+            id: "expired".into(),
+            action: "click".into(),
+            args: json!({}),
+            expires_at: now - Duration::from_secs(1),
+        });
+        bridge.inflight.insert("expired".into(), now - Duration::from_secs(1));
+        bridge.pending.push_back(ExtJob {
+            id: "live".into(),
+            action: "list_tabs".into(),
+            args: json!({}),
+            expires_at: now + Duration::from_secs(10),
+        });
+        bridge.inflight.insert("live".into(), now + Duration::from_secs(10));
+        prune_ext_bridge_locked(&mut bridge, now);
+        assert_eq!(bridge.pending.len(), 1);
+        assert_eq!(bridge.pending[0].id, "live");
+        assert!(!ext_bridge_resolve_at(&mut bridge, "expired", true, json!({}), None, now));
+
+        // Filling past EXT_MAX_RESULTS must evict only the oldest entry, never clear live entries.
+        bridge.results.insert(
+            "newest-live".into(),
+            ExtResultEntry {
+                value: Ok(json!({ "keep": true })),
+                expires_at: now + Duration::from_secs(120),
+            },
+        );
+        for i in 0..(EXT_MAX_RESULTS + 5) {
+            let id = format!("fill-{i}");
+            bridge.inflight.insert(id.clone(), now + Duration::from_secs(10));
+            assert!(ext_bridge_resolve_at(&mut bridge, &id, true, json!({ "i": i }), None, now));
+        }
+        assert_eq!(bridge.results.len(), EXT_MAX_RESULTS);
+        assert!(bridge.results.contains_key("newest-live"));
+    }
+
+    #[test]
+    fn extension_connected_recency_and_camel_case_serialization() {
+        let now = 100_000;
+        assert!(!is_extension_connected(None, now));
+        assert!(!is_extension_connected(Some(0), now));
+        assert!(is_extension_connected(Some(now), now));
+        assert!(is_extension_connected(Some(now - 1_000), now));
+        assert!(is_extension_connected(Some(now - EXT_CONNECTED_TTL_MS), now));
+        assert!(!is_extension_connected(Some(now - EXT_CONNECTED_TTL_MS - 1), now));
+        assert!(is_extension_connected(Some(now + 2_000), now));
+
+        let status = DaemonStatus {
+            running: true,
+            port: DEFAULT_DAEMON_PORT,
+            url: format!("http://127.0.0.1:{DEFAULT_DAEMON_PORT}"),
+            extension_connected: true,
+        };
+        let json = serde_json::to_value(&status).expect("serialize DaemonStatus");
+        assert_eq!(json["extensionConnected"], true);
+        assert_eq!(json["running"], true);
+        assert_eq!(json["port"], DEFAULT_DAEMON_PORT);
+        assert_eq!(json.get("extension_connected"), None);
     }
 }

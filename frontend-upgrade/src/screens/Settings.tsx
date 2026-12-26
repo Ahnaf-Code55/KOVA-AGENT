@@ -110,6 +110,11 @@ function CapabilitiesSheet({
       setPromptErr('Choose a .md, .markdown, or .txt file.');
       return;
     }
+    const MAX_MD_FILE_BYTES = 256 * 1024;
+    if (file.size > MAX_MD_FILE_BYTES) {
+      setPromptErr('Prompt file must be 256 KB or smaller.');
+      return;
+    }
     setPromptErr('');
     const reader = new FileReader();
     reader.onload = () => {
@@ -452,6 +457,7 @@ export default function Settings({
   sidebarHidden,
   onBotEnabledChange,
   onSidebarHiddenChange,
+  onRunSetupWizard,
   onNavigate,
   onBack,
 }: SettingsProps) {
@@ -1009,6 +1015,20 @@ export default function Settings({
                         )}
                       </div>
                     </li>
+
+                    {onRunSetupWizard && (
+                      <li className="sp-row">
+                        <div className="sp-row-label">
+                          <span className="sp-row-title">Setup wizard</span>
+                          <p className="sp-row-desc">Re-open first-run onboarding to review provider keys and defaults</p>
+                        </div>
+                        <div className="sp-row-control">
+                          <button type="button" className="sp-btn" onClick={onRunSetupWizard}>
+                            Run setup wizard
+                          </button>
+                        </div>
+                      </li>
+                    )}
                   </ul>
                   {renderConfirmStrip('general', 'General')}
                 </section>

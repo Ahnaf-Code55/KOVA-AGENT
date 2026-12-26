@@ -1,7 +1,13 @@
-# KOVA AGENT v0.9.0
+# KOVA AGENT v0.9.1
 
-Current release: **`v0.9.0`**
-Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
+Current release: **`v0.9.1`**
+Repository: https://github.com/Ahnaf-Code55/KOVA-WORK
+
+## What Improved in v0.9.1 (Linux & Windows)
+
+- **Always-Full Tool Engine & Reliability:** every turn mounts full tool access (`web_search`, `web_fetch`, browser, git, repo tools); `max_tokens` raised to `32768` for reasoning models and large `write_file` calls; safe JSON repair fallback for malformed tool arguments.
+- **Native Instruction & Skill Loading:** auto-discovers `SKILL.md` with progressive disclosure (`@skill:<id>` or word match), auto-loads global `~/.kova/{SOUL,USER,MEMORY,TOOLS}.md` and repo `{KOVA,AGENTS,CLAUDE,GEMINI}.md` (symlink-safe, untrusted-data framed), and injects `Environment:` (`Working directory`, `Platform`, `Current UTC time`).
+- **Built-in Browser, Persistence & CPU:** wired `kova-browser` to agent browser tools, persisted last model & last selected folder across restarts, enforced `autoMemory`/`mcpBinding`/`pluginsSkills` capability toggles in Rust, removed Home snow/snowman & idle WebGL2 loop, reused active chat sessions on follow-ups, borderless/arrowless `Steps` label, and inline `t/s · tok` readout.
 
 ## What Improved from v0.8.15 → v0.9.0 (Numbers + Words)
 
@@ -9,8 +15,8 @@ Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║  KOVA AGENT / KOVA WORK v0.9.0 — Autonomous Engine, Browser & Ecosystem     ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
-║  • TESTS & RELIABILITY: 167 → 228 Rust tests (+61), 193 → 291 UI tests      ║
-║    (+98). TypeScript + Vite build clean across 616 modules.                  ║
+║  • TESTS & RELIABILITY: 167 → 252 Rust tests (+85), 193 → 295 UI tests      ║
+║    (+102), +9 Chromium extension unit tests. Strict clippy 0 warnings.       ║
 ║                                                                              ║
 ║  • NATIVE RUST ENGINE: 26 providers, SHA-256 event log & FTS5 memory         ║
 ║    Direct autonomous tool-calling loop in Rust with SSE streaming, 3-tier    ║
@@ -46,8 +52,9 @@ Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 
 | Metric | v0.8.15 | v0.9.0 | What Improved |
 | --- | ---: | ---: | --- |
-| Rust unit tests (lib + `ox-ctx`) | 167 (`164 + 3`) | **228 (`225 + 3`)** | **+61 tests** covering engine, daemon bridge, web/browser tools, breaker guards & 500-file diff cap |
-| Frontend tests (`node --test`) | 193 | **291** | **+98 tests** covering connectors, prompt tokens, session turns, system prompt, capabilities, toasts & snow toy |
+| Rust unit tests (lib + `ox-ctx`) | 167 (`164 + 3`) | **252 (`249 + 3`)** | **+85 tests** covering engine loops, SSRF, prompt-injection delimiters, breaker locking, relay/daemon/webhooks/MCP |
+| Frontend tests (`node --test`) | 193 | **295** | **+102 tests** covering RouterConfig schema, polling races, anchored hints, sessionTurns caps & connectors |
+| Extension unit tests (`node --test`) | 0 | **9** | Backoff progression, strict loopback URL, query redaction, delimiters & `dom_action` `ok` propagation |
 | Curated MCP connectors | — | **43 + Live Registry** | Offline SVG brand logos, live MCP Registry search, AnythingMCP Cloud & Local gateways |
 | Chromium MV3 extension | — | **v0.2.0** | Side Panel + live loopback bridge (`127.0.0.1:48129`) + 3 AI browser tools |
 | Native release installers | 6 assets | **Building via CI** | Linux (`.AppImage`/`.deb`/`.rpm`), Windows (`.exe`/`.msi`), macOS (`.dmg`) published on tag `v0.9.0` |
@@ -58,9 +65,16 @@ Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 - **UI & Connectors (`frontend-upgrade/`):** flat matte Bento **KOVA WORK** interface, borderless Markdown output, `KovaThinking` beacon, `KovaUiCard` interactive widgets, Kits `Preview | Edit | Diff` Canvas, persistent chat turns with SQLite recovery, custom system prompt & `.md` import, simplified account menu (**Settings**, **Profile**, **Help**, **Contact us**), **43** branded MCP connectors + **Live Registry** + **AnythingMCP Cloud / Local** gateway cards, right-aligned model picker, instant `/` slash commands, and caret-aware `@` mentions with clean chat bubbles.
 - **Reliability & Security:** config/auth errors (`Missing Vault API key`, HTTP `400`/`401`/`403`/`404`) and `reached max turns` no longer trip provider circuit breakers; inline **Reset breaker & retry** and **Open Settings** actions; `frame-src 'none'` and `capabilities/default.json` limited to `["main"]`; zero bundled AGPL code.
 
+## v0.9.0 (v2 hotfix) — Wave 1 Reliability & Security Hardening
+- **Engine & Governor (`agent_engine.rs`, `governor.rs`):** hard loop/thrashing/edit-oscillation brakes across Gemini/Anthropic/OpenAI (`3` identical calls, `3` consecutive tool failures, `A→B→A` file-hash oscillation, `16` tool calls/turn cap, per-tool cancel check); cumulative `250k` token cap + fail-closed `budgets.json` + `256 KB` message compaction; killable active `Child` on cancel + wall-clock timeouts + streaming caps; `BREAKER_FILE_LOCK` + canonical lowercase IDs + single-probe `HalfOpen` lease; fixed false-success `run_command`/`lsp_diagnostics`/`git_status_diff` auto-learning; SSRF hardening (`to_ipv4_mapped`, NAT64, 6to4, `0.0.0.0/8`, ports `80`/`443`, `--max-redirs 0`, `--resolve` IP pinning, HTTP `202` soft-block rejection, sandboxed `renderJs`, UTF-8 `parse_ddg_results` fix); `<untrusted_external_data>` delimiters + post-untrusted approval gating on `memory_save` and `browser_action`.
+- **Loopback Services & MCP (`agent_exec.rs`, `relay.rs`, `daemon.rs`, `webhooks.rs`, `extensions.rs`):** `should_trip_direct_breaker` + SSE error / empty-200 rejection + curl connect/stall timeouts + bounded thread joins in `agent_exec.rs`; `Host`/`Origin` DNS-rebinding defense + empty-token fail-closed + `Transfer-Encoding` rejection + `MAX_HEADERS` + per-IP rate limits + 64 KB webhook cap + bounded `8`-worker pools in `relay.rs`/`daemon.rs`/`webhooks.rs`; `ExtBridge` TTL + `Condvar` wakeup + `Bypass` rejection on daemon; `result.isError`, `--proto-redir =https`, capped stdio/HTTPS MCP reads, and registry sanitization in `extensions.rs`.
+- **UI & Extension (`frontend-upgrade/`, `browser-extension/`):** fixed Governor Smart Model Router array schema & `{ config }` write; atomic `activeRun` + `startSeqRef` + recursive `setTimeout` polling + unmount/switch cancel + `/clear` fix + Vault/Models `Open Settings` routing; write-time `toolCalls` cap & `'running'→'error'` persistence + orphan pruning; anchored `stripContextHints` + re-expanding `expandAtMentions` + model-search arrow keys + UTF-8 prompt limit + RelayChat trust-state reset & live merge; MV3 extension exponential backoff + `chrome.alarms` + `AbortSignal.timeout` + `liveControl: false` default + `dom_action` `ok` propagation + password-fill block + query redaction + `<untrusted_browser_data>` framing.
+
 ## Verification
-- Rust unit tests: `cargo test --manifest-path src-tauri/Cargo.toml --lib -- --quiet` → **225 passed; 0 failed** + **`ox-ctx` 3/3** (**228/228**).
-- Frontend unit tests: `npm --prefix frontend-upgrade test` → **291/291 passed**.
+- Rust unit tests: `cargo test --manifest-path src-tauri/Cargo.toml -- --quiet` → **249 passed** (lib) + **`ox-ctx` 3/3** (**252/252**).
+- Clippy: `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings` → **0 warnings**.
+- Frontend unit tests: `npm --prefix frontend-upgrade test` → **295/295 passed**.
+- Extension unit tests: `node --test browser-extension/extension.test.mjs` → **9/9 passed**.
 - Frontend production build: `npm --prefix frontend-upgrade run build` → **passed (`616` modules, `dist/index.html` intact)**.
 - Native binary build: `cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol` → **passed**.
 - Release links: `npm run check:links` consistent at **v0.9.0**.

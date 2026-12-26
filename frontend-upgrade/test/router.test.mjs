@@ -5,32 +5,69 @@ import path from 'node:path';
 
 const mod = await import(pathToFileURL(path.resolve('src/governorEvals.ts')).href);
 
+const sampleRoute = (overrides = {}) => ({
+  id: 'fast-default',
+  provider: 'openrouter',
+  model: 'deepseek/deepseek-chat',
+  tier: 'fast',
+  inputCostPerM: 0.25,
+  outputCostPerM: 0.5,
+  secretName: 'openrouter_key',
+  enabled: true,
+  priority: 1,
+  maxContextTokens: 128000,
+  ...overrides,
+});
+
 test('isRouteConfig accepts valid route config', () => {
-  const cfg = { tier: 'fast', priority: 1, enabled: true, secretName: 'my_key' };
-  assert.equal(mod.isRouteConfig(cfg), true);
+  assert.equal(mod.isRouteConfig(sampleRoute()), true);
+  assert.equal(mod.isRouteConfig(sampleRoute({ secretName: null })), true);
+  assert.equal(mod.isRouteConfig(sampleRoute({ secretName: undefined })), true);
 });
 
 test('isRouteConfig rejects invalid tier', () => {
-  assert.equal(mod.isRouteConfig({ tier: 'bogus', priority: 1, enabled: true }), false);
+  assert.equal(mod.isRouteConfig(sampleRoute({ tier: 'bogus' })), false);
 });
 
 test('isRouteConfig rejects missing fields', () => {
   assert.equal(mod.isRouteConfig({ tier: 'fast' }), false);
   assert.equal(mod.isRouteConfig({ priority: 1, enabled: true }), false);
+  assert.equal(mod.isRouteConfig(sampleRoute({ id: '' })), false);
+  assert.equal(mod.isRouteConfig(sampleRoute({ maxContextTokens: 0 })), false);
+  assert.equal(mod.isRouteConfig(sampleRoute({ inputCostPerM: -1 })), false);
 });
 
-test('isRouterConfig validates routes map', () => {
+test('isRouterConfig validates RouterConfig array schema matching Rust router.rs', () => {
   const cfg = {
-    routes: {
-      fast: { tier: 'fast', priority: 1, enabled: true },
-      balanced: { tier: 'balanced', priority: 2, enabled: true },
-    },
+    version: 1,
+    defaultTier: 'fast',
+    autoEscalateAfterFailures: 2,
+    routes: [
+      sampleRoute(),
+      sampleRoute({ id: 'balanced-default', tier: 'balanced', priority: 2, secretName: null }),
+    ],
   };
   assert.equal(mod.isRouterConfig(cfg), true);
+  assert.equal(mod.isRouterConfig({
+    routes: {
+      fast: { tier: 'fast', priority: 1, enabled: true },
+    },
+  }), false);
 });
 
 test('isRouterConfig rejects invalid route inside', () => {
-  assert.equal(mod.isRouterConfig({ routes: { fast: { tier: 'bogus', priority: 1, enabled: true } } }), false);
+  assert.equal(mod.isRouterConfig({
+    version: 1,
+    defaultTier: 'fast',
+    autoEscalateAfterFailures: 2,
+    routes: [sampleRoute({ tier: 'bogus' })],
+  }), false);
+  assert.equal(mod.isRouterConfig({
+    version: 0,
+    defaultTier: 'fast',
+    autoEscalateAfterFailures: 2,
+    routes: [sampleRoute()],
+  }), false);
 });
 
 test('isRouterSelectResult accepts valid result', () => {
@@ -118,6 +155,12 @@ test('isRunnerRetryPlanResult accepts null escalatedRoute', () => {
 
 test('parseRouterConfig throws on malformed', () => {
   assert.throws(() => mod.parseRouterConfig({ routes: { fast: { tier: 'bogus', priority: 1, enabled: true } } }), /malformed/i);
+  assert.throws(() => mod.parseRouterConfig({
+    version: 1,
+    defaultTier: 'fast',
+    autoEscalateAfterFailures: 2,
+    routes: [sampleRoute({ tier: 'bogus' })],
+  }), /malformed/i);
 });
 
 test('parseRouterSelectResult throws on malformed', () => {

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Icon } from './screens/work-icons';
+import { useVisibilityPoll } from './hooks/useVisibilityPoll';
 import { MiniPipIcon, PanelRightIcon } from './KovaWorkbench';
 import { formatCompactUsage, type WorkbenchWidthMode } from './workbenchLogic';
 import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
@@ -122,8 +123,14 @@ export default function KovaStatusPanel({
   const [statusErr, setStatusErr] = useState('');
   const [loading, setLoading] = useState(available);
 
-  const loadLiveStatus = useCallback(async () => {
-    if (!available) return;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const loadLiveStatus = useCallback(async (): Promise<boolean> => {
+    if (!available) return true;
     const [cacheRes, relayRes, streamRes, skillsRes, mcpRes, bundlesRes, reposRes] = await Promise.allSettled([
       invoke<CacheStats>('ox_cache_stats'),
       invoke<RelayStatus>('relay_status'),
@@ -133,6 +140,7 @@ export default function KovaStatusPanel({
       invoke<Array<{ kind?: string; enabled?: boolean }>>('plugin_bundle_list'),
       invoke<string[]>('harness_trusted_repos_list'),
     ]);
+    if (!mountedRef.current) return true;
     let failures = 0;
     if (cacheRes.status === 'fulfilled') setCache(cacheRes.value); else failures += 1;
     if (relayRes.status === 'fulfilled') setRelay(relayRes.value); else failures += 1;
@@ -158,16 +166,22 @@ export default function KovaStatusPanel({
     } else failures += 1;
     setStatusErr(failures > 0 ? `${failures} status check${failures === 1 ? '' : 's'} unavailable` : '');
     setLoading(false);
+    return failures < 7;
   }, [available]);
+
+  useVisibilityPoll(loadLiveStatus, {
+    intervalMs: 15_000,
+    maxBackoffMs: 120_000,
+    enabled: available,
+    immediate: true,
+  });
 
   useEffect(() => {
     if (!available) return;
-    void loadLiveStatus();
-    const timer = window.setInterval(() => { void loadLiveStatus(); }, 15_000);
-    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, loadLiveStatus);
+    const onReposChanged = () => { void loadLiveStatus(); };
+    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, onReposChanged);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, loadLiveStatus);
+      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, onReposChanged);
     };
   }, [available, loadLiveStatus]);
 

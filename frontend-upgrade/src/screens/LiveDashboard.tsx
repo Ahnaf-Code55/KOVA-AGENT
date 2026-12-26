@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createRequestGate } from '../governorEvals';
+import { useVisibilityPoll } from '../hooks/useVisibilityPoll';
 import {
   parseConflictList,
   parseHandoffList,
@@ -167,33 +168,42 @@ export default function LiveDashboard() {
   }, [available, revision]);
 
   // Poll event_stream_status so an external event_stream_stop immediately surfaces role="alert" (#112).
+  const mountedRef = useRef(true);
   useEffect(() => {
-    if (!available) return;
-    let alive = true;
-    const checkStatus = () => {
-      invoke<unknown>('event_stream_status')
-        .then(statusRaw => {
-          if (!alive) return;
-          const status = parseEventStreamStatus(statusRaw);
-          setSubscribers(status.subscribers);
-          setDroppedEvents(status.droppedEvents);
-          const stopped = !status.running;
-          setStreamStoppedAlert(stopped);
-          if (stopped) {
-            setConnection('Disconnected');
-            setStreamError('The event stream is stopped. Click Retry connection to restart.');
-          }
-        })
-        .catch(() => {
-          if (!alive) return;
-          setStreamStoppedAlert(true);
-          setConnection('Disconnected');
-          setStreamError('Could not reach the local event stream service.');
-        });
-    };
-    const id = window.setInterval(checkStatus, 1000);
-    return () => { alive = false; window.clearInterval(id); };
-  }, [available, streamRevision]);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const checkStreamStatus = useCallback(async (): Promise<boolean> => {
+    try {
+      const statusRaw = await invoke<unknown>('event_stream_status');
+      if (!mountedRef.current) return true;
+      const status = parseEventStreamStatus(statusRaw);
+      setSubscribers(status.subscribers);
+      setDroppedEvents(status.droppedEvents);
+      const stopped = !status.running;
+      setStreamStoppedAlert(stopped);
+      if (stopped) {
+        setConnection('Disconnected');
+        setStreamError('The event stream is stopped. Click Retry connection to restart.');
+        return false;
+      }
+      return true;
+    } catch {
+      if (!mountedRef.current) return false;
+      setStreamStoppedAlert(true);
+      setConnection('Disconnected');
+      setStreamError('Could not reach the local event stream service.');
+      return false;
+    }
+  }, []);
+
+  useVisibilityPoll(checkStreamStatus, {
+    intervalMs: 1000,
+    maxBackoffMs: 16_000,
+    enabled: available,
+    immediate: false,
+  });
 
   // Load usage breakdown for the Token & Cost Flamegraph (#101).
   useEffect(() => {

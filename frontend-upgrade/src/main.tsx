@@ -3,8 +3,6 @@ import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
 import { SplashFeather } from './components/SplashFeather';
-import { HomeSnow } from './components/HomeSnow';
-import { PromptSnowToy } from './components/PromptSnowToy';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -19,6 +17,7 @@ import Settings from './screens/Settings';
 import ContextExplorer from './screens/ContextExplorer';
 import Terminal from './screens/Terminal';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import './tokens.css';
 import './style.css';
@@ -36,8 +35,9 @@ import FloatingAgent from './FloatingAgent';
 import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
+import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
 import { loadChatSessions, prependChatSession, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
-import { deleteSessionTurns } from './sessionTurns';
+import { deleteSessionTurns, pruneOrphanedSessionTurns } from './sessionTurns';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
@@ -146,7 +146,7 @@ function App() {
     if (modeForSection(section) === nextMode) return;
     setSection(nextMode === 'chat' ? lastChatSection : lastWorkspaceSection);
   }
-  function openSettingsSection(settingsSection: 'general' | 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
+  function openSettingsSection(settingsSection: 'general' | 'models' | 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
     if (section !== 'Workspace settings') setLastSection(section);
     window.history.replaceState(null, '', formatSettingsHash(settingsSection));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -158,11 +158,17 @@ function App() {
   const [homeRunBusy,setHomeRunBusy] = useState(false);
   const [homeHasTurns,setHomeHasTurns] = useState(false);
   const [homeStopSignal,setHomeStopSignal] = useState(0);
+  const [homeCompactSignal,setHomeCompactSignal] = useState(0);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
-  const [homeModel,setHomeModel] = useState('OpenRouter API · Claude Sonnet 4');
-  const [homeProviderId,setHomeProviderId] = useState('claude-sub');
-  const [homeEngineProviderId,setHomeEngineProviderId] = useState('openrouter-api');
-  const [homeEngineModel,setHomeEngineModel] = useState('anthropic/claude-sonnet-4');
+  const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? DEFAULT_LAST_MODEL);
+  const [homeModel,setHomeModel] = useState(() => savedModel.label);
+  const [homeProviderId,setHomeProviderId] = useState<string>(() => savedModel.cliProviderId ?? 'claude-sub');
+  const [homeEngineProviderId,setHomeEngineProviderId] = useState(() => savedModel.engineProviderId);
+  const [homeEngineModel,setHomeEngineModel] = useState(() => savedModel.engineModel);
+  function persistLastModel(next: LastModelSelection) {
+    setSavedModel(next);
+    saveLastModel(next);
+  }
   const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>('engine');
   const [homePermissionMode,setHomePermissionMode] = useState<'manual'|'ask'|'accept_edits'|'bypass'>('ask');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
@@ -196,7 +202,9 @@ function App() {
   const [activeKitId,setActiveKitId] = useState<string | null>(null);
   const [relayRooms,setRelayRooms] = useState<string[]>([]);
   useEffect(() => {
-    setChatSessions(loadChatSessions(sessionScope));
+    const loadedSessions = loadChatSessions(sessionScope);
+    setChatSessions(loadedSessions);
+    pruneOrphanedSessionTurns(sessionScope, loadedSessions.map(s => s.id));
     try {
       const raw = safeGetItem(`kova-pinned-sessions:${sessionScope}`);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -266,11 +274,16 @@ function App() {
     return () => { active = false; };
   }, [available, workspaceId]);
   function startChatSession(message: string) {
-    const added = prependChatSession(chatSessions, message);
-    if (!added) return;
-    setChatSessions(added.sessions);
-    setActiveSessionId(added.created.id);
-    saveChatSessions(sessionScope, added.sessions);
+    if (!message.trim()) return;
+    const hasActive = Boolean(activeSessionId && chatSessions.some(s => s.id === activeSessionId));
+    if (!hasActive) {
+      const added = prependChatSession(chatSessions, message);
+      if (!added) return;
+      setChatSessions(added.sessions);
+      setActiveSessionId(added.created.id);
+      saveChatSessions(sessionScope, added.sessions);
+      pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
+    }
     setHomeRunPrompt(message);
   }
   function openChatSession(item: ChatSessionItem) {
@@ -377,6 +390,23 @@ function App() {
       mq.removeEventListener('change', onSchemeChange);
     };
   }, []);
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    let unsub: (() => void) | null = null;
+    void listen<{ url?: string }>('kova:browser-open', () => {
+      setWorkbenchOpen(true);
+      setWorkbenchView('browser');
+      setSection('KOVA Agent');
+    }).then(fn => {
+      if (!alive) fn();
+      else unsub = fn;
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [available]);
   useEffect(() => {
     if (section !== 'Workspace settings' && parseSettingsSectionFromHash(window.location.hash)) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -723,7 +753,6 @@ function App() {
       <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => navigateSection('Tasks')} /></div>
     </div>
     {section==='KOVA Agent' && <main className="agent-home chat-home">
-      {capabilities.homeSnow && <HomeSnow dimmed={homeHasTurns} />}
       <KovaStatusPanel
         workspace={workspace}
         draft={homeDraft}
@@ -731,7 +760,12 @@ function App() {
         runMode={homeRunMode}
         cliProviderId={homeProviderId}
         onRunModeChange={setHomeRunMode}
-        onCliProviderChange={setHomeProviderId}
+        onCliProviderChange={id => {
+          setHomeProviderId(id);
+          if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(id)) {
+            persistLastModel({ ...savedModel, cliProviderId: id as CliProviderId });
+          }
+        }}
         tasks={previewTasks}
         workbenchOpen={workbenchOpen}
         workbenchWidth={workbenchWidth}
@@ -771,10 +805,12 @@ function App() {
           pendingPrompt={homeRunPrompt}
           resetKey={sessionResetTick}
           onClearPending={() => setHomeRunPrompt('')}
-          onOpenSettings={() => openSettingsSection('repos')}
+          onOpenSettings={target => openSettingsSection(target ?? 'repos')}
+          onOpenConnectors={() => navigateSection('Connectors')}
           onBusyChange={setHomeRunBusy}
           onActiveChange={setHomeHasTurns}
           stopSignal={homeStopSignal}
+          compactSignal={homeCompactSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}
           kitsEnabled={capabilities.kits}
           onOpenKit={kit => {
@@ -789,12 +825,12 @@ function App() {
               setChatSessions(added.sessions);
               setActiveSessionId(added.created.id);
               saveChatSessions(sessionScope, added.sessions);
+              pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
             }
             setHomeDraft(prompt);
           }}
           onRevertPrompt={prompt => setHomeDraft(prompt)}
         />
-        {!homeHasTurns && capabilities.homeSnow && <PromptSnowToy />}
         <HomeComposer
           draft={homeDraft}
           setDraft={setHomeDraft}
@@ -802,6 +838,9 @@ function App() {
           onHideBot={()=>changeBot(false)}
           onModelChange={setHomeModel}
           onProviderChange={setHomeProviderId}
+          defaultModelKey={savedModel.modelKey}
+          savedModel={savedModel}
+          onPersistModel={persistLastModel}
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
           onOpenRepos={() => openSettingsSection('repos')}
@@ -817,7 +856,15 @@ function App() {
           workspaceId={workspaceId}
           onOpenWorkbench={tab => { setWorkbenchOpen(true); setWorkbenchView(tab); }}
           onNewSession={() => { setActiveSessionId(null); setHomeDraft(''); setSessionResetTick(t => t + 1); }}
-          onClearSession={() => { setHomeDraft(''); setSessionResetTick(t => t + 1); }}
+          onClearSession={() => {
+            if (activeSessionId) {
+              deleteSessionTurns(sessionScope, activeSessionId);
+            }
+            setActiveSessionId(null);
+            setHomeDraft('');
+            setSessionResetTick(t => t + 1);
+          }}
+          onCompactSession={() => setHomeCompactSignal(s => s + 1)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
         />

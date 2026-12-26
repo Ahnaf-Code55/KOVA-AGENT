@@ -29,8 +29,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use tauri::State;
 
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -56,6 +57,61 @@ pub fn bind_prompt_with_extensions(
 }
 const MAX_STORED_RUNS: usize = 16;
 const HTTP_TIMEOUT_SECS: u64 = 120;
+const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct ReaderSignal {
+    done: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl ReaderSignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            done: Mutex::new(false),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn mark_done(&self) {
+        if let Ok(mut g) = self.done.lock() {
+            *g = true;
+            self.cv.notify_all();
+        }
+    }
+
+    fn wait_timeout(&self, timeout: Duration) -> bool {
+        let Ok(mut g) = self.done.lock() else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + timeout;
+        while !*g {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let Ok((next, _)) = self.cv.wait_timeout(g, deadline - now) else {
+                return false;
+            };
+            g = next;
+        }
+        true
+    }
+}
+
+struct DoneGuard(Arc<ReaderSignal>);
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        self.0.mark_done();
+    }
+}
+
+fn join_reader_bounded(pair: Option<(JoinHandle<()>, Arc<ReaderSignal>)>, timeout: Duration) {
+    if let Some((handle, sig)) = pair {
+        if sig.wait_timeout(timeout) {
+            let _ = handle.join();
+        }
+    }
+}
 
 static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -393,10 +449,65 @@ pub fn build_http_request(
     })
 }
 
+pub fn should_trip_direct_breaker(err: &str) -> bool {
+    let lower = err.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const CLIENT_STATUS_CODES: &[&str] = &["400", "401", "403", "404", "405", "413", "415", "422"];
+    let bytes = lower.as_bytes();
+    for code in CLIENT_STATUS_CODES {
+        let cb = code.as_bytes();
+        let mut idx = 0usize;
+        while idx + cb.len() <= bytes.len() {
+            if &bytes[idx..idx + cb.len()] == cb {
+                let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+                let next_ok =
+                    idx + cb.len() == bytes.len() || !bytes[idx + cb.len()].is_ascii_alphanumeric();
+                if prev_ok && next_ok {
+                    return false;
+                }
+            }
+            idx += 1;
+        }
+    }
+    const NON_TRIP_SUBSTRINGS: &[&str] = &[
+        "missing vault api key",
+        "invalid api key",
+        "incorrect api key",
+        "authentication failed",
+        "authentication_error",
+        "unauthorized",
+        "forbidden",
+        "bad request",
+        "invalid_request_error",
+        "invalid gemini model",
+        "invalid model",
+        "model not found",
+        "not_found_error",
+        "payload too large",
+        "unsupported media type",
+        "unprocessable",
+        "failed starting https client",
+        "failed writing request config",
+        "failed creating temp",
+        "temp body",
+        "private temp",
+        "prompt must be non-empty",
+        "request value contains invalid",
+        "returned an empty response",
+        "unsupported direct api provider",
+    ];
+    !NON_TRIP_SUBSTRINGS.iter().any(|pat| lower.contains(pat))
+}
+
 pub fn build_curl_config(plan: &HttpRequestPlan, timeout_secs: u64) -> Result<String, String> {
     let mut cfg = String::new();
     cfg.push_str("silent\nshow-error\nno-buffer\nfail-with-body\n");
     cfg.push_str(&format!("max-time = {timeout_secs}\n"));
+    cfg.push_str("connect-timeout = 10\n");
+    cfg.push_str("speed-limit = 1\n");
+    cfg.push_str("speed-time = 20\n");
     cfg.push_str("max-redirs = 0\n");
     if plan.is_loopback_http {
         cfg.push_str("proto = \"=http\"\n");
@@ -422,6 +533,27 @@ pub struct ParsedSseChunk {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub done: bool,
+    pub error: Option<String>,
+}
+
+fn extract_json_error_text(val: &Value) -> Option<String> {
+    let err_field = val.get("error").filter(|v| !v.is_null());
+    let is_error_type = val.get("type").and_then(Value::as_str) == Some("error");
+    if err_field.is_none() && !is_error_type {
+        return None;
+    }
+    let extracted = err_field
+        .and_then(|e| {
+            e.get("message")
+                .and_then(Value::as_str)
+                .or_else(|| e.as_str())
+        })
+        .or_else(|| val.get("message").and_then(Value::as_str))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| err_field.map(|e| e.to_string()))
+        .unwrap_or_else(|| "Direct API stream returned an error".to_string());
+    Some(extracted.chars().take(400).collect())
 }
 
 /// Parses a single SSE `data: ...` payload across Anthropic, OpenAI-compatible, and Gemini.
@@ -440,6 +572,14 @@ pub fn parse_sse_data_line(protocol: ApiProtocol, line: &str) -> ParsedSseChunk 
     let Ok(val) = serde_json::from_str::<Value>(payload) else {
         return ParsedSseChunk::default();
     };
+
+    if let Some(err_msg) = extract_json_error_text(&val) {
+        return ParsedSseChunk {
+            done: true,
+            error: Some(err_msg),
+            ..ParsedSseChunk::default()
+        };
+    }
 
     let mut out = ParsedSseChunk::default();
     match protocol {
@@ -606,9 +746,10 @@ fn start_direct_api_run(
         ));
     }
 
-    // Governor budget guard (conservative estimate before dispatch).
+    // Governor budget guard (conservative estimate matching requested effort).
     let est_in = (prompt.len() / 4).max(1);
-    let est_cost = estimate_cost_usd(&route, est_in, 512);
+    let est_out = max_tokens_for_effort(effort.as_deref()) as usize;
+    let est_cost = estimate_cost_usd(&route, est_in, est_out);
     if let Ok(budget) = harness_budget_check(1, 0.0, est_cost) {
         if !budget.allowed {
             return Err(format!("Budget exceeded: {}", budget.reason));
@@ -673,17 +814,21 @@ fn start_direct_api_run(
     let buf_out = Arc::clone(&buf);
     let buf_err = Arc::clone(&buf);
     let err_acc = Arc::new(Mutex::new(String::new()));
-    let err_acc_w = Arc::clone(&err_acc);
 
-    if let Some(se) = stderr {
-        thread::spawn(move || {
+    let err_reader = stderr.map(|se| {
+        let sig = ReaderSignal::new();
+        let sig_w = Arc::clone(&sig);
+        let err_acc_w = Arc::clone(&err_acc);
+        let handle = thread::spawn(move || {
+            let _done = DoneGuard(sig_w);
             let mut raw = Vec::new();
             let _ = se.take(16 * 1024).read_to_end(&mut raw);
             if let Ok(mut guard) = err_acc_w.lock() {
                 *guard = String::from_utf8_lossy(&raw).trim().to_string();
             }
         });
-    }
+        (handle, sig)
+    });
 
     let child_wait = Arc::clone(&child_arc);
     let cancelled_w = Arc::clone(&cancelled);
@@ -694,6 +839,7 @@ fn start_direct_api_run(
         let mut saw_usage = false;
         let mut non_sse_buf = String::new();
         let mut saw_delta = false;
+        let mut sse_error: Option<String> = None;
         if let Some(so) = stdout {
             let reader = BufReader::new(so);
             for line_res in reader.lines() {
@@ -714,6 +860,10 @@ fn start_direct_api_run(
                     continue;
                 }
                 let parsed = parse_sse_data_line(protocol, &line);
+                if let Some(err_msg) = parsed.error {
+                    sse_error = Some(err_msg);
+                    break;
+                }
                 if let Some(i) = parsed.input_tokens {
                     in_tok = i;
                     saw_usage = true;
@@ -740,19 +890,35 @@ fn start_direct_api_run(
             .and_then(|mut guard| guard.take())
             .and_then(|mut c| c.wait().ok())
             .and_then(|st| st.code());
+        join_reader_bounded(err_reader, PIPE_JOIN_TIMEOUT);
 
         let was_cancelled = cancelled_w.load(Ordering::Relaxed);
         let stderr_raw = err_acc.lock().map(|s| s.clone()).unwrap_or_default();
-        let err_raw = if code != Some(0) && !saw_delta {
-            extract_http_error_message(&non_sse_buf).unwrap_or(stderr_raw)
+        let err_raw = if let Some(ref e) = sse_error {
+            e.clone()
+        } else if code != Some(0) && !saw_delta {
+            extract_http_error_message(&non_sse_buf).unwrap_or_else(|| stderr_raw.clone())
+        } else if code == Some(0) && !saw_delta {
+            extract_http_error_message(&non_sse_buf).unwrap_or_default()
         } else {
-            stderr_raw
+            stderr_raw.clone()
         };
-        let ok = !was_cancelled && code == Some(0);
+        let ok = !was_cancelled && code == Some(0) && sse_error.is_none() && saw_delta;
         let latency_ms = started.elapsed().as_millis() as u64;
         let _ = record_route_outcome_internal(&route_for_thread.id, ok, latency_ms);
         if !was_cancelled {
-            let _ = record_breaker_internal(&route_for_thread.provider, ok, Some(3), Some(120_000));
+            if ok {
+                let _ = record_breaker_internal(&route_for_thread.provider, true, Some(3), Some(120_000));
+            } else {
+                let breaker_ctx = if code == Some(28) {
+                    "Direct API request timed out".to_string()
+                } else {
+                    format!("{err_raw}\n{stderr_raw}")
+                };
+                if should_trip_direct_breaker(&breaker_ctx) {
+                    let _ = record_breaker_internal(&route_for_thread.provider, false, Some(3), Some(120_000));
+                }
+            }
         }
 
         if let Ok(mut b) = buf_err.lock() {
@@ -835,9 +1001,12 @@ fn start_cli_run(
         );
     }
 
-    if let Some(so) = stdout {
+    let out_reader = stdout.map(|so| {
         let b = Arc::clone(&buf);
-        thread::spawn(move || {
+        let sig = ReaderSignal::new();
+        let sig_w = Arc::clone(&sig);
+        let handle = thread::spawn(move || {
+            let _done = DoneGuard(sig_w);
             let mut reader = so;
             let mut chunk = [0u8; 4096];
             loop {
@@ -851,10 +1020,14 @@ fn start_cli_run(
                 }
             }
         });
-    }
-    if let Some(se) = stderr {
+        (handle, sig)
+    });
+    let err_reader = stderr.map(|se| {
         let b = Arc::clone(&buf);
-        thread::spawn(move || {
+        let sig = ReaderSignal::new();
+        let sig_w = Arc::clone(&sig);
+        let handle = thread::spawn(move || {
+            let _done = DoneGuard(sig_w);
             let mut reader = se;
             let mut chunk = [0u8; 4096];
             loop {
@@ -868,7 +1041,8 @@ fn start_cli_run(
                 }
             }
         });
-    }
+        (handle, sig)
+    });
 
     let wait_buf = Arc::clone(&buf);
     let wait_child = Arc::clone(&child_arc);
@@ -880,6 +1054,8 @@ fn start_cli_run(
             .and_then(|mut guard| guard.take())
             .and_then(|mut c| c.wait().ok())
             .and_then(|st| st.code());
+        join_reader_bounded(out_reader, PIPE_JOIN_TIMEOUT);
+        join_reader_bounded(err_reader, PIPE_JOIN_TIMEOUT);
         if let Ok(mut guard) = wait_buf.lock() {
             guard.exit_code = code;
             guard.done = true;
@@ -975,6 +1151,12 @@ fn finalize_direct_run_buffer(
     }
     if was_cancelled {
         b.status = AgentRunStatus::Cancelled;
+    } else if code == Some(0) && !err_raw.trim().is_empty() {
+        b.status = AgentRunStatus::Failed;
+        b.error = Some(redact_secret(err_raw.trim(), secret));
+    } else if code == Some(0) && b.output.is_empty() {
+        b.status = AgentRunStatus::Failed;
+        b.error = Some("Direct API returned an empty response".into());
     } else if code == Some(0) {
         b.status = AgentRunStatus::Completed;
     } else {
@@ -1131,9 +1313,99 @@ mod tests {
         assert!(cfg.contains("tlsv1.2"));
         assert!(cfg.contains("max-redirs = 0"));
         assert!(cfg.contains("max-time = 30"));
+        assert!(cfg.contains("connect-timeout = 10"));
+        assert!(cfg.contains("speed-limit = 1"));
+        assert!(cfg.contains("speed-time = 20"));
 
         let bad_plan = build_http_request(&sample_route("anthropic", "claude-sonnet-4"), "hi", None, Some("abc\r\nX-Evil: 1")).unwrap();
         assert!(build_curl_config(&bad_plan, 30).is_err());
+    }
+
+    #[test]
+    fn direct_breaker_filter_skips_client_and_local_errors() {
+        for non_trip in [
+            "",
+            "curl: (22) The requested URL returned error: 400",
+            "HTTP 401 Unauthorized",
+            "403 Forbidden",
+            "404 model not found",
+            "HTTP 405 Method Not Allowed",
+            "413 Payload Too Large",
+            "415 Unsupported Media Type",
+            "422 Unprocessable Entity",
+            "Missing Vault API key for Anthropic route.",
+            "Invalid Gemini model name",
+            "Failed starting HTTPS client (curl): not found",
+            "Failed writing request config: broken pipe",
+            "Direct API returned an empty response",
+        ] {
+            assert!(!should_trip_direct_breaker(non_trip), "must not trip breaker: {non_trip:?}");
+        }
+        for trip in [
+            "curl: (28) timeout",
+            "Direct API request timed out",
+            "HTTP 429 rate limit exceeded",
+            "HTTP 500 Internal Server Error",
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            "curl: (56) Recv failure: Connection reset by peer",
+            "error on port 4040 upstream unreachable",
+        ] {
+            assert!(should_trip_direct_breaker(trip), "must trip breaker: {trip:?}");
+        }
+    }
+
+    #[test]
+    fn sse_parser_and_finalizer_handle_error_and_empty_200() {
+        let oai_err = parse_sse_data_line(
+            ApiProtocol::OpenAiCompat,
+            r#"data: {"error":{"message":"rate limit reached"}}"#,
+        );
+        assert!(oai_err.done);
+        assert_eq!(oai_err.error.as_deref(), Some("rate limit reached"));
+
+        let anth_err = parse_sse_data_line(
+            ApiProtocol::Anthropic,
+            r#"data: {"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}"#,
+        );
+        assert!(anth_err.done);
+        assert_eq!(anth_err.error.as_deref(), Some("overloaded"));
+
+        let mut empty_200 = RunBuffer {
+            output: String::new(),
+            status: AgentRunStatus::Running,
+            usage: None,
+            done: false,
+            exit_code: None,
+            error: None,
+        };
+        finalize_direct_run_buffer(&mut empty_200, false, Some(0), "", None, None);
+        assert_eq!(empty_200.status, AgentRunStatus::Failed);
+        assert_eq!(empty_200.error.as_deref(), Some("Direct API returned an empty response"));
+
+        let mut err_200 = RunBuffer {
+            output: "partial".into(),
+            status: AgentRunStatus::Running,
+            usage: None,
+            done: false,
+            exit_code: None,
+            error: None,
+        };
+        finalize_direct_run_buffer(&mut err_200, false, Some(0), "bad key sk-secret", Some("sk-secret"), None);
+        assert_eq!(err_200.status, AgentRunStatus::Failed);
+        assert_eq!(err_200.error.as_deref(), Some("bad key [REDACTED]"));
+
+        let mut ok_200 = RunBuffer {
+            output: "hello".into(),
+            status: AgentRunStatus::Running,
+            usage: None,
+            done: false,
+            exit_code: None,
+            error: None,
+        };
+        finalize_direct_run_buffer(&mut ok_200, false, Some(0), "", None, None);
+        assert_eq!(ok_200.status, AgentRunStatus::Completed);
+        assert_eq!(ok_200.error, None);
     }
 
     #[test]

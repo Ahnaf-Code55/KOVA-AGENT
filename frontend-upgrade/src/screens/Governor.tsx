@@ -60,6 +60,9 @@ import './ops.css';
 import './ops-v1.css';
 import './page2.css';
 
+const LOOP_HISTORY_CAP = 50;
+const SCHEDULE_PREVIEW_DEBOUNCE_MS = 200;
+
 export default function Governor() {
   const available = isTauri();
   const [breakers, setBreakers] = useState<AgentBreaker[]>([]);
@@ -148,7 +151,7 @@ export default function Governor() {
   const [routerError, setRouterError] = useState('');
   const [savingRouter, setSavingRouter] = useState(false);
   const [routerEditMode, setRouterEditMode] = useState(false);
-  const [editedRoutes, setEditedRoutes] = useState<Record<string, RouteConfig>>({});
+  const [editedRoutes, setEditedRoutes] = useState<RouteConfig[]>([]);
   const [vaultNames, setVaultNames] = useState<string[] | null>(null);
   const [vaultError, setVaultError] = useState(false);
   const vaultGate = useRef(createRequestGate());
@@ -181,6 +184,9 @@ export default function Governor() {
   const budgetCheckGate = useRef(createRequestGate());
   const reflectionsGate = useRef(createRequestGate());
   const routerGate = useRef(createRequestGate());
+  const routinesGate = useRef(createRequestGate());
+  const schedulePreviewGate = useRef(createRequestGate());
+  const schedulePreviewTimer = useRef<number | null>(null);
 
   function clearBudgetCheck() {
     budgetCheckGate.current.invalidate();
@@ -246,7 +252,7 @@ export default function Governor() {
       if (!routerGate.current.isCurrent(token)) return;
       if (!isRouterConfig(res)) throw new Error('Malformed router config response.');
       setRouterConfig(res);
-      setEditedRoutes({ ...res.routes });
+      setEditedRoutes(res.routes.map(r => ({ ...r })));
     } catch (reason) {
       if (!routerGate.current.isCurrent(token)) return;
       setRouterError(String(reason));
@@ -279,6 +285,27 @@ export default function Governor() {
     }
   }, [available]);
 
+  const loadRoutines = useCallback(async () => {
+    if (!available) return;
+    const token = routinesGate.current.next();
+    setRoutineLoading(true);
+    setRoutineError('');
+    try {
+      const [listRaw, dueRaw] = await Promise.all([
+        invoke<unknown>('scheduler_list'),
+        invoke<unknown>('scheduler_due_missions', { nowMs: Date.now(), advance: false }),
+      ]);
+      if (!routinesGate.current.isCurrent(token)) return;
+      setRoutines(parseScheduledMissionList(listRaw));
+      setDueCount(parseScheduledMissionList(dueRaw).length);
+    } catch (reason) {
+      if (!routinesGate.current.isCurrent(token)) return;
+      setRoutineError(String(reason));
+    } finally {
+      if (routinesGate.current.isCurrent(token)) setRoutineLoading(false);
+    }
+  }, [available]);
+
   useEffect(() => {
     if (!available) return;
     void loadBreakers();
@@ -286,6 +313,7 @@ export default function Governor() {
     void loadBudget();
     void loadRouterConfig();
     void loadReflections('', '');
+    void loadRoutines();
     return () => {
       breakersGate.current.invalidate();
       clisGate.current.invalidate();
@@ -293,8 +321,14 @@ export default function Governor() {
       budgetCheckGate.current.invalidate();
       reflectionsGate.current.invalidate();
       routerGate.current.invalidate();
+      routinesGate.current.invalidate();
+      schedulePreviewGate.current.invalidate();
+      if (schedulePreviewTimer.current !== null) {
+        window.clearTimeout(schedulePreviewTimer.current);
+        schedulePreviewTimer.current = null;
+      }
     };
-  }, [available, loadBreakers, loadClis, loadBudget, loadRouterConfig, loadReflections]);
+  }, [available, loadBreakers, loadClis, loadBudget, loadRouterConfig, loadReflections, loadRoutines]);
 
   const loadVaultNames = useCallback(async () => {
     const token = vaultGate.current.next();
@@ -314,7 +348,7 @@ export default function Governor() {
     return () => vaultGate.current.invalidate();
   }, [available, routerEditMode, loadVaultNames]);
 
-  const referencesReady = vaultNames !== null && Object.values(editedRoutes)
+  const referencesReady = vaultNames !== null && editedRoutes
     .every(route => !route.secretName || vaultNames.includes(route.secretName));
 
   async function refreshAll() {
@@ -328,6 +362,7 @@ export default function Governor() {
         loadBudget(),
         loadRouterConfig(),
         loadReflections(searchQuery, searchDomain),
+        loadRoutines(),
       ]);
     } finally {
       setRefreshing(false);
@@ -444,15 +479,24 @@ export default function Governor() {
   /* ---------- Smart Model Router handlers ---------- */
 
   async function saveRouterConfig() {
-    if (!available || savingRouter || !referencesReady) return;
+    if (!available || !routerConfig || savingRouter || !referencesReady) return;
     setSavingRouter(true);
     setRouterError('');
     try {
-      const res = await invoke<unknown>('router_config_write', { routes: editedRoutes });
+      const config: RouterConfig = {
+        version: routerConfig.version,
+        defaultTier: routerConfig.defaultTier,
+        autoEscalateAfterFailures: routerConfig.autoEscalateAfterFailures,
+        routes: editedRoutes.map(r => ({
+          ...r,
+          secretName: r.secretName?.trim() ? r.secretName.trim() : null,
+        })),
+      };
+      const res = await invoke<unknown>('router_config_write', { config });
       if (!isRouterConfig(res)) throw new Error('Malformed router config write response.');
       setRouterConfig(res);
       setRouterEditMode(false);
-      setEditedRoutes({ ...res.routes });
+      setEditedRoutes(res.routes.map(r => ({ ...r })));
       setRouterMessage('Route config saved.');
     } catch (reason) {
       setRouterError(String(reason));
@@ -576,12 +620,12 @@ export default function Governor() {
       });
       if (generation !== loopGeneration.current) return;
       const step = parseRetryStepResult(raw);
-      setLoopHistory(cur => [...cur, { ...step, reportedCostUsd, repoCwd }]);
+      setLoopHistory(cur => [...cur, { ...step, reportedCostUsd, repoCwd }].slice(-LOOP_HISTORY_CAP));
       setLoopMessage(`Attempt ${step.attempt}/${step.maxAttempts}: ${step.status} — ${step.reason}`);
     } catch (reason) {
       if (generation === loopGeneration.current) setLoopError(String(reason));
     } finally {
-      setLoopRunning(false);
+      if (generation === loopGeneration.current) setLoopRunning(false);
     }
   }
 
@@ -597,39 +641,43 @@ export default function Governor() {
     }
   }
 
-  async function loadRoutines() {
-    if (!available) return;
-    setRoutineLoading(true);
-    setRoutineError('');
-    try {
-      const [listRaw, dueRaw] = await Promise.all([
-        invoke<unknown>('scheduler_list'),
-        invoke<unknown>('scheduler_due_missions', { nowMs: Date.now(), advance: false }),
-      ]);
-      setRoutines(parseScheduledMissionList(listRaw));
-      setDueCount(parseScheduledMissionList(dueRaw).length);
-    } catch (reason) {
-      setRoutineError(String(reason));
-    } finally {
-      setRoutineLoading(false);
+  function clearSchedulePreview() {
+    if (schedulePreviewTimer.current !== null) {
+      window.clearTimeout(schedulePreviewTimer.current);
+      schedulePreviewTimer.current = null;
     }
+    schedulePreviewGate.current.invalidate();
+    setRoutinePreview(null);
+    setRoutinePreviewErr('');
   }
 
-  async function previewSchedule(expr: string) {
+  function previewSchedule(expr: string) {
     setRoutineExpr(expr);
-    if (!available || !expr.trim()) {
+    if (schedulePreviewTimer.current !== null) {
+      window.clearTimeout(schedulePreviewTimer.current);
+      schedulePreviewTimer.current = null;
+    }
+    const token = schedulePreviewGate.current.next();
+    const trimmed = expr.trim();
+    if (!available || !trimmed) {
       setRoutinePreview(null);
       setRoutinePreviewErr('');
       return;
     }
-    try {
-      const parsed = parseParsedSchedule(await invoke<unknown>('scheduler_parse', { expression: expr.trim() }));
-      setRoutinePreview(parsed);
-      setRoutinePreviewErr('');
-    } catch (reason) {
-      setRoutinePreview(null);
-      setRoutinePreviewErr(String(reason));
-    }
+    schedulePreviewTimer.current = window.setTimeout(() => {
+      schedulePreviewTimer.current = null;
+      void invoke<unknown>('scheduler_parse', { expression: trimmed })
+        .then(raw => {
+          if (!schedulePreviewGate.current.isCurrent(token)) return;
+          setRoutinePreview(parseParsedSchedule(raw));
+          setRoutinePreviewErr('');
+        })
+        .catch(reason => {
+          if (!schedulePreviewGate.current.isCurrent(token)) return;
+          setRoutinePreview(null);
+          setRoutinePreviewErr(String(reason));
+        });
+    }, SCHEDULE_PREVIEW_DEBOUNCE_MS);
   }
 
   async function saveRoutine(event: FormEvent<HTMLFormElement>) {
@@ -667,7 +715,7 @@ export default function Governor() {
       setRoutineName('');
       setRoutinePrompt('');
       setRoutineExpr('');
-      setRoutinePreview(null);
+      clearSchedulePreview();
       await loadRoutines();
     } catch (reason) {
       setRoutineError(String(reason));
@@ -699,7 +747,7 @@ export default function Governor() {
         setRoutineName('');
         setRoutinePrompt('');
         setRoutineExpr('');
-        setRoutinePreview(null);
+        clearSchedulePreview();
       }
       setRoutineNotice(`Deleted routine '${id}'.`);
     } catch (reason) {
@@ -861,7 +909,7 @@ export default function Governor() {
       <section className="kova-ops-panel" aria-labelledby="gov-router-heading">
         <div className="kova-ops-head">
           <h2 id="gov-router-heading">Smart Model Router</h2>
-          <span className="kova-ops-meta">{routerConfig ? Object.keys(routerConfig.routes).length : 0} routes</span>
+          <span className="kova-ops-meta">{routerConfig ? routerConfig.routes.length : 0} routes</span>
         </div>
         {routerError && <div className="ops-alert" role="alert">
           <span>{routerError}</span>
@@ -875,12 +923,13 @@ export default function Governor() {
             <div className="kova-ops-table-wrap">
               <table>
                 <thead>
-                  <tr><th>Route</th><th>Tier</th><th>Priority</th><th>Enabled</th><th>Vault secretName</th></tr>
+                  <tr><th>Route</th><th>Provider / model</th><th>Tier</th><th>Priority</th><th>Enabled</th><th>Vault secretName</th></tr>
                 </thead>
                 <tbody>
-                  {Object.entries(routerConfig.routes).map(([name, cfg]) => (
-                    <tr key={name}>
-                      <td>{name}</td>
+                  {routerConfig.routes.map(cfg => (
+                    <tr key={cfg.id}>
+                      <td>{cfg.id}</td>
+                      <td>{cfg.provider} / {cfg.model}</td>
                       <td>{cfg.tier}</td>
                       <td>{cfg.priority}</td>
                       <td>{cfg.enabled ? 'Yes' : 'No'}</td>
@@ -897,7 +946,7 @@ export default function Governor() {
               <button type="button" className="ops-btn" disabled={savingRouter || !routerEditMode || !referencesReady} onClick={() => void saveRouterConfig()}>
                 {savingRouter ? 'Saving…' : 'Save routes'}
               </button>
-              <button type="button" className="ops-btn ops-btn--ghost" disabled={!routerEditMode} onClick={() => { setRouterEditMode(false); setEditedRoutes({ ...routerConfig!.routes }); }}>
+              <button type="button" className="ops-btn ops-btn--ghost" disabled={!routerEditMode} onClick={() => { setRouterEditMode(false); setEditedRoutes(routerConfig.routes.map(r => ({ ...r }))); }}>
                 Cancel
               </button>
             </div>
@@ -905,27 +954,27 @@ export default function Governor() {
               <div className="kova-ops-form">
                 {vaultError && <p role="alert">Could not load vault references. <button type="button" onClick={() => void loadVaultNames()}>Retry</button></p>}
                 {vaultNames === null && !vaultError && <p role="status">Loading vault references…</p>}
-                {Object.entries(editedRoutes).map(([name, cfg]) => (
-                  <div key={name} className="kova-ops-fields">
+                {editedRoutes.map(cfg => (
+                  <div key={cfg.id} className="kova-ops-fields">
                     <div className="kova-ops-field">
-                      <label>{name} tier</label>
-                      <select value={cfg.tier} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], tier: e.target.value as RouteTier } }))}>
+                      <label>{cfg.id} tier</label>
+                      <select value={cfg.tier} onChange={e => setEditedRoutes(rs => rs.map(r => r.id === cfg.id ? { ...r, tier: e.target.value as RouteTier } : r))}>
                         {routeTiers.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
                       </select>
                     </div>
                     <div className="kova-ops-field">
-                      <label>{name} priority</label>
-                      <input type="number" min={0} value={cfg.priority} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], priority: Number(e.target.value) || 0 } }))} />
+                      <label>{cfg.id} priority</label>
+                      <input type="number" min={0} value={cfg.priority} onChange={e => setEditedRoutes(rs => rs.map(r => r.id === cfg.id ? { ...r, priority: Math.max(0, Number(e.target.value) || 0) } : r))} />
                     </div>
                     <div className="kova-ops-field">
-                      <label>{name} enabled</label>
-                      <input type="checkbox" checked={cfg.enabled} onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], enabled: e.target.checked } }))} />
+                      <label>{cfg.id} enabled</label>
+                      <input type="checkbox" checked={cfg.enabled} onChange={e => setEditedRoutes(rs => rs.map(r => r.id === cfg.id ? { ...r, enabled: e.target.checked } : r))} />
                     </div>
                     <div className="kova-ops-field">
-                      <label htmlFor={`router-secret-${name}`}>{name} vault reference</label>
-                      <select id={`router-secret-${name}`} disabled={!vaultNames || savingRouter}
+                      <label htmlFor={`router-secret-${cfg.id}`}>{cfg.id} vault reference</label>
+                      <select id={`router-secret-${cfg.id}`} disabled={!vaultNames || savingRouter}
                         value={cfg.secretName && !vaultNames?.includes(cfg.secretName) ? '!' : cfg.secretName ?? ''}
-                        onChange={e => setEditedRoutes(r => ({ ...r, [name]: { ...r[name], secretName: e.target.value || undefined } }))}>
+                        onChange={e => setEditedRoutes(rs => rs.map(r => r.id === cfg.id ? { ...r, secretName: e.target.value || null } : r))}>
                         {cfg.secretName && !vaultNames?.includes(cfg.secretName) && <option value="!" disabled>Reference unavailable — choose or clear</option>}
                         <option value="">No vault reference</option>
                         {vaultNames?.map(secret => <option key={secret} value={secret}>{secret}</option>)}
@@ -1181,6 +1230,7 @@ export default function Governor() {
           </button>
           <button type="button" className="ops-btn" disabled={!loopHistory.length && !loopRunning} onClick={() => {
             loopGeneration.current++;
+            setLoopRunning(false);
             setLoopHistory([]);
             setLoopError('');
             setLoopMessage(loopRunning ? 'Timeline cleared. The in-flight backend step may still finish.' : 'Retry timeline cleared.');

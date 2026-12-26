@@ -19,7 +19,8 @@ import {
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, splitSlashCommand } from './promptTokens';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
-import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
+import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
+import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
 import type { CapabilitiesState } from './capabilities';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
@@ -60,7 +61,7 @@ type SpeechWindow = Window & {
 type SlashAction =
   | { kind: 'nav'; page: string; description: string }
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
-  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'help' | 'search'; description: string };
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'help' | 'search'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Right workbench tools
@@ -73,6 +74,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Instant session & UI actions
   { cmd: '/new', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
   { cmd: '/clear', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
+  { cmd: '/compact', target: { kind: 'action', id: 'compact', description: 'Summarize older turns to keep thread snappy' } },
   { cmd: '/search', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
   { cmd: '/help', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
   { cmd: '/hidebot', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
@@ -179,6 +181,9 @@ export default function HomeComposer({
   onModelChange,
   onProviderChange,
   onEngineSelect,
+  defaultModelKey,
+  savedModel,
+  onPersistModel,
   onEffortChange,
   permissionMode = 'ask',
   onPermissionModeChange,
@@ -191,6 +196,7 @@ export default function HomeComposer({
   onOpenWorkbench,
   onNewSession,
   onClearSession,
+  onCompactSession,
   onOpenShortcuts,
   onOpenPalette,
 }: {
@@ -201,6 +207,9 @@ export default function HomeComposer({
   onModelChange?: (name: string) => void;
   onProviderChange?: (id: string) => void;
   onEngineSelect?: (providerId: string, model: string, label: string) => void;
+  defaultModelKey?: string;
+  savedModel?: LastModelSelection;
+  onPersistModel?: (selection: LastModelSelection) => void;
   onEffortChange?: (effort: string) => void;
   permissionMode?: PermissionOptionId;
   onPermissionModeChange?: (mode: PermissionOptionId) => void;
@@ -213,6 +222,7 @@ export default function HomeComposer({
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
   onClearSession?: () => void;
+  onCompactSession?: () => void;
   onOpenShortcuts?: () => void;
   onOpenPalette?: () => void;
 }) {
@@ -227,6 +237,7 @@ export default function HomeComposer({
   draftRef.current = draft;
   const [notice, setNotice] = useState('');
   const [routes, setRoutes] = useState<AgentRunRoute[]>([]);
+  const [routesLoaded, setRoutesLoaded] = useState(!available);
   const [routeLoadError, setRouteLoadError] = useState('');
   const [run, setRun] = useState<AgentRunViewState | null>(null);
   const [runPrompt, setRunPrompt] = useState('');
@@ -266,11 +277,22 @@ export default function HomeComposer({
   useEffect(() => {
     if (!available) return;
     let alive = true;
-    const refreshFolder = () => {
+    const refreshFolder = (ev?: Event) => {
+      const selected = (ev as CustomEvent<{ selected?: string }> | undefined)?.detail?.selected;
+      if (selected) {
+        setActiveFolder(selected);
+        setFolderTrusted(true);
+        return;
+      }
       invoke<string[]>('harness_trusted_repos_list').then(list => {
         if (!alive) return;
         if (Array.isArray(list) && list.length > 0) {
-          setActiveFolder(prev => (prev && list.includes(prev) ? prev : list[0]));
+          const saved = loadLastFolder();
+          setActiveFolder(prev => {
+            if (prev && list.includes(prev)) return prev;
+            if (saved && list.includes(saved)) return saved;
+            return list[0];
+          });
           setFolderTrusted(true);
         } else {
           setActiveFolder('');
@@ -325,13 +347,17 @@ export default function HomeComposer({
   const mergedCatalog = useMemo(() => {
     const out: PromptBarModel[] = [];
     const seen = new Set<string>();
-    for (const m of [...liveModels, ...ENGINE_CATALOG_MODELS]) {
+    const savedFallback: PromptBarModel[] =
+      savedModel && savedModel.modelKey.includes('::')
+        ? [{ key: savedModel.modelKey, name: savedModel.name, group: savedModel.group }]
+        : [];
+    for (const m of [...liveModels, ...ENGINE_CATALOG_MODELS, ...savedFallback]) {
       if (seen.has(m.key)) continue;
       seen.add(m.key);
       out.push(m);
     }
     return out;
-  }, [liveModels]);
+  }, [liveModels, savedModel]);
   const promptModels = [...mergedCatalog, ...directModels];
   const activeRunId = run && !run.done ? run.runId : null;
   const running = Boolean(run && !run.done);
@@ -442,12 +468,15 @@ export default function HomeComposer({
         } catch (reason) {
           setRoutes([]);
           setRouteLoadError(errorMessage(reason));
+        } finally {
+          setRoutesLoaded(true);
         }
       })
       .catch(reason => {
         if (!active) return;
         setRoutes([]);
         setRouteLoadError(errorMessage(reason));
+        setRoutesLoaded(true);
       });
     return () => { active = false; };
   }, [available]);
@@ -456,7 +485,12 @@ export default function HomeComposer({
     if (!activeRunId || !available) return;
     let stopped = false;
     let timer: number | undefined;
+    let pollErrors = 0;
+    const MAX_POLL_RETRIES = 3;
     const runId = activeRunId;
+
+    const isNonTransientPollError = (message: string) =>
+      /run not found|unknown run|malformed|invalid/i.test(message);
 
     const poll = async () => {
       try {
@@ -464,6 +498,7 @@ export default function HomeComposer({
         if (stopped) return;
         const snapshot = parseAgentRunSnapshot(raw);
         if (snapshot.runId !== runId) return;
+        pollErrors = 0;
         setRun(previous => (previous && previous.runId === runId ? applyAgentRunSnapshot(previous, snapshot) : previous));
         if (!snapshot.done) {
           timer = window.setTimeout(() => { void poll(); }, AGENT_RUN_POLL_MS);
@@ -471,6 +506,11 @@ export default function HomeComposer({
       } catch (reason) {
         if (stopped) return;
         const message = errorMessage(reason);
+        pollErrors += 1;
+        if (!isNonTransientPollError(message) && pollErrors <= MAX_POLL_RETRIES) {
+          timer = window.setTimeout(() => { void poll(); }, AGENT_RUN_POLL_MS * pollErrors);
+          return;
+        }
         setRunError(message);
         setRun(previous => (previous && previous.runId === runId ? terminalAgentRunState(previous, 'failed', message) : previous));
       }
@@ -491,7 +531,12 @@ export default function HomeComposer({
     }
   }, []);
 
-  async function beginRun(route: AgentRunRoute, prompt: string, effort: string | undefined, submittedDraft: string) {
+  async function beginRun(
+    route: AgentRunRoute,
+    prompt: string,
+    effort: string | undefined,
+    submittedDraft: string,
+  ) {
     const seq = ++startSeqRef.current;
     setStarting(true);
     setNotice('');
@@ -596,6 +641,8 @@ export default function HomeComposer({
       onNewSession?.();
     } else if (target.id === 'clear') {
       onClearSession?.();
+    } else if (target.id === 'compact') {
+      onCompactSession?.();
     } else if (target.id === 'help') {
       onOpenShortcuts?.();
     } else if (target.id === 'search') {
@@ -604,7 +651,28 @@ export default function HomeComposer({
     return true;
   }
 
-  function send(text: string, attachments: string[], modelKey?: string, effort?: string) {
+  function applyModelSelection(model: PromptBarModel) {
+    const fallback = savedModel ?? DEFAULT_LAST_MODEL;
+    const sep = model.key.indexOf('::');
+    const prov = sep > 0 ? PREVIEW_PROVIDERS.find(p => p.id === model.key.slice(0, sep)) : undefined;
+    const next = selectionFromPromptModel(model, fallback, prov?.label);
+    if (next) onPersistModel?.(next);
+    if (sep > 0) {
+      const provId = model.key.slice(0, sep);
+      const modelId = model.key.slice(sep + 2);
+      const label = next?.label ?? (prov ? `${prov.label} · ${model.name}` : model.name);
+      onEngineSelect?.(provId, modelId, label);
+      onModelChange?.(label);
+      return;
+    }
+    onModelChange?.(model.name);
+    if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(model.key)) {
+      onProviderChange?.(model.key);
+    }
+  }
+
+  function send(text: string, attachments: string[], model?: PromptBarModel, effort?: string) {
+    const modelKey = model?.key;
     const parsedSlash = splitSlashCommand(text);
     if (parsedSlash && !attachments.length && SLASH_MAP.has(parsedSlash.cmd)) {
       executeSlashCommand(parsedSlash.cmd);
@@ -619,17 +687,28 @@ export default function HomeComposer({
     const expanded = expandAtMentions(text);
     const message = [expanded, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
     const maxBytes = onStartSession ? MAX_AGENT_PROMPT_BYTES : RELAY_MAX_BODY;
-    if (message.length > maxBytes) {
+    if (new TextEncoder().encode(message).byteLength > maxBytes) {
       setNotice(`The message and attachments exceed the ${Math.round(maxBytes / 1024)} KB limit. Remove a file or shorten the draft.`);
       return false;
+    }
+    const savedKey = savedModel?.modelKey;
+    const routePending = Boolean(!routesLoaded && savedKey && !savedKey.includes('::'));
+    if (model && !(routePending && model.key !== savedKey)) {
+      const fallback = savedModel ?? DEFAULT_LAST_MODEL;
+      const sep = model.key.indexOf('::');
+      const prov = sep > 0 ? PREVIEW_PROVIDERS.find(p => p.id === model.key.slice(0, sep)) : undefined;
+      const next = selectionFromPromptModel(model, fallback, prov?.label);
+      if (next) onPersistModel?.(next);
     }
     const route = available ? enabledRoutes.find(candidate => candidate.id === modelKey) : undefined;
     if (route) {
       if (starting || running) return false;
+      for (const name of attachments) contents.current.delete(name);
       setNotice('');
       void beginRun(route, message, effort, draft);
       return true;
     }
+    for (const name of attachments) contents.current.delete(name);
     setNotice('');
     if (onStartSession) {
       onStartSession(message);
@@ -645,32 +724,18 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     <PromptBar value={draft} onChange={setDraft} placeholder="How can I help you today?"
-      sources={sources} commands={visibleCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+      sources={sources} commands={visibleCommands} models={promptModels} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling || externalBusy}
-      onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
+      onSend={(text, detail) => send(text, detail.attachments, detail.model, detail.effort)}
       onCommandSelect={cmd => executeSlashCommand(cmd.name)}
       onStop={() => {
         if (running || cancelling) void cancelRun();
         else onExternalStop?.();
       }}
       onAttach={attach}
+      onDetach={name => { contents.current.delete(name); }}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
-      onModelChange={model => {
-        const sep = model.key.indexOf('::');
-        if (sep > 0) {
-          const provId = model.key.slice(0, sep);
-          const modelId = model.key.slice(sep + 2);
-          const prov = PREVIEW_PROVIDERS.find(p => p.id === provId);
-          const label = prov ? `${prov.label} · ${model.name}` : model.name;
-          onEngineSelect?.(provId, modelId, label);
-          onModelChange?.(label);
-          return;
-        }
-        onModelChange?.(model.name);
-        if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(model.key)) {
-          onProviderChange?.(model.key);
-        }
-      }}
+      onModelChange={applyModelSelection}
       onEffortChange={effort => onEffortChange?.(effort)}
       permissionControl={
         <div className="prompt-bar__perm-wrap" ref={permRef}>

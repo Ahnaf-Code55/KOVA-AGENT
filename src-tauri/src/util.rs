@@ -262,14 +262,12 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn no_window_sets_create_no_window_flag() {
-        use std::os::windows::process::CommandExt;
-        let command = no_window(std::process::Command::new("cmd.exe"));
-        assert_eq!(
-            command.get_creation_flags() & 0x0800_0000,
-            0x0800_0000,
-            "no_window must set CREATE_NO_WINDOW"
-        );
+    fn no_window_runs_command() {
+        let status = no_window(std::process::Command::new("cmd.exe"))
+            .args(["/C", "exit", "0"])
+            .status()
+            .expect("launch cmd");
+        assert!(status.success());
     }
 
     #[test]

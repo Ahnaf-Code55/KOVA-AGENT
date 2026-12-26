@@ -20,9 +20,6 @@ jobs:
           - platform: windows-latest
             args: ''
             artifact: kova-agent-windows
-          - platform: macos-latest
-            args: ''
-            artifact: kova-agent-macos
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -74,7 +71,6 @@ jobs:
             src-tauri/target/release/bundle/**/*.rpm
             src-tauri/target/release/bundle/**/*.msi
             src-tauri/target/release/bundle/**/*.exe
-            src-tauri/target/release/bundle/**/*.dmg
           if-no-files-found: error
 
   publish-release:
