@@ -29,7 +29,7 @@ use crate::providers::{
 };
 use crate::secrets::read_secret_internal;
 use crate::skills_auto::suggest_skills_internal;
-use crate::util::PrivateTempBody;
+use crate::util::{no_window, PrivateTempBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1377,7 +1377,7 @@ fn run_web_fetch(
     if render_js {
         let profile = TempBrowserProfile::create()?;
         let resolver_rule = format!("MAP {host} {ip_formatted}, MAP * ~NOTFOUND");
-        let mut cmd = Command::new("chromium");
+        let mut cmd = no_window(Command::new("chromium"));
         cmd.args([
             "--headless=new",
             "--disable-gpu",
@@ -1418,7 +1418,7 @@ fn run_web_fetch(
         Ok(cap_utf8(&readable, MAX_TOOL_OUTPUT_BYTES))
     } else {
         let resolve_entry = format!("{host}:{port}:{ip_formatted}");
-        let mut cmd = Command::new("curl");
+        let mut cmd = no_window(Command::new("curl"));
         cmd.args([
             "-sS",
             "--proto",
@@ -1554,7 +1554,7 @@ fn run_search_http(
         None
     };
 
-    let mut child = Command::new("curl")
+    let mut child = no_window(Command::new("curl"))
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2463,7 +2463,7 @@ pub(crate) fn execute_tool_with_runtime(
             })
         })(),
         "git_status_diff" => (|| -> Result<String, String> {
-            let mut status_cmd = Command::new("git");
+            let mut status_cmd = no_window(Command::new("git"));
             status_cmd.args(["status", "--short"]).current_dir(repo_root);
             let status = run_command_captured_with_timeout(
                 &mut status_cmd,
@@ -2483,7 +2483,7 @@ pub(crate) fn execute_tool_with_runtime(
                 );
                 return Err(cap_utf8(&err, MAX_TOOL_OUTPUT_BYTES));
             }
-            let mut diff_cmd = Command::new("git");
+            let mut diff_cmd = no_window(Command::new("git"));
             diff_cmd.args(["diff", "--no-color"]).current_dir(repo_root);
             let diff = run_command_captured_with_timeout(
                 &mut diff_cmd,
@@ -2551,7 +2551,7 @@ pub(crate) fn execute_tool_with_runtime(
                 args.remove(0);
             }
             validate_allowed_command(&bin, &args)?;
-            let mut cmd = Command::new(bin.trim());
+            let mut cmd = no_window(Command::new(bin.trim()));
             cmd.args(&args).current_dir(repo_root);
             let out = run_command_captured_with_timeout(
                 &mut cmd,
@@ -3555,7 +3555,7 @@ fn dispatch_turn_http(
     let body_file = PrivateTempBody::write(plan.body.as_bytes())
         .map_err(|e| redact_secret(&e, secret))?;
     let body_arg = body_file.curl_arg();
-    let mut child = Command::new("curl")
+    let mut child = no_window(Command::new("curl"))
         .args(["--config", "-", "--data-binary", &body_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,4 +1,4 @@
-use crate::util::now_epoch_ms_i64 as now_epoch_ms;
+use crate::util::{now_epoch_ms_i64 as now_epoch_ms, no_window};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -341,7 +341,7 @@ else:
     .to_string();
 
     let py_bin = if cfg!(windows) { "python" } else { "python3" };
-    let mut child = Command::new(py_bin)
+    let mut child = no_window(Command::new(py_bin))
         .args(["-c", py])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

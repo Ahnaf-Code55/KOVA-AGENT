@@ -1,5 +1,5 @@
 use crate::util::{
-    hive_root, json_shape_name, now_epoch_ms, read_json_capped, require_json_object,
+    hive_root, json_shape_name, no_window, now_epoch_ms, read_json_capped, require_json_object,
     required_json_field, strip_ansi, write_json_atomic,
 };
 use serde::{Deserialize, Serialize};
@@ -366,7 +366,7 @@ fn read_stream_capped<R: Read>(mut reader: R) -> String {
 
 fn run_check(name: &str, prog: &str, args: &[&str], cwd: &Path) -> GateCheckResult {
     let start = Instant::now();
-    let mut child = match Command::new(prog)
+    let mut child = match no_window(Command::new(prog))
         .args(args)
         .current_dir(cwd)
         .stdout(Stdio::piped())
@@ -574,7 +574,7 @@ fn create_worktree_in_trusted_repo(
     let git_dir = strip_windows_verbatim(&dir);
     let git_target = strip_windows_verbatim(&target);
     let branch = format!("ox/{task_id}");
-    let out = Command::new("git")
+    let out = no_window(Command::new("git"))
         .args([
             "worktree",
             "add",
@@ -626,7 +626,7 @@ fn remove_worktree_in_trusted_repo(
     let git_dir = strip_windows_verbatim(&dir);
     let git_target = strip_windows_verbatim(&canon_target);
     if !force {
-        let status = Command::new("git")
+        let status = no_window(Command::new("git"))
             .args(["status", "--porcelain", "--untracked-files=all", "--ignored"])
             .current_dir(&git_target)
             .output()
@@ -649,7 +649,7 @@ fn remove_worktree_in_trusted_repo(
     }
     args.push("--");
     args.push(git_target.to_str().ok_or("non-utf8 path")?);
-    let out = Command::new("git")
+    let out = no_window(Command::new("git"))
         .args(args)
         .current_dir(&git_dir)
         .output()
@@ -1278,7 +1278,7 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let run = |args: &[&str]| {
-            let out = Command::new("git")
+            let out = no_window(Command::new("git"))
                 .args(args)
                 .current_dir(&dir)
                 .output()
