@@ -60,7 +60,7 @@ type SpeechWindow = Window & {
 type SlashAction =
   | { kind: 'nav'; page: string; description: string }
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
-  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'help' | 'search'; description: string };
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'help' | 'search'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Right workbench tools
@@ -73,6 +73,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Instant session & UI actions
   { cmd: '/new', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
   { cmd: '/clear', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
+  { cmd: '/compact', target: { kind: 'action', id: 'compact', description: 'Summarize older turns to keep thread snappy' } },
   { cmd: '/search', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
   { cmd: '/help', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
   { cmd: '/hidebot', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
@@ -191,6 +192,7 @@ export default function HomeComposer({
   onOpenWorkbench,
   onNewSession,
   onClearSession,
+  onCompactSession,
   onOpenShortcuts,
   onOpenPalette,
 }: {
@@ -213,6 +215,7 @@ export default function HomeComposer({
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
   onClearSession?: () => void;
+  onCompactSession?: () => void;
   onOpenShortcuts?: () => void;
   onOpenPalette?: () => void;
 }) {
@@ -612,6 +615,8 @@ export default function HomeComposer({
       onNewSession?.();
     } else if (target.id === 'clear') {
       onClearSession?.();
+    } else if (target.id === 'compact') {
+      onCompactSession?.();
     } else if (target.id === 'help') {
       onOpenShortcuts?.();
     } else if (target.id === 'search') {

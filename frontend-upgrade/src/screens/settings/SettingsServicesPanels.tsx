@@ -36,6 +36,7 @@ type DaemonStatus = {
   running: boolean;
   port: number;
   url: string;
+  extensionConnected?: boolean;
 };
 
 type DaemonStartResult = DaemonStatus & {
@@ -377,7 +378,12 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
     try {
       const started = await invoke<DaemonStartResult>('daemon_start', payload);
       if (!mountedRef.current) return;
-      setDaemon({ running: started.running, port: started.port, url: started.url });
+      setDaemon({
+        running: started.running,
+        port: started.port,
+        url: started.url,
+        extensionConnected: started.extensionConnected,
+      });
       setDaemonToken(started.token);
       setNotice('Agent daemon started on loopback');
     } catch (reason) {
@@ -395,6 +401,23 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
     window.setTimeout(() => {
       if (mountedRef.current) setDaemonCopied(false);
     }, 1500);
+  }
+
+  async function copyDaemonPairing() {
+    if (!daemonToken || !daemon?.url) return;
+    setDaemonError('');
+    if (!navigator.clipboard?.writeText) {
+      setDaemonError('Clipboard access is unavailable in this environment');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ daemonUrl: daemon.url, token: daemonToken }));
+      if (!mountedRef.current) return;
+      setNotice(`Copied daemon pairing config (port ${daemon.port})`);
+    } catch {
+      if (!mountedRef.current) return;
+      setDaemonError('Could not copy daemon pairing config to clipboard');
+    }
   }
 
   if (!available) {
@@ -807,14 +830,27 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
                       <th scope="row">Routes</th>
                       <td><span className="sp-mono">/health · /v1/sessions · /v1/memory · /v1/runs</span></td>
                     </tr>
+                    {typeof daemon.extensionConnected === 'boolean' && (
+                      <tr>
+                        <th scope="row">Browser extension</th>
+                        <td>
+                          <span className={daemon.extensionConnected ? 'sp-status-tag sp-status-tag--ok' : 'sp-status-tag sp-status-tag--off'}>
+                            {daemon.extensionConnected ? 'Companion connected' : 'Not connected'}
+                          </span>
+                        </td>
+                      </tr>
+                    )}
                     <tr>
                       <th scope="row">Bearer token</th>
                       <td>
                         {daemonToken ? (
                           <div className="sp-control-inline">
-                            <span className="sp-mono">{daemonToken.slice(0, 10)}…{daemonToken.slice(-6)}</span>
+                            <span className="sp-row-desc">Issued in memory</span>
                             <button type="button" className="sp-btn" onClick={copyDaemonToken}>
                               {daemonCopied ? 'Copied' : 'Copy token'}
+                            </button>
+                            <button type="button" className="sp-btn" onClick={() => void copyDaemonPairing()}>
+                              Copy extension pairing
                             </button>
                             <span className="sp-row-desc">In memory only — cleared on Stop</span>
                           </div>

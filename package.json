@@ -2,7 +2,7 @@
   "name": "kova-agent",
   "version": "0.9.0",
   "private": true,
-  "desktopName": "KOVA AGENT",
+  "desktopName": "KOVA WORK",
   "engines": {
     "node": ">=22.22.0"
   },

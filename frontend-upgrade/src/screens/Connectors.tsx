@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { CONNECTOR_CATALOG, type ConnectorCategory, type ConnectorPreset } from '../connectorCatalog';
+import { createRequestGate } from '../governorEvals';
 import {
   parseMcpServers,
   parseMcpTools,
@@ -8,7 +9,7 @@ import {
   type McpServer,
   type McpToolMeta,
 } from '../extensions';
-import { LoadingSkeleton } from '../UiStates';
+import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { BlurFade } from '../components/BlurFade';
 import { NumberTicker } from '../components/NumberTicker';
 import { ConnectorLogo } from '../components/ConnectorLogo';
@@ -47,7 +48,10 @@ export default function Connectors({
   const available = isTauri();
   const [servers, setServers] = useState<McpServer[]>([]);
   const [loading, setLoading] = useState(available);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const busyIdsRef = useRef(new Set<string>());
+  const serversGate = useRef(createRequestGate());
+  const registryGate = useRef(createRequestGate());
   const [filter, setFilter] = useState<FilterMode>('all');
   const [query, setQuery] = useState('');
   const [toolsById, setToolsById] = useState<Record<string, McpToolMeta[]>>({});
@@ -56,17 +60,37 @@ export default function Connectors({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const setCardBusy = useCallback((id: string, busy: boolean) => {
+    if (busy) busyIdsRef.current.add(id);
+    else busyIdsRef.current.delete(id);
+    setBusyIds(prev => {
+      if (busy) return prev[id] ? prev : { ...prev, [id]: true };
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
+  useEffect(() => () => {
+    serversGate.current.invalidate();
+    registryGate.current.invalidate();
+  }, []);
+
   const loadServers = useCallback(async () => {
     if (!available) return;
+    const token = serversGate.current.next();
     setLoading(true);
     setError('');
     try {
       const raw = await invoke<unknown>('mcp_server_list');
+      if (!serversGate.current.isCurrent(token)) return;
       setServers(parseMcpServers(raw));
     } catch (reason) {
+      if (!serversGate.current.isCurrent(token)) return;
       setError(errText(reason));
     } finally {
-      setLoading(false);
+      if (serversGate.current.isCurrent(token)) setLoading(false);
     }
   }, [available]);
 
@@ -76,28 +100,35 @@ export default function Connectors({
 
   const searchRegistry = useCallback(async (q: string) => {
     if (!available) return;
+    const token = registryGate.current.next();
     setRegistryLoading(true);
     setError('');
     try {
       const res = await invoke<RegistryItem[]>('mcp_registry_search', { query: q.trim(), limit: 30 });
+      if (!registryGate.current.isCurrent(token)) return;
       setRegistryItems(Array.isArray(res) ? res : []);
     } catch (reason) {
+      if (!registryGate.current.isCurrent(token)) return;
       setError(errText(reason));
       setRegistryItems([]);
     } finally {
-      setRegistryLoading(false);
+      if (registryGate.current.isCurrent(token)) setRegistryLoading(false);
     }
   }, [available]);
 
   useEffect(() => {
-    if (filter !== 'registry' || !available) return;
+    if (filter !== 'registry' || !available) {
+      registryGate.current.invalidate();
+      setRegistryLoading(false);
+      return;
+    }
     const t = window.setTimeout(() => { void searchRegistry(query); }, 240);
     return () => window.clearTimeout(t);
   }, [filter, query, available, searchRegistry]);
 
   async function connectRegistryItem(item: RegistryItem) {
-    if (!available || busyId) return;
-    setBusyId(item.id);
+    if (!available || busyIdsRef.current.has(item.id)) return;
+    setCardBusy(item.id, true);
     setError('');
     setNotice('');
     try {
@@ -117,7 +148,7 @@ export default function Connectors({
     } catch (reason) {
       setError(errText(reason));
     } finally {
-      setBusyId(null);
+      setCardBusy(item.id, false);
     }
   }
 
@@ -137,8 +168,8 @@ export default function Connectors({
   }, [filter, query, serverMap]);
 
   async function connectPreset(preset: ConnectorPreset) {
-    if (!available || busyId) return;
-    setBusyId(preset.id);
+    if (!available || busyIdsRef.current.has(preset.id)) return;
+    setCardBusy(preset.id, true);
     setError('');
     setNotice('');
     try {
@@ -161,13 +192,13 @@ export default function Connectors({
     } catch (reason) {
       setError(errText(reason));
     } finally {
-      setBusyId(null);
+      setCardBusy(preset.id, false);
     }
   }
 
   async function toggleServer(server: McpServer) {
-    if (!available || busyId) return;
-    setBusyId(server.id);
+    if (!available || busyIdsRef.current.has(server.id)) return;
+    setCardBusy(server.id, true);
     setError('');
     try {
       await invoke('mcp_server_set_enabled', { id: server.id, enabled: !server.enabled });
@@ -175,13 +206,13 @@ export default function Connectors({
     } catch (reason) {
       setError(errText(reason));
     } finally {
-      setBusyId(null);
+      setCardBusy(server.id, false);
     }
   }
 
   async function disconnectServer(server: McpServer) {
-    if (!available || busyId) return;
-    setBusyId(server.id);
+    if (!available || busyIdsRef.current.has(server.id)) return;
+    setCardBusy(server.id, true);
     setError('');
     setNotice('');
     try {
@@ -196,13 +227,13 @@ export default function Connectors({
     } catch (reason) {
       setError(errText(reason));
     } finally {
-      setBusyId(null);
+      setCardBusy(server.id, false);
     }
   }
 
   async function discoverTools(server: McpServer) {
-    if (!available || busyId) return;
-    setBusyId(server.id);
+    if (!available || busyIdsRef.current.has(server.id)) return;
+    setCardBusy(server.id, true);
     setError('');
     try {
       const raw = await invoke<unknown>('mcp_server_tools', { id: server.id });
@@ -210,9 +241,15 @@ export default function Connectors({
       setToolsById(prev => ({ ...prev, [server.id]: tools }));
       setNotice(`${server.name} reported ${tools.length} tool${tools.length === 1 ? '' : 's'}.`);
     } catch (reason) {
+      setToolsById(prev => {
+        if (!(server.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[server.id];
+        return next;
+      });
       setError(`${server.name}: ${errText(reason)}`);
     } finally {
-      setBusyId(null);
+      setCardBusy(server.id, false);
     }
   }
 
@@ -256,7 +293,7 @@ export default function Connectors({
             Secret vault
           </button>
           {available && (
-            <button type="button" className="ops-btn" disabled={loading || Boolean(busyId)} onClick={() => void loadServers()}>
+            <button type="button" className="ops-btn" disabled={loading} onClick={() => void loadServers()}>
               Refresh
             </button>
           )}
@@ -315,18 +352,18 @@ export default function Connectors({
             <button
               type="button"
               className="ops-btn ops-btn--sm kova-ops-primary"
-              disabled={!available || Boolean(busyId) || anythingCloudConnected}
+              disabled={!available || Boolean(busyIds[anythingCloudPreset.id]) || anythingCloudConnected}
               onClick={() => void connectPreset(anythingCloudPreset)}
             >
-              {anythingCloudConnected ? 'Cloud connected' : 'Connect Cloud'}
+              {anythingCloudConnected ? 'Cloud connected' : busyIds[anythingCloudPreset.id] ? 'Connecting…' : 'Connect Cloud'}
             </button>
             <button
               type="button"
               className="ops-btn ops-btn--sm"
-              disabled={!available || Boolean(busyId) || anythingLocalConnected}
+              disabled={!available || Boolean(busyIds[anythingLocalPreset.id]) || anythingLocalConnected}
               onClick={() => void connectPreset(anythingLocalPreset)}
             >
-              {anythingLocalConnected ? 'Local connected' : 'Connect Local'}
+              {anythingLocalConnected ? 'Local connected' : busyIds[anythingLocalPreset.id] ? 'Connecting…' : 'Connect Local'}
             </button>
             <button type="button" className="ops-btn ops-btn--sm" onClick={() => void copyAnythingMcpDockerCommand()}>
               Copy Docker setup
@@ -349,7 +386,7 @@ export default function Connectors({
             {registryItems.map(item => {
               const installed = serverMap.get(item.id);
               const connectable = Boolean(item.url || item.packageName);
-              const isBusy = busyId === item.id;
+              const isBusy = Boolean(busyIds[item.id]);
               return (
                 <li key={item.name} className="conn-card">
                   <div className="conn-card-head">
@@ -401,71 +438,112 @@ export default function Connectors({
         </section>
       ) : (
         <BlurFade duration={0.2} offset={4} blur="1.5px">
-          <ul className="conn-grid" aria-label="Official MCP app connectors">
-            {filtered.map(preset => {
-              const installed = serverMap.get(preset.id);
-              const isBusy = busyId === preset.id;
-              const tools = installed ? toolsById[installed.id] : undefined;
-              return (
-                <li key={preset.id} className="conn-card">
-                  <div className="conn-card-head">
-                    <div className="conn-head-left">
-                      <ConnectorLogo id={preset.id} name={preset.name} />
-                      <div className="conn-card-title">
-                        <strong>{preset.name}</strong>
-                        <span className="conn-card-sub">{preset.vendor} · {preset.transport === 'https' ? 'Remote MCP' : 'Local stdio'}</span>
+          {filter === 'connected' && filtered.length === 0 ? (
+            <section className="kova-ops-panel">
+              <EmptyState
+                title={connectedCatalogCount === 0 ? 'No catalog connectors connected yet' : 'No matching connected connectors'}
+                description={connectedCatalogCount === 0
+                  ? 'Connect an official MCP server from All or Live Registry to bind external tools into KOVA.'
+                  : 'Try clearing your search filter to see connected connectors.'}
+                action={(
+                  <button
+                    type="button"
+                    className="ops-btn ops-btn--sm"
+                    onClick={() => {
+                      setFilter('all');
+                      if (connectedCatalogCount > 0) setQuery('');
+                    }}
+                  >
+                    {connectedCatalogCount === 0 ? 'Browse connectors' : 'Clear filters'}
+                  </button>
+                )}
+              />
+            </section>
+          ) : (
+            <ul className="conn-grid" aria-label="Official MCP app connectors">
+              {filtered.map(preset => {
+                const installed = serverMap.get(preset.id);
+                const isBusy = Boolean(busyIds[preset.id]);
+                const tools = installed ? toolsById[installed.id] : undefined;
+                const toolPreview = tools ? tools.slice(0, 6) : [];
+                const toolRemainder = tools ? Math.max(0, tools.length - toolPreview.length) : 0;
+                return (
+                  <li key={preset.id} className="conn-card">
+                    <div className="conn-card-head">
+                      <div className="conn-head-left">
+                        <ConnectorLogo id={preset.id} name={preset.name} />
+                        <div className="conn-card-title">
+                          <strong>{preset.name}</strong>
+                          <span className="conn-card-sub">{preset.vendor} · {preset.transport === 'https' ? 'Remote MCP' : 'Local stdio'}</span>
+                        </div>
                       </div>
+                      <span className="kova-ops-badge" data-state={installed?.enabled ? 'ok' : undefined}>
+                        {installed ? (installed.enabled ? 'Connected' : 'Paused') : preset.category}
+                      </span>
                     </div>
-                    <span className="kova-ops-badge" data-state={installed?.enabled ? 'ok' : undefined}>
-                      {installed ? (installed.enabled ? 'Connected' : 'Paused') : preset.category}
-                    </span>
-                  </div>
-                  <p className="conn-card-summary">{preset.description}</p>
-                  <p className="conn-card-endpoint">
-                    <code>{preset.url ?? `${preset.command} ${preset.args.join(' ')}`}</code>
-                  </p>
-                  <p className="conn-card-sub">
-                    {preset.authNote}
-                    {preset.suggestedSecretName ? <> · Vault key: <code>{preset.suggestedSecretName}</code></> : null}
-                  </p>
-                  {tools && (
-                    <p className="conn-probe" data-ok="true">
-                      {tools.length} tool{tools.length === 1 ? '' : 's'} discovered
+                    <p className="conn-card-summary">{preset.description}</p>
+                    <p className="conn-card-endpoint">
+                      <code>{preset.url ?? `${preset.command} ${preset.args.join(' ')}`}</code>
                     </p>
-                  )}
-                  <div className="conn-actions">
-                    {!installed ? (
-                      <button
-                        type="button"
-                        className="ops-btn ops-btn--sm kova-ops-primary"
-                        disabled={!available || isBusy}
-                        onClick={() => void connectPreset(preset)}
-                      >
-                        {isBusy ? 'Connecting…' : 'Connect'}
-                      </button>
-                    ) : (
-                      <>
-                        <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void toggleServer(installed)}>
-                          {installed.enabled ? 'Pause' : 'Enable'}
-                        </button>
-                        <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void discoverTools(installed)}>
-                          {isBusy ? 'Checking…' : 'Tools'}
-                        </button>
-                        <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void disconnectServer(installed)}>
-                          Disconnect
-                        </button>
-                      </>
+                    <p className="conn-card-sub">
+                      {preset.authNote}
+                      {preset.suggestedSecretName ? <> · Vault key: <code>{preset.suggestedSecretName}</code></> : null}
+                    </p>
+                    {tools && (
+                      <div className="conn-probe" data-ok="true">
+                        <span>{tools.length} tool{tools.length === 1 ? '' : 's'} discovered</span>
+                        {toolPreview.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                            {toolPreview.map(tool => (
+                              <code
+                                key={tool.name}
+                                className="ops-code-chip"
+                                title={tool.description || tool.name}
+                              >
+                                {tool.name}
+                              </code>
+                            ))}
+                            {toolRemainder > 0 && (
+                              <span className="conn-card-sub">+{toolRemainder} more</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
-                    {preset.suggestedSecretName && (
-                      <button type="button" className="ops-btn ops-btn--sm" onClick={onOpenVault}>
-                        Vault key
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                    <div className="conn-actions">
+                      {!installed ? (
+                        <button
+                          type="button"
+                          className="ops-btn ops-btn--sm kova-ops-primary"
+                          disabled={!available || isBusy}
+                          onClick={() => void connectPreset(preset)}
+                        >
+                          {isBusy ? 'Connecting…' : 'Connect'}
+                        </button>
+                      ) : (
+                        <>
+                          <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void toggleServer(installed)}>
+                            {installed.enabled ? 'Pause' : 'Enable'}
+                          </button>
+                          <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void discoverTools(installed)}>
+                            {isBusy ? 'Checking…' : 'Tools'}
+                          </button>
+                          <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void disconnectServer(installed)}>
+                            Disconnect
+                          </button>
+                        </>
+                      )}
+                      {preset.suggestedSecretName && (
+                        <button type="button" className="ops-btn ops-btn--sm" onClick={onOpenVault}>
+                          Vault key
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           {customServers.length > 0 && (
             <section className="kova-ops-panel" style={{ marginTop: 14 }} aria-label="Custom MCP connectors">
               <div className="kova-ops-head">

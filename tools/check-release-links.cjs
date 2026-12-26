@@ -6,8 +6,8 @@
  *
  * Two modes:
  *   (default) offline — checks RELEASE.md names the package.json version,
- *             points at Ahnaf-Code55/KOVA-AGENT, carries no legacy
- *             Munder-Difflin artifacts/URLs, and any KOVA.AGENT installer names
+ *             points at Ahnaf-Code55/KOVA-WORK, carries no legacy
+ *             Munder-Difflin artifacts/URLs, and any KOVA.AGENT / KOVA.WORK installer names
  *             carry the current version. Also checks docs/llms.txt. Run BEFORE
  *             tagging, when the release assets do not exist yet.
  *   --live    also fetches the GitHub release for v<version>, requires the
@@ -23,7 +23,7 @@ const root = path.join(__dirname, '..');
 const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 const releaseMd = fs.readFileSync(path.join(root, 'RELEASE.md'), 'utf8');
 
-const repo = 'Ahnaf-Code55/KOVA-AGENT';
+const repo = 'Ahnaf-Code55/KOVA-WORK';
 const repoUrl = `https://github.com/${repo}`;
 const releaseUrl = `${repoUrl}/releases/tag/v${version}`;
 const problems = [];
@@ -46,14 +46,15 @@ if (/Munder-Difflin|HarnessMD\/munder-difflin/i.test(releaseMd)) {
   problems.push('RELEASE.md still references legacy Munder-Difflin artifacts/URLs');
 }
 
-// — 2. every KOVA.AGENT installer name in RELEASE.md must carry the current version —
-const assetRe = /KOVA\.AGENT[-_](\d+\.\d+\.\d+)[-_]([^\s`)\]"']+)/g;
+// — 2. every KOVA.AGENT / KOVA.WORK installer name in RELEASE.md must carry the current version —
+const assetPrefixRe = /^KOVA\.(?:AGENT|WORK)/;
+const assetRe = /(KOVA\.(?:AGENT|WORK))[-_](\d+\.\d+\.\d+)[-_]([^\s`)\]"']+)/g;
 const assets = new Set();
 for (const m of releaseMd.matchAll(assetRe)) {
-  if (m[1] !== version) {
-    problems.push(`RELEASE.md advertises KOVA.AGENT ${m[1]} installer (${m[0]}) but package.json says ${version}`);
+  if (m[2] !== version) {
+    problems.push(`RELEASE.md advertises ${m[1]} ${m[2]} installer (${m[0]}) but package.json says ${version}`);
   }
-  assets.add(`KOVA.AGENT-${m[1]}-${m[2]}`);
+  assets.add(`${m[1]}-${m[2]}-${m[3]}`);
 }
 
 // — 3. any GitHub release URLs in RELEASE.md must use the KOVA repo and current tag —
@@ -137,8 +138,8 @@ async function checkLive() {
   for (const [label, re] of required) {
     const match = names.find((name) => re.test(name));
     if (!match) problems.push(`release v${version} is missing a ${label} installer`);
-    else if (!match.startsWith('KOVA.AGENT') || !match.includes(version)) {
-      problems.push(`release asset ${match} does not match KOVA.AGENT naming for v${version}`);
+    else if (!assetPrefixRe.test(match) || !match.includes(version)) {
+      problems.push(`release asset ${match} does not match KOVA.AGENT/KOVA.WORK naming for v${version}`);
     }
   }
   for (const name of names) {

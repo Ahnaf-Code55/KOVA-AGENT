@@ -14,6 +14,9 @@ export type SavedTurn = {
   error: string;
   bin: string;
   sessionId?: string;
+  endSeq?: number;
+  fallbackFrom?: string;
+  maxTokensBudget?: number;
   toolCalls?: { call_id: string; name: string; ok: boolean; output: string }[];
   usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
   chainStatus?: 'ok' | 'broken' | 'error';
@@ -58,6 +61,22 @@ function sanitizeToolCalls(raw: unknown): SavedTurn['toolCalls'] {
   });
 }
 
+function sanitizeEndSeq(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return undefined;
+  return Math.floor(raw);
+}
+
+function sanitizeFallbackFrom(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed.slice(0, 120) : undefined;
+}
+
+function sanitizeMaxTokensBudget(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined;
+  return Math.floor(raw);
+}
+
 function sanitizeTurn(raw: unknown): SavedTurn | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
@@ -84,6 +103,9 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
     error: errorText.slice(0, 2000),
     bin: typeof r.bin === 'string' ? r.bin.slice(0, 160) : '',
     sessionId: typeof r.sessionId === 'string' ? r.sessionId.slice(0, 160) : undefined,
+    endSeq: sanitizeEndSeq(r.endSeq),
+    fallbackFrom: sanitizeFallbackFrom(r.fallbackFrom),
+    maxTokensBudget: sanitizeMaxTokensBudget(r.maxTokensBudget),
     toolCalls,
     usage,
     chainStatus: r.chainStatus === 'ok' || r.chainStatus === 'broken' || r.chainStatus === 'error' ? r.chainStatus : undefined,
@@ -133,6 +155,9 @@ export function saveSessionTurns(
       error: errorText.slice(0, 2000),
       bin: t.bin.slice(0, 160),
       sessionId: typeof t.sessionId === 'string' ? t.sessionId.slice(0, 160) : undefined,
+      endSeq: sanitizeEndSeq(t.endSeq),
+      fallbackFrom: sanitizeFallbackFrom(t.fallbackFrom),
+      maxTokensBudget: sanitizeMaxTokensBudget(t.maxTokensBudget),
       toolCalls: sanitizeToolCalls(t.toolCalls),
       status: interrupted ? 'error' : t.status,
     };
@@ -148,6 +173,86 @@ export function saveSessionTurns(
 export function deleteSessionTurns(scope: string, chatSessionId: string | null | undefined): void {
   if (!chatSessionId) return;
   safeRemoveItem(storageKey(scope, chatSessionId));
+}
+
+const COMPACT_MARKER_PREFIX = 'compact-';
+const COMPACT_COUNT_RE = /^Compacted (\d+) earlier turns?$/i;
+const COMPACT_PREVIEW_LINE_RE = /^-\s+\d+\.\s+(.+)$/;
+const MAX_COMPACT_PREVIEWS = 6;
+const MAX_COMPACT_PREVIEW_CHARS = 72;
+
+function briefPromptPreview(text: string): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= MAX_COMPACT_PREVIEW_CHARS) return collapsed;
+  return `${collapsed.slice(0, MAX_COMPACT_PREVIEW_CHARS - 1)}…`;
+}
+
+/**
+ * Pure helper that summarizes older turns into a single compact marker turn
+ * while preserving the last `keepLast` turns intact so long threads stay snappy.
+ */
+export function compactTurns(turns: readonly SavedTurn[], keepLast = 4): SavedTurn[] {
+  const keep = Number.isFinite(keepLast) && keepLast >= 0 ? Math.floor(keepLast) : 4;
+  if (turns.length <= keep) return [...turns];
+
+  const splitIdx = keep === 0 ? turns.length : turns.length - keep;
+  const older = turns.slice(0, splitIdx);
+  const recent = keep === 0 ? [] : turns.slice(splitIdx);
+
+  if (older.length === 1 && older[0].id.startsWith(COMPACT_MARKER_PREFIX)) {
+    return [...turns];
+  }
+
+  let promptCount = 0;
+  const previews: string[] = [];
+  let lastSessionId: string | undefined;
+  let lastEndSeq: number | undefined;
+
+  for (const turn of older) {
+    if (turn.sessionId) lastSessionId = turn.sessionId;
+    const validEndSeq = sanitizeEndSeq(turn.endSeq);
+    if (validEndSeq !== undefined) {
+      lastEndSeq = lastEndSeq === undefined ? validEndSeq : Math.max(lastEndSeq, validEndSeq);
+    }
+
+    if (turn.id.startsWith(COMPACT_MARKER_PREFIX)) {
+      const countMatch = turn.prompt.match(COMPACT_COUNT_RE);
+      promptCount += countMatch ? Math.max(1, Number(countMatch[1])) : 1;
+      for (const line of turn.output.split('\n')) {
+        const previewMatch = line.match(COMPACT_PREVIEW_LINE_RE);
+        if (previewMatch && previews.length < MAX_COMPACT_PREVIEWS) {
+          previews.push(previewMatch[1]);
+        }
+      }
+      continue;
+    }
+
+    promptCount += 1;
+    if (previews.length < MAX_COMPACT_PREVIEWS) {
+      const preview = briefPromptPreview(turn.prompt);
+      if (preview) previews.push(preview);
+    }
+  }
+
+  const remaining = Math.max(0, promptCount - previews.length);
+  const header = `Summary of ${promptCount} earlier turn${promptCount === 1 ? '' : 's'} (last ${recent.length} preserved):`;
+  const bullets = previews.map((p, idx) => `- ${idx + 1}. ${p}`);
+  if (remaining > 0) bullets.push(`- …and ${remaining} more`);
+
+  const marker: SavedTurn = {
+    id: `${COMPACT_MARKER_PREFIX}${older[0]?.id ?? 'head'}-${promptCount}`.slice(0, 120),
+    mode: 'engine',
+    prompt: `Compacted ${promptCount} earlier turn${promptCount === 1 ? '' : 's'}`,
+    output: [header, ...bullets].join('\n'),
+    error: '',
+    bin: 'compact',
+    sessionId: lastSessionId,
+    endSeq: lastEndSeq,
+    startedAt: older[0]?.startedAt,
+    status: 'done',
+  };
+
+  return [marker, ...recent];
 }
 
 export type KeyedStorage = {

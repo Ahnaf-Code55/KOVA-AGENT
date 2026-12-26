@@ -11,7 +11,7 @@ import { extractThinkingAndText, suggestFollowUps } from './components/outputLog
 import { composeSystemPrompt, loadSystemPromptConfig } from './systemPrompt';
 import { stripContextHints } from './promptTokens';
 import { loadCapabilities } from './capabilities';
-import { loadSessionTurns, saveSessionTurns } from './sessionTurns';
+import { compactTurns, loadSessionTurns, saveSessionTurns } from './sessionTurns';
 import kovaLogo from './assets/kova-logo.png';
 import './kits.css';
 
@@ -46,6 +46,9 @@ type EnginePoll = {
   usage: EngineUsage;
   pendingApproval: PendingApproval | null;
   permissionMode: PermissionMode;
+  fallbackFrom?: string | null;
+  maxTokensBudget?: number;
+  lastEventSeq?: number | null;
   error: string | null;
   done: boolean;
 };
@@ -54,6 +57,14 @@ type ActiveRun = { runId: string; turnId: string; mode: 'cli' | 'engine' };
 
 const STREAM_SAVE_THROTTLE_MS = 1000;
 const POLL_INTERVAL_MS = 220;
+const DEFAULT_MAX_TOKENS_BUDGET = 250_000;
+
+function formatTokenCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  if (count < 1000) return `${Math.round(count)}`;
+  if (count < 100_000) return `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${Math.round(count / 1000)}k`;
+}
 
 type MessageTurn = {
   id: string;
@@ -63,6 +74,9 @@ type MessageTurn = {
   error: string;
   bin: string;
   sessionId?: string;
+  endSeq?: number;
+  fallbackFrom?: string;
+  maxTokensBudget?: number;
   toolCalls?: EngineToolOutcome[];
   usage?: EngineUsage;
   chainStatus?: 'ok' | 'broken' | 'error';
@@ -194,10 +208,12 @@ export default function KovaWorkRun({
   resetKey,
   onClearPending,
   onOpenSettings,
+  onOpenConnectors,
   onForkPrompt,
   onRevertPrompt,
   onBusyChange,
   stopSignal,
+  compactSignal,
   onKitsExtracted,
   onOpenKit,
   kitsEnabled = true,
@@ -216,10 +232,12 @@ export default function KovaWorkRun({
   resetKey?: string | number;
   onClearPending: () => void;
   onOpenSettings: (section?: 'models' | 'vault' | 'repos') => void;
+  onOpenConnectors?: () => void;
   onForkPrompt: (prompt: string) => void;
   onRevertPrompt: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
   stopSignal?: number;
+  compactSignal?: number;
   onKitsExtracted?: (kits: KitItem[]) => void;
   onOpenKit?: (kit: KitItem) => void;
   kitsEnabled?: boolean;
@@ -262,6 +280,7 @@ export default function KovaWorkRun({
   const [showJumpDown, setShowJumpDown] = useState(false);
   const sessionIdRef = useRef<string | null>(null);
   const prevStopRef = useRef(stopSignal ?? 0);
+  const prevCompactRef = useRef(compactSignal ?? 0);
   const emittedKitTurnsRef = useRef(new Set<string>());
   const notifiedTurnsRef = useRef(new Set<string>());
   const lastApprovalToastRef = useRef<string | null>(null);
@@ -422,6 +441,7 @@ export default function KovaWorkRun({
                 error: '',
                 bin: '',
                 sessionId: match.id,
+                endSeq: ev.seq,
                 startedAt: ev.createdAtMs,
                 status: 'done',
               });
@@ -429,6 +449,7 @@ export default function KovaWorkRun({
               recovered[recovered.length - 1] = {
                 ...recovered[recovered.length - 1],
                 output: text,
+                endSeq: ev.seq,
                 status: 'done',
               };
             }
@@ -506,6 +527,13 @@ export default function KovaWorkRun({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stopSignal]);
+
+  useEffect(() => {
+    if (compactSignal !== undefined && compactSignal !== prevCompactRef.current) {
+      prevCompactRef.current = compactSignal;
+      setTurns(prev => (prev.length > 4 ? compactTurns(prev, 4) : prev));
+    }
+  }, [compactSignal]);
 
   useEffect(() => {
     if (!available) return;
@@ -749,6 +777,15 @@ export default function KovaWorkRun({
                 toolCalls: res.toolCalls,
                 usage: res.usage,
                 sessionId: res.sessionId,
+                fallbackFrom: typeof res.fallbackFrom === 'string' && res.fallbackFrom.trim()
+                  ? res.fallbackFrom.trim()
+                  : t.fallbackFrom,
+                maxTokensBudget: typeof res.maxTokensBudget === 'number' && Number.isFinite(res.maxTokensBudget) && res.maxTokensBudget > 0
+                  ? res.maxTokensBudget
+                  : t.maxTokensBudget,
+                endSeq: typeof res.lastEventSeq === 'number' && Number.isFinite(res.lastEventSeq) && res.lastEventSeq >= 0
+                  ? Math.floor(res.lastEventSeq)
+                  : t.endSeq,
                 status: res.done ? (res.status === 'completed' ? 'done' : 'error') : 'running',
                 error: res.error ?? (res.status === 'cancelled' ? 'Cancelled' : ''),
               }
@@ -855,6 +892,20 @@ export default function KovaWorkRun({
     window.setTimeout(() => setCopiedKey(cur => (cur === key ? null : cur)), 1200);
   }
 
+  function revertBackendSession(index: number, target: MessageTurn) {
+    const prevSid = target.sessionId ?? sessionIdRef.current;
+    if (!available || !prevSid) return;
+    if (index === 0) {
+      void invoke('engine_session_revert', { sessionId: prevSid, toSeq: 0 }).catch(() => {});
+      sessionIdRef.current = null;
+      return;
+    }
+    const priorEndSeq = turns[index - 1]?.endSeq;
+    if (typeof priorEndSeq === 'number' && Number.isFinite(priorEndSeq) && priorEndSeq >= 0) {
+      void invoke('engine_session_revert', { sessionId: prevSid, toSeq: Math.floor(priorEndSeq) }).catch(() => {});
+    }
+  }
+
   function revertTo(index: number) {
     const target = turns[index];
     if (!target) return;
@@ -864,11 +915,7 @@ export default function KovaWorkRun({
     if (revertingActive) {
       cancelActiveRunIfAny();
     }
-    const prevSid = target.sessionId ?? sessionIdRef.current;
-    if (available && prevSid && index === 0) {
-      void invoke('engine_session_revert', { sessionId: prevSid, toSeq: 0 }).catch(() => {});
-      sessionIdRef.current = null;
-    }
+    revertBackendSession(index, target);
     setTurns(prev => prev.slice(0, index));
     onRevertPrompt(stripContextHints(target.prompt));
   }
@@ -890,11 +937,7 @@ export default function KovaWorkRun({
     if (!clean) return;
     const target = turns[index];
     if (!target) return;
-    const prevSid = target.sessionId ?? sessionIdRef.current;
-    if (available && prevSid && index === 0) {
-      void invoke('engine_session_revert', { sessionId: prevSid, toSeq: 0 }).catch(() => {});
-      sessionIdRef.current = null;
-    }
+    revertBackendSession(index, target);
     setEditingIdx(null);
     setEditDraft('');
     setTurns(prev => prev.slice(0, index));
@@ -1059,17 +1102,33 @@ export default function KovaWorkRun({
                   )}
                 </div>
 
-                {turn.toolCalls && turn.toolCalls.length > 0 && (
-                  <div className="kova-tool-chips" aria-label="Tool calls">
-                    {turn.toolCalls.map(tc => (
+                {((turn.toolCalls && turn.toolCalls.length > 0) || Boolean(turn.fallbackFrom) || Boolean(turn.usage && turn.usage.totalTokens > 0)) && (
+                  <div className="kova-tool-chips" aria-label="Tool calls and run status">
+                    {turn.fallbackFrom && (
+                      <span
+                        className="kova-tool-chip"
+                        title={`Primary provider failed before output; switched from ${turn.fallbackFrom}`}
+                      >
+                        Switched from {turn.fallbackFrom}
+                      </span>
+                    )}
+                    {turn.toolCalls?.map(tc => (
                       <span key={tc.call_id} className="kova-tool-chip" data-ok={tc.ok ? 'true' : 'false'} title={tc.output.slice(0, 240)}>
                         {tc.name} {tc.ok ? '✓' : '×'}
                       </span>
                     ))}
-                    {turn.usage && turn.usage.totalTokens > 0 && (
-                      <span className="kova-tool-chip kova-usage-chip">{turn.usage.totalTokens} tok</span>
-                    )}
-                    {turn.sessionId && (
+                    {turn.usage && turn.usage.totalTokens > 0 && (() => {
+                      const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
+                      return (
+                        <span
+                          className="kova-tool-chip kova-usage-chip"
+                          title={`${turn.usage.totalTokens.toLocaleString()} / ${budget.toLocaleString()} tokens`}
+                        >
+                          {formatTokenCount(turn.usage.totalTokens)} / {formatTokenCount(budget)} tok
+                        </span>
+                      );
+                    })()}
+                    {turn.sessionId && turn.toolCalls && turn.toolCalls.length > 0 && (
                       <button
                         type="button"
                         className="kova-tool-chip kova-chain-btn"
@@ -1091,6 +1150,9 @@ export default function KovaWorkRun({
 
                 {turn.error && (() => {
                   const targetSection = settingsSectionForError(turn.error);
+                  const isWebSearchBlocked =
+                    turn.error.includes('Live web search was rate-limited') ||
+                    turn.error.includes('Brave Search, Exa, or Tavily');
                   return (
                     <p className="kova-run-error" role="alert">
                       {turn.error}
@@ -1107,6 +1169,14 @@ export default function KovaWorkRun({
                           {' '}
                           <button type="button" className="kova-run-link" onClick={() => void resetBreakerAndRetry(turn.error, turn.prompt)}>
                             Reset breaker &amp; retry
+                          </button>
+                        </>
+                      )}
+                      {isWebSearchBlocked && onOpenConnectors && (
+                        <>
+                          {' '}
+                          <button type="button" className="kova-run-link" onClick={onOpenConnectors}>
+                            Set up search connector
                           </button>
                         </>
                       )}

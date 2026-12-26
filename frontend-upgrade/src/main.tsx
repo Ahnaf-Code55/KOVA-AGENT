@@ -158,6 +158,7 @@ function App() {
   const [homeRunBusy,setHomeRunBusy] = useState(false);
   const [homeHasTurns,setHomeHasTurns] = useState(false);
   const [homeStopSignal,setHomeStopSignal] = useState(0);
+  const [homeCompactSignal,setHomeCompactSignal] = useState(0);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
   const [homeModel,setHomeModel] = useState('OpenRouter API · Claude Sonnet 4');
   const [homeProviderId,setHomeProviderId] = useState('claude-sub');
@@ -775,9 +776,11 @@ function App() {
           resetKey={sessionResetTick}
           onClearPending={() => setHomeRunPrompt('')}
           onOpenSettings={target => openSettingsSection(target ?? 'repos')}
+          onOpenConnectors={() => navigateSection('Connectors')}
           onBusyChange={setHomeRunBusy}
           onActiveChange={setHomeHasTurns}
           stopSignal={homeStopSignal}
+          compactSignal={homeCompactSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}
           kitsEnabled={capabilities.kits}
           onOpenKit={kit => {
@@ -829,6 +832,7 @@ function App() {
             setHomeDraft('');
             setSessionResetTick(t => t + 1);
           }}
+          onCompactSession={() => setHomeCompactSignal(s => s + 1)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
         />

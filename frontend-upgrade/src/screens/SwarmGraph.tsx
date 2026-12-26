@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createRequestGate } from '../governorEvals';
+import { useVisibilityPoll } from '../hooks/useVisibilityPoll';
 import {
   clampSwarmZoom,
   layoutSwarmDag,
@@ -27,22 +28,24 @@ export default function SwarmGraph() {
   const [zoom, setZoom] = useState(1);
   const gate = useRef(createRequestGate());
 
-  const loadReplay = useCallback(async () => {
-    if (!available) return;
+  const loadReplay = useCallback(async (): Promise<boolean> => {
+    if (!available) return true;
     const token = gate.current.next();
     setLoading(true);
     setError('');
     try {
       const raw = await invoke<unknown>('swarm_events_replay', { sinceSeq: 0, limit: 256 });
-      if (!gate.current.isCurrent(token)) return;
+      if (!gate.current.isCurrent(token)) return true;
       const list = Array.isArray(raw)
         ? raw.map(normalizeSwarmEvent).filter((e): e is SwarmEvent => e !== null)
         : [];
       list.sort((a, b) => a.seq - b.seq);
       setEvents(list);
       setScrubIndex(Math.max(0, list.length - 1));
+      return true;
     } catch (reason) {
       if (gate.current.isCurrent(token)) setError(String(reason));
+      return false;
     } finally {
       if (gate.current.isCurrent(token)) setLoading(false);
     }
@@ -53,11 +56,12 @@ export default function SwarmGraph() {
     return () => { gate.current.invalidate(); };
   }, [loadReplay]);
 
-  useEffect(() => {
-    if (!available || mode !== 'live') return;
-    const id = window.setInterval(() => { void loadReplay(); }, 3000);
-    return () => window.clearInterval(id);
-  }, [available, mode, loadReplay]);
+  useVisibilityPoll(loadReplay, {
+    intervalMs: 3000,
+    maxBackoffMs: 30_000,
+    enabled: available && mode === 'live',
+    immediate: false,
+  });
 
   const visibleSlice = useMemo(() => {
     if (!events.length) return [];
