@@ -594,7 +594,7 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "chrome", "chromium", "browser", "open tab", "active tab", "click ", "fill ", "scroll",
     ];
     const FULL_WORDS: &[&str] = &[
-        "temp", "temps", "temperature", "temperatures", "forecast", "humidity",
+        "web", "temp", "temps", "temperature", "temperatures", "forecast", "humidity",
         "rain", "raining", "sunny", "cloudy", "snowing", "timezone", "clock",
         "celsius", "fahrenheit", "stock", "stocks", "crypto", "bitcoin",
         "btc", "eth", "forex", "tweet", "tweets", "headline", "headlines",
@@ -4707,9 +4707,9 @@ pub(crate) fn start_engine_run_inner(
 
     let caps = capabilities.unwrap_or_default();
     let routed_tier = select_tool_tier(&prompt, tool_access.as_deref());
-    // Never strip tools mid-conversation on short follow-ups ("are you sure?", "do it", etc.).
-    let tool_tier = if routed_tier == ToolTier::None && !initial_history.is_empty() {
-        ToolTier::Lean
+    // Never strip tools (including web_search/web_fetch) mid-conversation on follow-up turns.
+    let tool_tier = if routed_tier != ToolTier::Full && !initial_history.is_empty() {
+        ToolTier::Full
     } else {
         routed_tier
     };
