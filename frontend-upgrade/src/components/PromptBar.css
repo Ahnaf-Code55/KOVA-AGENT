@@ -131,10 +131,11 @@
 }
 
 .prompt-bar__menu[data-kind='model'] {
-  right: auto;
+  left: auto;
+  right: 0;
   width: min(336px, calc(100vw - 32px));
   padding: 6px;
-  transform-origin: bottom left;
+  transform-origin: bottom right;
 }
 
 @keyframes prompt-bar-pop {
