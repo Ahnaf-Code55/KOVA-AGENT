@@ -19,6 +19,7 @@ import Settings from './screens/Settings';
 import ContextExplorer from './screens/ContextExplorer';
 import Terminal from './screens/Terminal';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import './tokens.css';
 import './style.css';
@@ -391,6 +392,23 @@ function App() {
       mq.removeEventListener('change', onSchemeChange);
     };
   }, []);
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    let unsub: (() => void) | null = null;
+    void listen<{ url?: string }>('kova:browser-open', () => {
+      setWorkbenchOpen(true);
+      setWorkbenchView('browser');
+      setSection('KOVA Agent');
+    }).then(fn => {
+      if (!alive) fn();
+      else unsub = fn;
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [available]);
   useEffect(() => {
     if (section !== 'Workspace settings' && parseSettingsSectionFromHash(window.location.hash)) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);

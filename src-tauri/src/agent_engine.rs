@@ -2495,12 +2495,36 @@ pub(crate) fn execute_tool_with_runtime(
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "browser_tabs" => (|| -> Result<String, String> {
-            let res = crate::daemon::run_extension_action("list_tabs", json!({}), Duration::from_secs(12))?;
+            let res = if crate::daemon::extension_connected() {
+                crate::daemon::run_extension_action("list_tabs", json!({}), Duration::from_secs(12))?
+            } else {
+                crate::browser::builtin_browser_tabs()
+            };
             Ok(cap_utf8(&res.to_string(), MAX_TOOL_OUTPUT_BYTES))
         })(),
         "browser_snapshot" => (|| -> Result<String, String> {
-            let res = crate::daemon::run_extension_action("snapshot", json!({}), Duration::from_secs(12))?;
-            Ok(cap_utf8(&res.to_string(), MAX_TOOL_OUTPUT_BYTES))
+            if crate::daemon::extension_connected() {
+                let res = crate::daemon::run_extension_action("snapshot", json!({}), Duration::from_secs(12))?;
+                return Ok(cap_utf8(&res.to_string(), MAX_TOOL_OUTPUT_BYTES));
+            }
+            let Some(url) = crate::browser::builtin_browser_current_url() else {
+                return Ok(json!({
+                    "source": "builtin",
+                    "url": Value::Null,
+                    "note": "No page is open in the built-in Browser pane yet. Call browser_action with kind=\"open_tab\" and an http/https url first."
+                }).to_string());
+            };
+            match run_web_fetch(&url, false, cancelled, active_child) {
+                Ok(text) => Ok(cap_utf8(
+                    &json!({ "source": "builtin", "url": url, "content": text }).to_string(),
+                    MAX_TOOL_OUTPUT_BYTES,
+                )),
+                Err(err) => Ok(json!({
+                    "source": "builtin",
+                    "url": url,
+                    "error": err
+                }).to_string()),
+            }
         })(),
         "browser_action" => (|| -> Result<String, String> {
             let kind = call.args.get("kind").and_then(Value::as_str).unwrap_or("").trim();
@@ -2511,7 +2535,14 @@ pub(crate) fn execute_tool_with_runtime(
             if !matches!(kind, "click" | "fill" | "scroll" | "open_tab") {
                 return Err(format!("Unsupported browser_action kind: {kind}"));
             }
-            let res = crate::daemon::run_extension_action("dom_action", call.args.clone(), Duration::from_secs(15))?;
+            let res = if crate::daemon::extension_connected() {
+                crate::daemon::run_extension_action("dom_action", call.args.clone(), Duration::from_secs(15))?
+            } else if kind == "open_tab" {
+                let u = call.args.get("url").and_then(Value::as_str).unwrap_or("");
+                crate::browser::builtin_browser_open_url(u)?
+            } else {
+                crate::browser::builtin_browser_eval_action(kind, &call.args)?
+            };
             Ok(cap_utf8(&res.to_string(), MAX_TOOL_OUTPUT_BYTES))
         })(),
         "lsp_diagnostics" => (|| -> Result<String, String> {

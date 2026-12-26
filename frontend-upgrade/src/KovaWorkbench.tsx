@@ -280,6 +280,34 @@ export default function KovaWorkbench({
     };
   }, [available]);
 
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    let unsub: (() => void) | null = null;
+    void listen<{ url?: string }>('kova:browser-open', event => {
+      const target = typeof event.payload?.url === 'string' ? event.payload.url : '';
+      if (!target) return;
+      const res = normalizeBrowserUrl(target);
+      if (!res.ok || isSelfFrameUrl(res.url, window.location.origin)) return;
+      setUrlError('');
+      setUrlInput(res.url);
+      setHistory(prev => {
+        const next = [...prev, res.url];
+        setHistIdx(next.length - 1);
+        return next;
+      });
+      setFrameKey(k => k + 1);
+      onSelectView('browser');
+    }).then(fn => {
+      if (!alive) fn();
+      else unsub = fn;
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [available, onSelectView]);
+
   function startResizeDrag(e: React.PointerEvent<HTMLDivElement>) {
     if (e.button !== 0 || !onResizeWidth) return;
     e.preventDefault();
