@@ -30,6 +30,7 @@ import {
   Tick02Icon
 } from '@hugeicons/core-free-icons';
 import { parsePromptToken, type PromptToken } from '../promptTokens';
+import { safeGetItem, safeSetItem } from '../storage';
 import './PromptBar.css';
 
 export interface PromptBarSource {
@@ -81,6 +82,7 @@ export interface PromptBarProps {
   onCommandSelect?: (command: PromptBarCommand) => boolean | void;
   onStop?: () => void;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
+  onDetach?: (file: string) => void;
   onDictate?: () => string | void | Promise<string | void>;
   background?: string;
   color?: string;
@@ -109,7 +111,7 @@ type Row = {
   attach?: boolean;
 };
 type Token = PromptToken;
-type Latest = Pick<PromptBarProps, 'onSend' | 'onCommandSelect' | 'onStop' | 'onAttach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
+type Latest = Pick<PromptBarProps, 'onSend' | 'onCommandSelect' | 'onStop' | 'onAttach' | 'onDetach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
 
 interface SendGlyphProps {
   busy: boolean;
@@ -270,6 +272,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onCommandSelect,
   onStop,
   onAttach,
+  onDetach,
   onDictate,
   background = '#19191b',
   color = '#fafafa',
@@ -295,7 +298,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const lastOpen = useRef<string | null>(null);
   const dictation = useRef(0);
   const latest = useRef<Latest>({});
-  latest.current = { onSend, onCommandSelect, onStop, onAttach, onDictate, onModelChange, onEffortChange };
+  latest.current = { onSend, onCommandSelect, onStop, onAttach, onDetach, onDictate, onModelChange, onEffortChange };
 
   const [localDraft, setLocalDraft] = useState('');
   const draft = value ?? localDraft;
@@ -311,7 +314,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const [modelSearch, setModelSearch] = useState('');
   const [recentModelKeys, setRecentModelKeys] = useState<string[]>(() => {
     try {
-      const raw = window.localStorage.getItem('kova-recent-models');
+      const raw = safeGetItem('kova-recent-models');
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 4) : [];
     } catch {
@@ -462,6 +465,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
       void glow.offsetHeight;
       glow.style.transition = '';
     }
+  }, [open, cursor, list]);
+  useLayoutEffect(() => {
+    if (open !== 'model') return;
+    rowRefs.current.length = list.length;
+    rowRefs.current[cursor]?.scrollIntoView?.({ block: 'nearest' });
   }, [open, cursor, list]);
   useEffect(() => {
     if (!open) lastOpen.current = null;
@@ -619,7 +627,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       setModelSearch('');
       setRecentModelKeys(prev => {
         const next = [row.key, ...prev.filter(k => k !== row.key)].slice(0, 4);
-        try { window.localStorage.setItem('kova-recent-models', JSON.stringify(next)); } catch { /* ignore */ }
+        safeSetItem('kova-recent-models', JSON.stringify(next));
         return next;
       });
       triggerPulse();
@@ -835,6 +843,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   className="prompt-bar__search"
                   placeholder="Search models"
                   aria-label="Search models"
+                  aria-activedescendant={list.length > 0 ? `${menuId}-${cursor}` : undefined}
                   autoFocus
                   value={modelSearch}
                   onChange={e => { setModelSearch(e.target.value); setActive(0); }}
@@ -844,10 +853,14 @@ const PromptBar: React.FC<PromptBarProps> = ({
                       setModelOpen(false);
                       setModelSearch('');
                       focusInput();
+                    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && list.length > 0) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setActive((cursor + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length);
                     } else if (e.key === 'Enter' && list.length > 0) {
                       e.preventDefault();
                       e.stopPropagation();
-                      pick(list[0]);
+                      pick(list[cursor]);
                     } else {
                       e.stopPropagation();
                     }
@@ -858,19 +871,26 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 {modelGroups.map(group => (
                   <div key={group.label} className="prompt-bar__group">
                     <div className="prompt-bar__group-label">{group.label}</div>
-                    {group.rows.map(({ row }) => {
+                    {group.rows.map(({ row, flatIndex }) => {
                       const activeRow = row.key === model?.key;
+                      const isMainGroup = group.label !== 'Recent';
+                      const isCursorRow = isMainGroup && flatIndex === cursor;
                       const glyph = (row.group ?? row.name).trim().charAt(0).toUpperCase() || 'K';
                       return (
                         <button
                           key={`${group.label}-${row.key}`}
+                          ref={isMainGroup ? el => { rowRefs.current[flatIndex] = el; } : undefined}
+                          id={isMainGroup ? `${menuId}-${flatIndex}` : undefined}
                           type="button"
                           role="option"
                           tabIndex={-1}
-                          aria-selected={activeRow}
+                          aria-selected={isMainGroup ? isCursorRow : activeRow}
                           className="prompt-bar__row prompt-bar__model-row"
-                          data-current={activeRow ? '' : undefined}
+                          data-current={isCursorRow ? '' : undefined}
                           onMouseDown={e => e.preventDefault()}
+                          onPointerMove={e => {
+                            if (isMainGroup && e.pointerType === 'mouse') setActive(flatIndex);
+                          }}
                           onClick={() => pick(row)}
                         >
                           <span className="prompt-bar__model-glyph" aria-hidden="true">
@@ -954,7 +974,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   className="prompt-bar__chip-x"
                   aria-label={`Remove ${file}`}
                   onClick={() => {
-                    setAttachments(a => a.filter((_, j) => j !== i));
+                    setAttachments(a => {
+                      const next = a.filter((_, j) => j !== i);
+                      if (!next.includes(file)) latest.current.onDetach?.(file);
+                      return next;
+                    });
                     focusInput();
                   }}
                 >

@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,6 +27,8 @@ use tauri::State;
 
 const MAX_STORE_BYTES: u64 = 256 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
+const MAX_MCP_LINE_BYTES: usize = 1024 * 1024;
+const MAX_MCP_CHANNEL_CAP: usize = 16;
 const MAX_SERVERS: usize = 64;
 const MAX_BUNDLES: usize = 128;
 const MAX_NAME_CHARS: usize = 80;
@@ -679,6 +681,86 @@ fn parse_tools_json(val: &Value) -> Vec<McpToolMeta> {
     out
 }
 
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    buf.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return if buf.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+            };
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Ok(None);
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(Some(String::from_utf8_lossy(buf).into_owned()));
+        }
+        let len = available.len();
+        if buf.len().saturating_add(len) > max_bytes {
+            reader.consume(len);
+            return Ok(None);
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+fn spawn_capped_stdio_reader(stdout: ChildStdout) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::sync_channel::<String>(MAX_MCP_CHANNEL_CAP);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        while let Ok(Some(line)) = read_line_capped(&mut reader, &mut buf, MAX_MCP_LINE_BYTES) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn build_mcp_curl_config(url: &str, secret: Option<&str>) -> Result<String, String> {
+    let url = validate_mcp_url(url)?;
+    let is_http = url.starts_with("http://");
+    let mut cfg = String::new();
+    cfg.push_str("silent\nshow-error\n");
+    cfg.push_str(&format!("max-time = {}\n", PROBE_TIMEOUT.as_secs()));
+    cfg.push_str("connect-timeout = 10\n");
+    cfg.push_str("max-filesize = 1048576\n");
+    cfg.push_str("max-redirs = 0\n");
+    if is_http {
+        cfg.push_str("proto = \"=http\"\n");
+        cfg.push_str("noproxy = \"127.0.0.1,localhost,::1\"\n");
+    } else {
+        cfg.push_str("proto = \"=https\"\n");
+        cfg.push_str("tlsv1.2\n");
+    }
+    cfg.push_str("request = \"POST\"\n");
+    cfg.push_str("header = \"Content-Type: application/json\"\n");
+    cfg.push_str("header = \"Accept: application/json\"\n");
+    if let Some(val) = secret {
+        if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+            return Err("Vault secret contains invalid header characters".into());
+        }
+        let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
+        cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
+    }
+    let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
+    cfg.push_str(&format!("url = \"{safe_url}\"\n"));
+    Ok(cfg)
+}
+
 fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
     let cmd = server
         .command
@@ -710,22 +792,7 @@ fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
         .take()
         .ok_or_else(|| "Failed opening MCP stdout".to_string())?;
 
-    let (tx, rx) = mpsc::channel::<String>();
-    thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(line.clone()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    let rx = spawn_capped_stdio_reader(stdout);
 
     let init_req = json!({
         "jsonrpc": "2.0",
@@ -784,35 +851,11 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
         .url
         .as_deref()
         .ok_or_else(|| "https server is missing a URL".to_string())?;
-    let url = validate_mcp_url(url)?;
-    let is_http = url.starts_with("http://");
-    let mut cfg = String::new();
-    cfg.push_str("silent\nshow-error\n");
-    cfg.push_str(&format!("max-time = {}\n", PROBE_TIMEOUT.as_secs()));
-    cfg.push_str("max-redirs = 0\n");
-    if is_http {
-        cfg.push_str("proto = \"=http\"\n");
-        cfg.push_str("noproxy = \"127.0.0.1,localhost,::1\"\n");
-    } else {
-        cfg.push_str("proto = \"=https\"\n");
-        cfg.push_str("tlsv1.2\n");
-    }
-    cfg.push_str("request = \"POST\"\n");
-    cfg.push_str("header = \"Content-Type: application/json\"\n");
-    cfg.push_str("header = \"Accept: application/json\"\n");
-    let mut secret_val: Option<String> = None;
-    if let Some(ref secret_name) = server.secret_name {
-        if let Some(val) = read_secret_internal(secret_name) {
-            if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
-                return Err("Vault secret contains invalid header characters".into());
-            }
-            let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
-            cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
-            secret_val = Some(val);
-        }
-    }
-    let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
-    cfg.push_str(&format!("url = \"{safe_url}\"\n"));
+    let secret_val = server
+        .secret_name
+        .as_deref()
+        .and_then(read_secret_internal);
+    let cfg = build_mcp_curl_config(url, secret_val.as_deref())?;
 
     let payload = json!({
         "jsonrpc": "2.0",
@@ -866,7 +909,11 @@ fn format_mcp_call_result(val: &Value) -> Result<String, String> {
         return Err(msg.to_string());
     }
     let result = val.get("result").unwrap_or(val);
-    if let Some(parts) = result.get("content").and_then(Value::as_array) {
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let body = if let Some(parts) = result.get("content").and_then(Value::as_array) {
         let mut texts = Vec::new();
         for p in parts {
             if let Some(t) = p.get("text").and_then(Value::as_str) {
@@ -874,10 +921,18 @@ fn format_mcp_call_result(val: &Value) -> Result<String, String> {
             }
         }
         if !texts.is_empty() {
-            return Ok(texts.join("\n"));
+            texts.join("\n")
+        } else {
+            serde_json::to_string_pretty(result).map_err(|e| format!("Format error: {e}"))?
         }
+    } else {
+        serde_json::to_string_pretty(result).map_err(|e| format!("Format error: {e}"))?
+    };
+    if is_error {
+        Err(body)
+    } else {
+        Ok(body)
     }
-    serde_json::to_string_pretty(result).map_err(|e| format!("Format error: {e}"))
 }
 
 /// Calls a tool on an enabled MCP server (stdio or HTTPS/loopback HTTP).
@@ -933,22 +988,7 @@ pub(crate) fn call_enabled_mcp_tool(
                     "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
                 }
             });
-            let (tx, rx) = mpsc::channel::<String>();
-            thread::spawn(move || {
-                let mut reader = BufReader::new(stdout);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            if tx.send(line.clone()).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            let rx = spawn_capped_stdio_reader(stdout);
             let _ = writeln!(stdin, "{init_req}");
             let _ = stdin.flush();
             let deadline = Instant::now() + PROBE_TIMEOUT;
@@ -970,27 +1010,7 @@ pub(crate) fn call_enabled_mcp_tool(
             format_mcp_call_result(&val)?
         }
         McpTransport::Https => {
-            let url = validate_mcp_url(server.url.as_deref().unwrap_or(""))?;
-            let is_http = url.starts_with("http://");
-            let mut cfg = String::new();
-            cfg.push_str("silent\nshow-error\n");
-            cfg.push_str(&format!("max-time = {}\n", PROBE_TIMEOUT.as_secs()));
-            cfg.push_str("max-redirs = 0\n");
-            if is_http {
-                cfg.push_str("proto = \"=http\"\nnoproxy = \"127.0.0.1,localhost,::1\"\n");
-            } else {
-                cfg.push_str("proto = \"=https\"\ntlsv1.2\n");
-            }
-            cfg.push_str("request = \"POST\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n");
-            if let Some(ref val) = secret {
-                if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
-                    return Err("Vault secret contains invalid header characters".into());
-                }
-                let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
-                cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
-            }
-            let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
-            cfg.push_str(&format!("url = \"{safe_url}\"\n"));
+            let cfg = build_mcp_curl_config(server.url.as_deref().unwrap_or(""), secret.as_deref())?;
             let payload = json!({
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -1506,6 +1526,83 @@ mod tests {
         let capped = format_session_context_from_store(&servers, &bundles, 48).unwrap();
         assert!(capped.len() <= 48);
     }
+
+    #[test]
+    fn format_mcp_call_result_honors_is_error_flag() {
+        let ok_res = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "content": [{ "type": "text", "text": "all good" }]
+            }
+        });
+        assert_eq!(format_mcp_call_result(&ok_res).unwrap(), "all good");
+
+        let err_res = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "isError": true,
+                "content": [{ "type": "text", "text": "permission denied" }]
+            }
+        });
+        assert_eq!(format_mcp_call_result(&err_res).unwrap_err(), "permission denied");
+
+        let bare_err = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": { "isError": true }
+        });
+        assert!(format_mcp_call_result(&bare_err).is_err());
+    }
+
+    #[test]
+    fn mcp_curl_config_and_stdio_line_reader_enforce_limits() {
+        let cfg = build_mcp_curl_config("https://mcp.example.com/rpc", Some("tok")).unwrap();
+        assert!(cfg.contains("max-filesize = 1048576"));
+        assert!(cfg.contains("connect-timeout = 10"));
+        assert!(cfg.contains("max-redirs = 0"));
+
+        let mut reader = BufReader::new(b"hello\nworld\n".as_slice());
+        let mut buf = Vec::new();
+        assert_eq!(read_line_capped(&mut reader, &mut buf, 16).unwrap().as_deref(), Some("hello\n"));
+        assert_eq!(read_line_capped(&mut reader, &mut buf, 16).unwrap().as_deref(), Some("world\n"));
+        assert_eq!(read_line_capped(&mut reader, &mut buf, 16).unwrap(), None);
+
+        let huge = format!("{}\n", "a".repeat(64));
+        let mut huge_reader = BufReader::new(huge.as_bytes());
+        assert_eq!(read_line_capped(&mut huge_reader, &mut buf, 16).unwrap(), None);
+    }
+
+    #[test]
+    fn registry_parser_sanitizes_control_chars_and_requires_https_urls() {
+        let root = json!({
+            "servers": [{
+                "server": {
+                    "name": "io.example/demo\u{0007}\u{202e}",
+                    "title": "Demo\n\tTitle\u{200b}",
+                    "description": "Line1\r\nLine2\x1b[31m",
+                    "version": "1.0.0\x00",
+                    "remotes": [{ "url": "https://mcp.example.com/sse" }],
+                    "packages": [{ "registryType": "npm", "identifier": "@org/pkg\n" }],
+                    "websiteUrl": "http://insecure.example.com"
+                }
+            }, {
+                "server": {
+                    "name": "io.example/secure",
+                    "websiteUrl": "https://secure.example.com"
+                }
+            }]
+        });
+        let items = parse_registry_servers(&root);
+        assert_eq!(items.len(), 2);
+        assert!(!items[0].title.chars().any(char::is_control));
+        assert!(!items[0].description.chars().any(char::is_control));
+        assert!(!items[0].version.chars().any(char::is_control));
+        assert_eq!(items[0].package_name.as_deref(), Some("@org/pkg"));
+        assert_eq!(items[0].website_url, None);
+        assert_eq!(items[1].website_url.as_deref(), Some("https://secure.example.com"));
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1550,6 +1647,89 @@ fn slug_registry_id(name: &str) -> String {
     s.trim_matches('-').to_string()
 }
 
+fn parse_registry_servers(root: &Value) -> Vec<RegistryServerItem> {
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(arr) = root.get("servers").and_then(Value::as_array) {
+        for entry in arr {
+            let srv = entry.get("server").unwrap_or(entry);
+            let raw_name = srv.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = sanitize_single_line(raw_name, 160);
+            if name.is_empty() || !seen.insert(name.clone()) {
+                continue;
+            }
+            let raw_title = srv
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| name.split('/').next_back().unwrap_or(&name));
+            let title = sanitize_single_line(raw_title, 80);
+            let description = srv
+                .get("description")
+                .and_then(Value::as_str)
+                .map(|s| sanitize_single_line(s, 240))
+                .unwrap_or_default();
+            let version = srv
+                .get("version")
+                .and_then(Value::as_str)
+                .map(|s| sanitize_single_line(s, 32))
+                .unwrap_or_default();
+            let remote_url = srv
+                .get("remotes")
+                .and_then(Value::as_array)
+                .and_then(|rs| rs.iter().find_map(|r| r.get("url").and_then(Value::as_str)))
+                .map(str::trim)
+                .filter(|u| {
+                    u.starts_with("https://")
+                        && !has_control_chars(u)
+                        && !u.chars().any(char::is_whitespace)
+                })
+                .map(str::to_string);
+            let package_name = srv
+                .get("packages")
+                .and_then(Value::as_array)
+                .and_then(|ps| {
+                    ps.iter().find_map(|p| {
+                        let reg = p.get("registryType").and_then(Value::as_str)?;
+                        if reg == "npm" {
+                            p.get("identifier")
+                                .and_then(Value::as_str)
+                                .map(|s| sanitize_single_line(s, 160))
+                                .filter(|s| !s.is_empty())
+                        } else {
+                            None
+                        }
+                    })
+                });
+            let website_url = srv
+                .get("websiteUrl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| {
+                    u.starts_with("https://")
+                        && !has_control_chars(u)
+                        && !u.chars().any(char::is_whitespace)
+                })
+                .map(str::to_string);
+            let id = slug_registry_id(&name);
+            if id.is_empty() {
+                continue;
+            }
+            items.push(RegistryServerItem {
+                id,
+                name,
+                title,
+                description,
+                version,
+                url: remote_url,
+                package_name,
+                website_url,
+            });
+        }
+    }
+    items
+}
+
 /// Searches the official Model Context Protocol Registry (thousands of live servers).
 #[tauri::command]
 pub fn mcp_registry_search(query: String, limit: Option<usize>) -> Result<Vec<RegistryServerItem>, String> {
@@ -1568,6 +1748,12 @@ pub fn mcp_registry_search(query: String, limit: Option<usize>) -> Result<Vec<Re
             "-fsSL",
             "--proto",
             "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "3",
+            "--connect-timeout",
+            "10",
             "--max-time",
             "10",
             "--max-filesize",
@@ -1584,86 +1770,7 @@ pub fn mcp_registry_search(query: String, limit: Option<usize>) -> Result<Vec<Re
             output.status.code().unwrap_or(-1)
         ));
     }
-    let root: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid registry JSON: {e}"))?;
-    let mut items = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    if let Some(arr) = root.get("servers").and_then(serde_json::Value::as_array) {
-        for entry in arr {
-            let srv = entry.get("server").unwrap_or(entry);
-            let name = srv.get("name").and_then(serde_json::Value::as_str).unwrap_or("").trim();
-            if name.is_empty() || !seen.insert(name.to_string()) {
-                continue;
-            }
-            let title = srv
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| name.split('/').next_back().unwrap_or(name))
-                .trim()
-                .chars()
-                .take(80)
-                .collect::<String>();
-            let description = srv
-                .get("description")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(240)
-                .collect::<String>();
-            let version = srv
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(32)
-                .collect::<String>();
-            let remote_url = srv
-                .get("remotes")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|rs| {
-                    rs.iter()
-                        .find_map(|r| r.get("url").and_then(serde_json::Value::as_str))
-                })
-                .filter(|u| u.starts_with("https://"))
-                .map(str::to_string);
-            let package_name = srv
-                .get("packages")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|ps| {
-                    ps.iter().find_map(|p| {
-                        let reg = p.get("registryType").and_then(serde_json::Value::as_str)?;
-                        if reg == "npm" {
-                            p.get("identifier")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string)
-                        } else {
-                            None
-                        }
-                    })
-                });
-            let website_url = srv
-                .get("websiteUrl")
-                .and_then(serde_json::Value::as_str)
-                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-                .map(str::to_string);
-            let id = slug_registry_id(name);
-            if id.is_empty() {
-                continue;
-            }
-            items.push(RegistryServerItem {
-                id,
-                name: name.to_string(),
-                title,
-                description,
-                version,
-                url: remote_url,
-                package_name,
-                website_url,
-            });
-        }
-    }
-    Ok(items)
+    let root: Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("Invalid registry JSON: {e}"))?;
+    Ok(parse_registry_servers(&root))
 }

@@ -32,3 +32,26 @@ test('expandAtMentions adds concise routing hints for @ mentions without mutatin
   assert.equal(expandAtMentions(browser), browser);
   assert.equal(stripContextHints(`${browser}\n\n[Workspace context hints: dup]`), '@browser read this tab');
 });
+
+test('stripContextHints stays anchored to trailing hint blocks and preserves mid-text logs', () => {
+  const logPrompt = 'Check this log:\n[Workspace context hints: user-pasted literal]\nAssertionError: boom';
+  assert.equal(stripContextHints(logPrompt), logPrompt);
+  assert.equal(expandAtMentions(logPrompt), logPrompt);
+
+  const withTrailing = `${logPrompt}\n\n[Workspace context hints: real hint]`;
+  assert.equal(stripContextHints(withTrailing), logPrompt);
+});
+
+test('expandAtMentions replaces trailing hint block when new @ mentions are added or removed', () => {
+  const first = expandAtMentions('@git summarize changes');
+  assert.match(first, /git status/);
+  assert.doesNotMatch(first, /browser_tabs/);
+
+  const updated = expandAtMentions(`${first.replace('@git', '@git @browser')}`);
+  assert.match(updated, /browser_tabs/);
+  assert.match(updated, /git status/);
+  assert.equal((updated.match(/\[Workspace context hints:/g) ?? []).length, 1);
+
+  const strippedMentions = expandAtMentions('plain prompt\n\n[Workspace context hints: stale hint]');
+  assert.equal(strippedMentions, 'plain prompt');
+});

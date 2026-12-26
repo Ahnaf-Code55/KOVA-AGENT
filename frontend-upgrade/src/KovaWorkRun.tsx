@@ -50,6 +50,11 @@ type EnginePoll = {
   done: boolean;
 };
 
+type ActiveRun = { runId: string; turnId: string; mode: 'cli' | 'engine' };
+
+const STREAM_SAVE_THROTTLE_MS = 1000;
+const POLL_INTERVAL_MS = 220;
+
 type MessageTurn = {
   id: string;
   mode: 'cli' | 'engine';
@@ -60,10 +65,17 @@ type MessageTurn = {
   sessionId?: string;
   toolCalls?: EngineToolOutcome[];
   usage?: EngineUsage;
-  chainStatus?: 'ok' | 'broken';
+  chainStatus?: 'ok' | 'broken' | 'error';
   startedAt?: number;
   status: 'running' | 'done' | 'error';
 };
+
+function settingsSectionForError(error: string): 'vault' | 'models' | 'repos' | null {
+  if (error.includes('Missing Vault API key') || error.includes('Secret vault')) return 'vault';
+  if (error.includes('Authentication failed')) return 'models';
+  if (error.includes('not trusted') || error.includes('Trusted repos')) return 'repos';
+  return null;
+}
 
 const ENGINE_PROVIDERS = PREVIEW_PROVIDERS.filter(
   p => p.authMethod === 'api_key' || p.authMethod === 'local',
@@ -203,7 +215,7 @@ export default function KovaWorkRun({
   pendingPrompt: string;
   resetKey?: string | number;
   onClearPending: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: 'models' | 'vault' | 'repos') => void;
   onForkPrompt: (prompt: string) => void;
   onRevertPrompt: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -224,11 +236,24 @@ export default function KovaWorkRun({
   const [internalModel] = useState('anthropic/claude-sonnet-4');
   const engineProviderId = controlledProviderId ?? internalProviderId;
   const engineModel = controlledModel ?? internalModel;
-  const [activeRun, setActiveRun] = useState<{ runId: string; mode: 'cli' | 'engine' } | null>(null);
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [activeRun, setActiveRun] = useState<ActiveRun | null>(null);
+  const activeRunRef = useRef<ActiveRun | null>(null);
+  activeRunRef.current = activeRun;
+  const [startingTurnId, setStartingTurnId] = useState<string | null>(null);
+  const startingTurnIdRef = useRef<string | null>(null);
+  startingTurnIdRef.current = startingTurnId;
+  const startSeqRef = useRef(0);
   const [turns, setTurns] = useState<MessageTurn[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const offsetRef = useRef(0);
+  const saveTimerRef = useRef<number | null>(null);
+  const dirtyPersistRef = useRef(false);
+  const latestPersistRef = useRef<{ scopeKey: string; chatSessionId: string | null | undefined; engineSessionId: string | null; turns: MessageTurn[] }>({
+    scopeKey: workspaceId || 'company',
+    chatSessionId,
+    engineSessionId: null,
+    turns: [],
+  });
   const runScrollRef = useRef<HTMLElement>(null);
   const nearBottomRef = useRef(true);
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
@@ -283,41 +308,84 @@ export default function KovaWorkRun({
   const scopeKey = workspaceId || 'company';
   const hydratedSessionRef = useRef<string | null>(null);
   const prevResetRef = useRef<string | number | undefined>(resetKey);
+  const prevScopeRef = useRef(scopeKey);
+
+  function flushPersist() {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!dirtyPersistRef.current) return;
+    dirtyPersistRef.current = false;
+    const snap = latestPersistRef.current;
+    if (snap.chatSessionId && snap.turns.length > 0) {
+      saveSessionTurns(snap.scopeKey, snap.chatSessionId, snap.engineSessionId, snap.turns);
+    }
+  }
+
+  function clearPendingPersist() {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    dirtyPersistRef.current = false;
+  }
+
+  function cancelActiveRunIfAny() {
+    startSeqRef.current += 1;
+    const current = activeRunRef.current;
+    const pendingTurn = current?.turnId ?? startingTurnIdRef.current;
+    activeRunRef.current = null;
+    startingTurnIdRef.current = null;
+    setActiveRun(null);
+    setStartingTurnId(null);
+    setPendingApproval(null);
+    if (available && current) {
+      const cmd = current.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
+      void invoke(cmd, { runId: current.runId }).catch(() => {});
+    }
+    if (pendingTurn) {
+      setTurns(prev => prev.map(t => (
+        t.id === pendingTurn && t.status === 'running'
+          ? { ...t, status: 'error', error: t.error || 'Cancelled' }
+          : t
+      )));
+    }
+  }
 
   useEffect(() => {
     const resetChanged = prevResetRef.current !== resetKey;
+    const scopeChanged = prevScopeRef.current !== scopeKey;
     prevResetRef.current = resetKey;
+    prevScopeRef.current = scopeKey;
     if (resetChanged && !chatSessionId) {
+      cancelActiveRunIfAny();
+      clearPendingPersist();
       setTurns([]);
-      setActiveRun(null);
-      setActiveTurnId(null);
-      setPendingApproval(null);
       sessionIdRef.current = null;
       hydratedSessionRef.current = null;
       return;
     }
     if (!chatSessionId) {
-      if (hydratedSessionRef.current !== null) {
+      if (hydratedSessionRef.current !== null || scopeChanged) {
+        cancelActiveRunIfAny();
+        flushPersist();
         setTurns([]);
-        setActiveRun(null);
-        setActiveTurnId(null);
-        setPendingApproval(null);
         sessionIdRef.current = null;
         hydratedSessionRef.current = null;
       }
       return;
     }
     const targetKey = `${scopeKey}:${chatSessionId}`;
-    if (hydratedSessionRef.current === targetKey && !resetChanged) return;
+    if (hydratedSessionRef.current === targetKey && !resetChanged && !scopeChanged) return;
     // Do not wipe the live turn we just started when a brand-new chatSessionId is assigned.
-    if (hydratedSessionRef.current === null && activeTurnId !== null) {
+    if (hydratedSessionRef.current === null && !scopeChanged && !resetChanged && (activeRunRef.current !== null || startingTurnIdRef.current !== null)) {
       hydratedSessionRef.current = targetKey;
       return;
     }
+    flushPersist();
+    cancelActiveRunIfAny();
     const saved = loadSessionTurns(scopeKey, chatSessionId);
-    setActiveRun(null);
-    setActiveTurnId(null);
-    setPendingApproval(null);
     setTurns(saved.turns);
     sessionIdRef.current = saved.engineSessionId;
     hydratedSessionRef.current = targetKey;
@@ -368,25 +436,68 @@ export default function KovaWorkRun({
           if (recovered.length > 0 && hydratedSessionRef.current === targetKey) {
             sessionIdRef.current = match.id;
             setTurns(recovered);
+            clearPendingPersist();
             saveSessionTurns(scopeKey, chatSessionId, match.id, recovered);
           }
         })
         .catch(() => {});
       return () => { alive = false; };
     }
-  }, [resetKey, chatSessionId, chatSessionTitle, scopeKey, activeTurnId, available]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey, chatSessionId, chatSessionTitle, scopeKey, available]);
 
   useEffect(() => {
     if (!chatSessionId) return;
     const targetKey = `${scopeKey}:${chatSessionId}`;
     if (hydratedSessionRef.current !== targetKey) return;
-    if (turns.length === 0) return;
-    saveSessionTurns(scopeKey, chatSessionId, sessionIdRef.current, turns);
+    if (turns.length === 0) {
+      clearPendingPersist();
+      return;
+    }
+    latestPersistRef.current = { scopeKey, chatSessionId, engineSessionId: sessionIdRef.current, turns };
+    dirtyPersistRef.current = true;
+    const hasRunning = turns.some(t => t.status === 'running');
+    if (!hasRunning) {
+      flushPersist();
+      return;
+    }
+    if (saveTimerRef.current === null) {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        flushPersist();
+      }, STREAM_SAVE_THROTTLE_MS);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, chatSessionId, turns]);
 
+  useEffect(() => () => {
+    startSeqRef.current += 1;
+    const current = activeRunRef.current;
+    activeRunRef.current = null;
+    startingTurnIdRef.current = null;
+    if (available && current) {
+      const cmd = current.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
+      void invoke(cmd, { runId: current.runId }).catch(() => {});
+    }
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (dirtyPersistRef.current) {
+      dirtyPersistRef.current = false;
+      const snap = latestPersistRef.current;
+      if (snap.chatSessionId && snap.turns.length > 0) {
+        saveSessionTurns(snap.scopeKey, snap.chatSessionId, snap.engineSessionId, snap.turns);
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const running = activeRun !== null || startingTurnId !== null;
+
   useEffect(() => {
-    onBusyChange?.(activeTurnId !== null);
-  }, [activeTurnId, onBusyChange]);
+    onBusyChange?.(running);
+  }, [running, onBusyChange]);
 
   useEffect(() => {
     if (stopSignal !== undefined && stopSignal !== prevStopRef.current) {
@@ -423,24 +534,38 @@ export default function KovaWorkRun({
   }, [available]);
 
   function startPromptWithRepo(prompt: string, targetRepo: string) {
-    if (activeRun && activeTurnId) {
-      const prevCmd = activeRun.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
-      void invoke(prevCmd, { runId: activeRun.runId }).catch(() => {});
-      setPendingApproval(null);
+    const seq = ++startSeqRef.current;
+    const prevRun = activeRunRef.current;
+    const prevTurnId = prevRun?.turnId ?? startingTurnIdRef.current;
+    activeRunRef.current = null;
+    startingTurnIdRef.current = null;
+    setActiveRun(null);
+    setStartingTurnId(null);
+    setPendingApproval(null);
+    if (prevRun) {
+      const prevCmd = prevRun.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
+      void invoke(prevCmd, { runId: prevRun.runId }).catch(() => {});
     }
     const target = detectRunTarget(prompt);
     const mode: 'cli' | 'engine' = runMode === 'cli' ? 'cli' : target.mode;
     const resolvedCliProvider = target.mode === 'cli' && target.providerId ? target.providerId : providerId;
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
+    const markPrevSuperseded = (prev: MessageTurn[]) => (
+      prevTurnId
+        ? prev.map(t => (t.id === prevTurnId && t.status === 'running' ? { ...t, status: 'error' as const, error: t.error || 'Cancelled' } : t))
+        : prev
+    );
+
     if (mode === 'engine') {
       const model = engineModel.trim() || selectedEngineProvider?.modelHint || '';
       if (!model) {
-        setTurns(prev => [...prev, { id, mode, prompt, output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
+        setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
         return;
       }
-      setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now() }]);
-      setActiveTurnId(id);
+      startingTurnIdRef.current = id;
+      setStartingTurnId(id);
+      setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now() }]);
       invoke<EngineHandle>('engine_run_start', {
         workspaceId: workspaceId || 'company',
         provider: engineProviderId,
@@ -454,21 +579,32 @@ export default function KovaWorkRun({
         toolAccess: loadCapabilities().toolAccess,
       }).then(
         handle => {
+          if (seq !== startSeqRef.current) {
+            void invoke('engine_run_cancel', { runId: handle.runId }).catch(() => {});
+            return;
+          }
           sessionIdRef.current = handle.sessionId;
-          setActiveRun({ runId: handle.runId, mode: 'engine' });
+          startingTurnIdRef.current = null;
+          setStartingTurnId(null);
+          const nextRun: ActiveRun = { runId: handle.runId, turnId: id, mode: 'engine' };
+          activeRunRef.current = nextRun;
+          setActiveRun(nextRun);
           setTurns(prev => prev.map(t => (t.id === id ? { ...t, sessionId: handle.sessionId } : t)));
         },
         reason => {
-          setActiveTurnId(null);
+          if (seq !== startSeqRef.current) return;
+          startingTurnIdRef.current = null;
+          setStartingTurnId(null);
           setTurns(prev => prev.map(t => (t.id === id ? { ...t, status: 'error', error: String(reason) } : t)));
         },
       );
       return;
     }
 
-    setTurns(prev => [...prev, { id, mode, prompt, output: '', error: '', bin: '', status: 'running', startedAt: Date.now() }]);
-    setActiveTurnId(id);
+    startingTurnIdRef.current = id;
+    setStartingTurnId(id);
     offsetRef.current = 0;
+    setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: '', status: 'running', startedAt: Date.now() }]);
     invoke<RunHandle>('agent_run_start', {
       providerId: resolvedCliProvider,
       repoCwd: targetRepo,
@@ -476,11 +612,21 @@ export default function KovaWorkRun({
       model: null,
     }).then(
       handle => {
-        setActiveRun({ runId: handle.runId, mode: 'cli' });
+        if (seq !== startSeqRef.current) {
+          void invoke('agent_run_cancel', { runId: handle.runId }).catch(() => {});
+          return;
+        }
+        startingTurnIdRef.current = null;
+        setStartingTurnId(null);
+        const nextRun: ActiveRun = { runId: handle.runId, turnId: id, mode: 'cli' };
+        activeRunRef.current = nextRun;
+        setActiveRun(nextRun);
         setTurns(prev => prev.map(t => (t.id === id ? { ...t, bin: handle.bin } : t)));
       },
       reason => {
-        setActiveTurnId(null);
+        if (seq !== startSeqRef.current) return;
+        startingTurnIdRef.current = null;
+        setStartingTurnId(null);
         setTurns(prev => prev.map(t => (t.id === id ? { ...t, status: 'error', error: String(reason) } : t)));
       },
     );
@@ -578,13 +724,22 @@ export default function KovaWorkRun({
   }, [pendingPrompt, onClearPending, available, providerId, runMode, repoCwd, engineProviderId, engineModel, selectedEngineProvider, workspaceId]);
 
   useEffect(() => {
-    if (!available || !activeRun || !activeTurnId) return;
+    if (!available || !activeRun) return;
     let alive = true;
-    const turnId = activeTurnId;
-    const timer = window.setInterval(() => {
-      if (activeRun.mode === 'engine') {
-        invoke<EnginePoll>('engine_run_poll', { runId: activeRun.runId }).then(res => {
-          if (!alive) return;
+    let timer: number | undefined;
+    const { runId, turnId, mode } = activeRun;
+
+    const isCurrent = () => (
+      alive &&
+      activeRunRef.current?.runId === runId &&
+      activeRunRef.current?.turnId === turnId
+    );
+
+    const poll = () => {
+      if (!isCurrent()) return;
+      if (mode === 'engine') {
+        invoke<EnginePoll>('engine_run_poll', { runId }).then(res => {
+          if (!isCurrent()) return;
           setPendingApproval(res.done ? null : (res.pendingApproval ?? null));
           setTurns(prev => prev.map(t => (
             t.id === turnId
@@ -600,28 +755,34 @@ export default function KovaWorkRun({
               : t
           )));
           if (res.done) {
-            setActiveTurnId(null);
-            window.clearInterval(timer);
+            activeRunRef.current = null;
+            setActiveRun(null);
+            return;
           }
+          timer = window.setTimeout(poll, POLL_INTERVAL_MS);
         }, reason => {
-          if (!alive) return;
+          if (!isCurrent()) return;
           setPendingApproval(null);
           setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason) } : t)));
-          setActiveTurnId(null);
-          window.clearInterval(timer);
+          activeRunRef.current = null;
+          setActiveRun(null);
         });
         return;
       }
 
       invoke<RunPoll>('agent_run_poll', {
-        runId: activeRun.runId,
+        runId,
         offset: offsetRef.current,
       }).then(res => {
-        if (!alive) return;
-        offsetRef.current = res.nextOffset;
-        if (res.chunk) {
-          setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, output: t.output + res.chunk } : t)));
-          if (runScrollRef.current) runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+        if (!isCurrent()) return;
+        if (res.nextOffset > offsetRef.current) {
+          offsetRef.current = res.nextOffset;
+          if (res.chunk) {
+            setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, output: t.output + res.chunk } : t)));
+            if (runScrollRef.current && nearBottomRef.current) {
+              runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+            }
+          }
         }
         if (res.done) {
           const nextError = res.error
@@ -634,36 +795,45 @@ export default function KovaWorkRun({
               ? { ...t, status: nextError ? 'error' : 'done', error: nextError }
               : t
           )));
-          setActiveTurnId(null);
-          window.clearInterval(timer);
+          activeRunRef.current = null;
+          setActiveRun(null);
+          return;
         }
+        timer = window.setTimeout(poll, POLL_INTERVAL_MS);
       }, reason => {
-        if (!alive) return;
+        if (!isCurrent()) return;
         setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason) } : t)));
-        setActiveTurnId(null);
-        window.clearInterval(timer);
+        activeRunRef.current = null;
+        setActiveRun(null);
       });
-    }, 220);
-    return () => { alive = false; window.clearInterval(timer); };
-  }, [available, activeRun, activeTurnId]);
+    };
+
+    timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+    return () => {
+      alive = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [available, activeRun]);
 
   async function respondApproval(decision: 'approve' | 'accept_edits' | 'deny') {
-    if (!available || !activeRun || !pendingApproval) return;
+    const current = activeRunRef.current;
+    if (!available || !current || !pendingApproval) return;
     const callId = pendingApproval.callId;
     setPendingApproval(null);
     try {
-      await invoke('engine_run_approve', { runId: activeRun.runId, callId, decision });
+      await invoke('engine_run_approve', { runId: current.runId, callId, decision });
     } catch {
       // Poll loop surfaces errors.
     }
   }
 
   async function cancelRun() {
-    if (!available || !activeRun) return;
+    const current = activeRunRef.current;
+    if (!available || !current) return;
     setPendingApproval(null);
     try {
-      const cmd = activeRun.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
-      await invoke(cmd, { runId: activeRun.runId });
+      const cmd = current.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
+      await invoke(cmd, { runId: current.runId });
     } catch {
       // Poll loop surfaces errors.
     }
@@ -675,7 +845,7 @@ export default function KovaWorkRun({
       const res = await invoke<{ ok: boolean }>('engine_session_verify', { sessionId });
       setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, chainStatus: res.ok ? 'ok' : 'broken' } : t)));
     } catch {
-      setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, chainStatus: 'broken' } : t)));
+      setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, chainStatus: 'error' } : t)));
     }
   }
 
@@ -688,11 +858,11 @@ export default function KovaWorkRun({
   function revertTo(index: number) {
     const target = turns[index];
     if (!target) return;
-    const revertingActive = activeTurnId !== null && turns.slice(index).some(t => t.id === activeTurnId);
+    const current = activeRunRef.current;
+    const pendingTurn = current?.turnId ?? startingTurnIdRef.current;
+    const revertingActive = pendingTurn !== null && turns.slice(index).some(t => t.id === pendingTurn);
     if (revertingActive) {
-      void cancelRun();
-      setActiveTurnId(null);
-      setActiveRun(null);
+      cancelActiveRunIfAny();
     }
     const prevSid = target.sessionId ?? sessionIdRef.current;
     if (available && prevSid && index === 0) {
@@ -700,10 +870,9 @@ export default function KovaWorkRun({
       sessionIdRef.current = null;
     }
     setTurns(prev => prev.slice(0, index));
-    onRevertPrompt(target.prompt);
+    onRevertPrompt(stripContextHints(target.prompt));
   }
 
-  const running = activeTurnId !== null;
   const hasContent = running || turns.length > 0 || Boolean(trustPrompt);
 
   function sendInteractivePrompt(prompt: string) {
@@ -882,8 +1051,8 @@ export default function KovaWorkRun({
                         targetKey={`${turn.id}-u`}
                         copiedKey={copiedKey}
                         onCopy={() => copyText(`${turn.id}-u`, stripContextHints(turn.prompt))}
-                        onEdit={() => { setEditingIdx(idx); setEditDraft(turn.prompt); }}
-                        onFork={() => onForkPrompt(turn.prompt)}
+                        onEdit={() => { setEditingIdx(idx); setEditDraft(stripContextHints(turn.prompt)); }}
+                        onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
                         onRevert={() => revertTo(idx)}
                       />
                     </>
@@ -905,45 +1074,53 @@ export default function KovaWorkRun({
                         type="button"
                         className="kova-tool-chip kova-chain-btn"
                         data-ok={turn.chainStatus === 'ok' ? 'true' : turn.chainStatus === 'broken' ? 'false' : undefined}
+                        title={turn.chainStatus === 'error' ? 'Could not verify chain (IPC error). Click to retry.' : undefined}
                         onClick={() => void verifyTurnChain(turn.id, turn.sessionId!)}
                       >
-                        {turn.chainStatus === 'ok' ? 'Chain ✓' : turn.chainStatus === 'broken' ? 'Broken!' : 'Verify chain'}
+                        {turn.chainStatus === 'ok'
+                          ? 'Chain ✓'
+                          : turn.chainStatus === 'broken'
+                            ? 'Broken!'
+                            : turn.chainStatus === 'error'
+                              ? 'Verify failed'
+                              : 'Verify chain'}
                       </button>
                     )}
                   </div>
                 )}
 
-                {turn.error && (
-                  <p className="kova-run-error" role="alert">
-                    {turn.error}
-                    {(turn.error.includes('not trusted') || turn.error.includes('Trusted repos')) && (
-                      <>
-                        {' '}
-                        <button type="button" className="kova-run-link" onClick={() => void pickFolderAndRetry(turn.prompt)}>
-                          Choose folder…
-                        </button>
-                      </>
-                    )}
-                    {turn.error.includes('Circuit breaker is open') && (
-                      <>
-                        {' '}
-                        <button type="button" className="kova-run-link" onClick={() => void resetBreakerAndRetry(turn.error, turn.prompt)}>
-                          Reset breaker &amp; retry
-                        </button>
-                      </>
-                    )}
-                    {(turn.error.includes('Missing Vault API key') ||
-                      turn.error.includes('Authentication failed') ||
-                      turn.error.includes('Secret vault')) && (
-                      <>
-                        {' '}
-                        <button type="button" className="kova-run-link" onClick={onOpenSettings}>
-                          Open Settings
-                        </button>
-                      </>
-                    )}
-                  </p>
-                )}
+                {turn.error && (() => {
+                  const targetSection = settingsSectionForError(turn.error);
+                  return (
+                    <p className="kova-run-error" role="alert">
+                      {turn.error}
+                      {(turn.error.includes('not trusted') || turn.error.includes('Trusted repos')) && (
+                        <>
+                          {' '}
+                          <button type="button" className="kova-run-link" onClick={() => void pickFolderAndRetry(turn.prompt)}>
+                            Choose folder…
+                          </button>
+                        </>
+                      )}
+                      {turn.error.includes('Circuit breaker is open') && (
+                        <>
+                          {' '}
+                          <button type="button" className="kova-run-link" onClick={() => void resetBreakerAndRetry(turn.error, turn.prompt)}>
+                            Reset breaker &amp; retry
+                          </button>
+                        </>
+                      )}
+                      {targetSection && (
+                        <>
+                          {' '}
+                          <button type="button" className="kova-run-link" onClick={() => onOpenSettings(targetSection)}>
+                            Open Settings
+                          </button>
+                        </>
+                      )}
+                    </p>
+                  );
+                })()}
 
                 {(turn.output || turn.status === 'running') && (
                   <div className="kova-msg kova-msg-ai" data-running={turn.status === 'running' ? 'true' : undefined}>
@@ -1031,7 +1208,7 @@ export default function KovaWorkRun({
                             copiedKey={copiedKey}
                             onCopy={() => copyText(`${turn.id}-a`, parsed.body)}
                             onRegen={() => rerunFromIndex(idx, turn.prompt)}
-                            onFork={() => onForkPrompt(turn.prompt)}
+                            onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
                             onRevert={() => revertTo(idx)}
                           />
                         )}

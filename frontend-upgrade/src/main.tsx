@@ -37,7 +37,7 @@ import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { loadChatSessions, prependChatSession, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
-import { deleteSessionTurns } from './sessionTurns';
+import { deleteSessionTurns, pruneOrphanedSessionTurns } from './sessionTurns';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
@@ -146,7 +146,7 @@ function App() {
     if (modeForSection(section) === nextMode) return;
     setSection(nextMode === 'chat' ? lastChatSection : lastWorkspaceSection);
   }
-  function openSettingsSection(settingsSection: 'general' | 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
+  function openSettingsSection(settingsSection: 'general' | 'models' | 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
     if (section !== 'Workspace settings') setLastSection(section);
     window.history.replaceState(null, '', formatSettingsHash(settingsSection));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -196,7 +196,9 @@ function App() {
   const [activeKitId,setActiveKitId] = useState<string | null>(null);
   const [relayRooms,setRelayRooms] = useState<string[]>([]);
   useEffect(() => {
-    setChatSessions(loadChatSessions(sessionScope));
+    const loadedSessions = loadChatSessions(sessionScope);
+    setChatSessions(loadedSessions);
+    pruneOrphanedSessionTurns(sessionScope, loadedSessions.map(s => s.id));
     try {
       const raw = safeGetItem(`kova-pinned-sessions:${sessionScope}`);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -271,6 +273,7 @@ function App() {
     setChatSessions(added.sessions);
     setActiveSessionId(added.created.id);
     saveChatSessions(sessionScope, added.sessions);
+    pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
     setHomeRunPrompt(message);
   }
   function openChatSession(item: ChatSessionItem) {
@@ -771,7 +774,7 @@ function App() {
           pendingPrompt={homeRunPrompt}
           resetKey={sessionResetTick}
           onClearPending={() => setHomeRunPrompt('')}
-          onOpenSettings={() => openSettingsSection('repos')}
+          onOpenSettings={target => openSettingsSection(target ?? 'repos')}
           onBusyChange={setHomeRunBusy}
           onActiveChange={setHomeHasTurns}
           stopSignal={homeStopSignal}
@@ -789,6 +792,7 @@ function App() {
               setChatSessions(added.sessions);
               setActiveSessionId(added.created.id);
               saveChatSessions(sessionScope, added.sessions);
+              pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
             }
             setHomeDraft(prompt);
           }}
@@ -817,7 +821,14 @@ function App() {
           workspaceId={workspaceId}
           onOpenWorkbench={tab => { setWorkbenchOpen(true); setWorkbenchView(tab); }}
           onNewSession={() => { setActiveSessionId(null); setHomeDraft(''); setSessionResetTick(t => t + 1); }}
-          onClearSession={() => { setHomeDraft(''); setSessionResetTick(t => t + 1); }}
+          onClearSession={() => {
+            if (activeSessionId) {
+              deleteSessionTurns(sessionScope, activeSessionId);
+            }
+            setActiveSessionId(null);
+            setHomeDraft('');
+            setSessionResetTick(t => t + 1);
+          }}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
         />

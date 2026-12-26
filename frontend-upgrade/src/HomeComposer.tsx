@@ -456,7 +456,12 @@ export default function HomeComposer({
     if (!activeRunId || !available) return;
     let stopped = false;
     let timer: number | undefined;
+    let pollErrors = 0;
+    const MAX_POLL_RETRIES = 3;
     const runId = activeRunId;
+
+    const isNonTransientPollError = (message: string) =>
+      /run not found|unknown run|malformed|invalid/i.test(message);
 
     const poll = async () => {
       try {
@@ -464,6 +469,7 @@ export default function HomeComposer({
         if (stopped) return;
         const snapshot = parseAgentRunSnapshot(raw);
         if (snapshot.runId !== runId) return;
+        pollErrors = 0;
         setRun(previous => (previous && previous.runId === runId ? applyAgentRunSnapshot(previous, snapshot) : previous));
         if (!snapshot.done) {
           timer = window.setTimeout(() => { void poll(); }, AGENT_RUN_POLL_MS);
@@ -471,6 +477,11 @@ export default function HomeComposer({
       } catch (reason) {
         if (stopped) return;
         const message = errorMessage(reason);
+        pollErrors += 1;
+        if (!isNonTransientPollError(message) && pollErrors <= MAX_POLL_RETRIES) {
+          timer = window.setTimeout(() => { void poll(); }, AGENT_RUN_POLL_MS * pollErrors);
+          return;
+        }
         setRunError(message);
         setRun(previous => (previous && previous.runId === runId ? terminalAgentRunState(previous, 'failed', message) : previous));
       }
@@ -491,7 +502,12 @@ export default function HomeComposer({
     }
   }, []);
 
-  async function beginRun(route: AgentRunRoute, prompt: string, effort: string | undefined, submittedDraft: string) {
+  async function beginRun(
+    route: AgentRunRoute,
+    prompt: string,
+    effort: string | undefined,
+    submittedDraft: string,
+  ) {
     const seq = ++startSeqRef.current;
     setStarting(true);
     setNotice('');
@@ -619,17 +635,19 @@ export default function HomeComposer({
     const expanded = expandAtMentions(text);
     const message = [expanded, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
     const maxBytes = onStartSession ? MAX_AGENT_PROMPT_BYTES : RELAY_MAX_BODY;
-    if (message.length > maxBytes) {
+    if (new TextEncoder().encode(message).byteLength > maxBytes) {
       setNotice(`The message and attachments exceed the ${Math.round(maxBytes / 1024)} KB limit. Remove a file or shorten the draft.`);
       return false;
     }
     const route = available ? enabledRoutes.find(candidate => candidate.id === modelKey) : undefined;
     if (route) {
       if (starting || running) return false;
+      for (const name of attachments) contents.current.delete(name);
       setNotice('');
       void beginRun(route, message, effort, draft);
       return true;
     }
+    for (const name of attachments) contents.current.delete(name);
     setNotice('');
     if (onStartSession) {
       onStartSession(message);
@@ -654,6 +672,7 @@ export default function HomeComposer({
         else onExternalStop?.();
       }}
       onAttach={attach}
+      onDetach={name => { contents.current.delete(name); }}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
       onModelChange={model => {
         const sep = model.key.indexOf('::');

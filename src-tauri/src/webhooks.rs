@@ -1,9 +1,9 @@
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,9 +11,14 @@ use tauri::{AppHandle, Emitter, State};
 
 const DEFAULT_PORT: u16 = 47821;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+const MAX_STORED_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_EVENTS: usize = 100;
+const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+const HOOK_RATE_WINDOW_MS: u64 = 10_000;
+const HOOK_RATE_MAX_REQUESTS: usize = 60;
+const HOOK_RATE_MAX_CLIENTS: usize = 1_024;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
 static EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -237,23 +242,114 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
     )
 }
 
+struct WorkerGuard(Arc<AtomicUsize>);
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct IpRateLimiter {
+    window_ms: u64,
+    max_requests: usize,
+    max_clients: usize,
+    buckets: HashMap<String, VecDeque<u64>>,
+}
+
+impl IpRateLimiter {
+    fn new(window_ms: u64, max_requests: usize, max_clients: usize) -> Self {
+        Self {
+            window_ms: window_ms.max(1),
+            max_requests: max_requests.max(1),
+            max_clients: max_clients.max(1),
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn allow(&mut self, ip: &str, now_ms: u64) -> bool {
+        let cutoff = now_ms.saturating_sub(self.window_ms);
+        if !self.buckets.contains_key(ip) && self.buckets.len() >= self.max_clients {
+            self.buckets.retain(|_, hits| {
+                while matches!(hits.front(), Some(&ts) if ts <= cutoff) {
+                    hits.pop_front();
+                }
+                !hits.is_empty()
+            });
+            if self.buckets.len() >= self.max_clients {
+                return false;
+            }
+        }
+        let hits = self.buckets.entry(ip.to_string()).or_default();
+        while matches!(hits.front(), Some(&ts) if ts <= cutoff) {
+            hits.pop_front();
+        }
+        if hits.len() >= self.max_requests {
+            return false;
+        }
+        hits.push_back(now_ms);
+        true
+    }
+}
+
+fn truncate_utf8(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !raw.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &raw[..cut]
+}
+
+fn build_capped_webhook_payload(body: &str) -> Value {
+    if body.len() <= MAX_STORED_PAYLOAD_BYTES {
+        let parsed: Value =
+            serde_json::from_str(body).unwrap_or_else(|_| json!({ "raw": body }));
+        if serde_json::to_vec(&parsed).is_ok_and(|v| v.len() <= MAX_STORED_PAYLOAD_BYTES) {
+            return parsed;
+        }
+    }
+    let mut preview_cap = MAX_STORED_PAYLOAD_BYTES.saturating_sub(1024);
+    loop {
+        let candidate = json!({
+            "truncated": true,
+            "originalBytes": body.len(),
+            "preview": truncate_utf8(body, preview_cap),
+        });
+        if serde_json::to_vec(&candidate).is_ok_and(|v| v.len() <= MAX_STORED_PAYLOAD_BYTES)
+            || preview_cap == 0
+        {
+            return candidate;
+        }
+        preview_cap /= 2;
+    }
+}
+
 fn host_allowed(host: Option<&str>, port: u16) -> bool {
     let Some(h) = host else { return false };
     let h = h.trim().to_ascii_lowercase();
     h == format!("127.0.0.1:{port}")
         || h == format!("localhost:{port}")
-        || h == "127.0.0.1"
-        || h == "localhost"
+        || h == format!("[::1]:{port}")
+}
+
+fn verify_secret_value(expected: Option<&str>, provided: Option<&str>) -> bool {
+    let Some(exp) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(prov) = provided else {
+        return false;
+    };
+    constant_time_eq(exp.as_bytes(), prov.as_bytes())
 }
 
 /// Fail-closed webhook authentication: checks Secret Vault first (`webhook_<hook_id>`),
-/// then falls back to `config.json` triggers. Rejects on errors, unknown hooks, or empty secrets.
+/// then falls back to `config.json` triggers. Rejects on errors, unknown hooks, or empty/whitespace secrets.
 fn verify_hook_secret(hook_id: &str, provided: Option<&str>) -> bool {
     let vault_key = format!("webhook_{hook_id}");
     if let Some(vault_secret) = crate::secrets::read_secret_internal(&vault_key) {
-        return provided
-            .map(|p| constant_time_eq(vault_secret.as_bytes(), p.as_bytes()))
-            .unwrap_or(false);
+        return verify_secret_value(Some(&vault_secret), provided);
     }
     let Ok(cfg) = crate::config::config_read() else {
         return false;
@@ -265,13 +361,11 @@ fn verify_hook_secret(hook_id: &str, provided: Option<&str>) -> bool {
         let tid = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
         if tid == hook_id {
             let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-            let expected = t.get("secret").and_then(|v| v.as_str()).unwrap_or("");
-            if !enabled || expected.is_empty() {
+            let expected = t.get("secret").and_then(|v| v.as_str());
+            if !enabled {
                 return false;
             }
-            return provided
-                .map(|p| constant_time_eq(expected.as_bytes(), p.as_bytes()))
-                .unwrap_or(false);
+            return verify_secret_value(expected, provided);
         }
     }
     false
@@ -340,84 +434,128 @@ pub fn webhook_server_start(
 
     let thread = std::thread::spawn(move || {
         let _guard = RunningGuard(running_for_thread);
+        let active_workers = Arc::new(AtomicUsize::new(0));
+        let rate_limiter = Arc::new(Mutex::new(IpRateLimiter::new(
+            HOOK_RATE_WINDOW_MS,
+            HOOK_RATE_MAX_REQUESTS,
+            HOOK_RATE_MAX_CLIENTS,
+        )));
         while !stop_for_thread.load(Ordering::Relaxed) {
             match listener.accept() {
-                Ok((mut stream, _addr)) => match parse_http_request(&mut stream) {
-                    ParseOutcome::TooLarge => {
+                Ok((mut stream, addr)) => {
+                    if active_workers.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_CONNECTIONS {
+                        active_workers.fetch_sub(1, Ordering::AcqRel);
                         send_http(
                             &mut stream,
-                            "413 Payload Too Large",
-                            r#"{"ok":false,"error":"payload too large"}"#,
+                            "503 Service Unavailable",
+                            r#"{"ok":false,"error":"too many concurrent connections"}"#,
                         );
+                        continue;
                     }
-                    ParseOutcome::BadRequest(msg) => {
-                        let body = json!({ "ok": false, "error": msg }).to_string();
-                        send_http(&mut stream, "400 Bad Request", &body);
-                    }
-                    ParseOutcome::Ok(method, path, headers, body) => {
-                        if !host_allowed(headers.get("host").map(|s| s.as_str()), bind_port) {
-                            send_http(
-                                &mut stream,
-                                "403 Forbidden",
-                                r#"{"ok":false,"error":"invalid host header"}"#,
-                            );
-                        } else if method == "GET" && path == "/health" {
-                            send_http(&mut stream, "200 OK", r#"{"ok":true,"backend":"rust"}"#);
-                        } else if method == "POST" && path.starts_with("/hooks/") {
-                            let hook_id = path.trim_start_matches("/hooks/").trim_matches('/');
-                            if hook_id.is_empty()
-                                || hook_id.len() > 128
-                                || !hook_id
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                            {
+                    let worker_counter = Arc::clone(&active_workers);
+                    let events_w = Arc::clone(&events);
+                    let limiter_w = Arc::clone(&rate_limiter);
+                    let app_w = app.clone();
+                    let peer_ip = addr.ip().to_string();
+                    std::thread::spawn(move || {
+                        let _worker_guard = WorkerGuard(worker_counter);
+                        match parse_http_request(&mut stream) {
+                            ParseOutcome::TooLarge => {
                                 send_http(
                                     &mut stream,
-                                    "400 Bad Request",
-                                    r#"{"ok":false,"error":"invalid hook id"}"#,
-                                );
-                            } else if !verify_hook_secret(
-                                hook_id,
-                                headers.get("x-md-webhook-secret").map(|s| s.as_str()),
-                            ) {
-                                send_http(
-                                    &mut stream,
-                                    "401 Unauthorized",
-                                    r#"{"ok":false,"error":"unauthorized webhook"}"#,
-                                );
-                            } else {
-                                let payload: Value = serde_json::from_str(&body)
-                                    .unwrap_or_else(|_| json!({ "raw": body }));
-                                let seq = EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
-                                let rec = WebhookEventRecord {
-                                    id: format!("wh-{}-{seq}", now_epoch_ms()),
-                                    hook_id: hook_id.to_string(),
-                                    received_at: now_epoch_ms(),
-                                    payload,
-                                };
-                                if let Ok(mut list) = events.lock() {
-                                    list.push(rec.clone());
-                                    if list.len() > MAX_EVENTS {
-                                        let drop_n = list.len() - MAX_EVENTS;
-                                        list.drain(0..drop_n);
-                                    }
-                                }
-                                let _ = app.emit("webhook:inbound", rec);
-                                send_http(
-                                    &mut stream,
-                                    "202 Accepted",
-                                    r#"{"ok":true,"queued":true}"#,
+                                    "413 Payload Too Large",
+                                    r#"{"ok":false,"error":"payload too large"}"#,
                                 );
                             }
-                        } else {
-                            send_http(
-                                &mut stream,
-                                "404 Not Found",
-                                r#"{"ok":false,"error":"not found"}"#,
-                            );
+                            ParseOutcome::BadRequest(msg) => {
+                                let body = json!({ "ok": false, "error": msg }).to_string();
+                                send_http(&mut stream, "400 Bad Request", &body);
+                            }
+                            ParseOutcome::Ok(method, path, headers, body) => {
+                                if !host_allowed(headers.get("host").map(|s| s.as_str()), bind_port)
+                                {
+                                    send_http(
+                                        &mut stream,
+                                        "403 Forbidden",
+                                        r#"{"ok":false,"error":"invalid host header"}"#,
+                                    );
+                                } else if method == "GET" && path == "/health" {
+                                    send_http(
+                                        &mut stream,
+                                        "200 OK",
+                                        r#"{"ok":true,"backend":"rust"}"#,
+                                    );
+                                } else if method == "POST" && path.starts_with("/hooks/") {
+                                    let allowed = limiter_w
+                                        .lock()
+                                        .map(|mut l| l.allow(&peer_ip, now_epoch_ms()))
+                                        .unwrap_or(false);
+                                    if !allowed {
+                                        send_http(
+                                            &mut stream,
+                                            "429 Too Many Requests",
+                                            r#"{"ok":false,"error":"rate limit exceeded"}"#,
+                                        );
+                                        return;
+                                    }
+                                    let hook_id = path
+                                        .strip_prefix("/hooks/")
+                                        .unwrap_or("")
+                                        .trim_matches('/');
+                                    if hook_id.is_empty()
+                                        || hook_id.len() > 128
+                                        || !hook_id.bytes().all(|b| {
+                                            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+                                        })
+                                    {
+                                        send_http(
+                                            &mut stream,
+                                            "400 Bad Request",
+                                            r#"{"ok":false,"error":"invalid hook id"}"#,
+                                        );
+                                    } else if !verify_hook_secret(
+                                        hook_id,
+                                        headers.get("x-md-webhook-secret").map(|s| s.as_str()),
+                                    ) {
+                                        send_http(
+                                            &mut stream,
+                                            "401 Unauthorized",
+                                            r#"{"ok":false,"error":"unauthorized webhook"}"#,
+                                        );
+                                    } else {
+                                        let payload = build_capped_webhook_payload(&body);
+                                        let seq = EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
+                                        let rec = WebhookEventRecord {
+                                            id: format!("wh-{}-{seq}", now_epoch_ms()),
+                                            hook_id: hook_id.to_string(),
+                                            received_at: now_epoch_ms(),
+                                            payload,
+                                        };
+                                        if let Ok(mut list) = events_w.lock() {
+                                            list.push(rec.clone());
+                                            if list.len() > MAX_EVENTS {
+                                                let drop_n = list.len() - MAX_EVENTS;
+                                                list.drain(0..drop_n);
+                                            }
+                                        }
+                                        let _ = app_w.emit("webhook:inbound", rec);
+                                        send_http(
+                                            &mut stream,
+                                            "202 Accepted",
+                                            r#"{"ok":true,"queued":true}"#,
+                                        );
+                                    }
+                                } else {
+                                    send_http(
+                                        &mut stream,
+                                        "404 Not Found",
+                                        r#"{"ok":false,"error":"not found"}"#,
+                                    );
+                                }
+                            }
                         }
-                    }
-                },
+                    });
+                }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(80));
                 }
@@ -451,8 +589,55 @@ mod tests {
     fn host_header_blocks_dns_rebinding() {
         assert!(host_allowed(Some("127.0.0.1:47821"), 47821));
         assert!(host_allowed(Some("localhost:47821"), 47821));
+        assert!(host_allowed(Some("[::1]:47821"), 47821));
+        assert!(!host_allowed(Some("127.0.0.1"), 47821));
+        assert!(!host_allowed(Some("localhost"), 47821));
+        assert!(!host_allowed(Some("127.0.0.1:9999"), 47821));
         assert!(!host_allowed(Some("evil.example.com"), 47821));
         assert!(!host_allowed(None, 47821));
+    }
+
+    #[test]
+    fn empty_or_whitespace_secret_fails_closed() {
+        assert!(!verify_secret_value(None, Some("abc")));
+        assert!(!verify_secret_value(Some(""), Some("")));
+        assert!(!verify_secret_value(Some("   \t\n  "), Some("   \t\n  ")));
+        assert!(!verify_secret_value(Some("   "), Some("anything")));
+        assert!(!verify_secret_value(Some("real-secret"), Some("wrong")));
+        assert!(!verify_secret_value(Some("real-secret"), None));
+        assert!(verify_secret_value(Some("real-secret"), Some("real-secret")));
+    }
+
+    #[test]
+    fn webhook_payload_is_capped_at_64kb() {
+        let small = build_capped_webhook_payload(r#"{"ok":true}"#);
+        assert_eq!(small["ok"], true);
+
+        let huge_body = format!(r#"{{"data":"{}"}}"#, "x".repeat(200 * 1024));
+        let capped = build_capped_webhook_payload(&huge_body);
+        assert_eq!(capped["truncated"], true);
+        assert_eq!(capped["originalBytes"], huge_body.len());
+        let encoded_len = serde_json::to_vec(&capped).unwrap().len();
+        assert!(
+            encoded_len <= MAX_STORED_PAYLOAD_BYTES,
+            "capped payload exceeded 64 KB: {encoded_len}"
+        );
+
+        // Escaping-heavy payload under 64 KB raw that expands past 64 KB when JSON-encoded.
+        let quotes = "\"".repeat(50 * 1024);
+        let capped_quotes = build_capped_webhook_payload(&quotes);
+        assert_eq!(capped_quotes["truncated"], true);
+        assert!(serde_json::to_vec(&capped_quotes).unwrap().len() <= MAX_STORED_PAYLOAD_BYTES);
+    }
+
+    #[test]
+    fn webhook_rate_limiter_enforces_per_ip_window() {
+        let mut limiter = IpRateLimiter::new(10_000, 2, 2);
+        assert!(limiter.allow("127.0.0.1", 1_000));
+        assert!(limiter.allow("127.0.0.1", 2_000));
+        assert!(!limiter.allow("127.0.0.1", 3_000));
+        assert!(limiter.allow("127.0.0.2", 3_000));
+        assert!(limiter.allow("127.0.0.1", 12_001));
     }
 
     fn parse_over_tcp(raw: &[u8]) -> ParseOutcome {

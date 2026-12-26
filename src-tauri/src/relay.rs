@@ -21,6 +21,7 @@ use tauri::{AppHandle, Emitter, State};
 const DEFAULT_RELAY_PORT: u16 = 48120;
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADERS: usize = 64;
 const MAX_MESSAGES_PER_ROOM: usize = 200;
 const MAX_ROOMS: usize = 64;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
@@ -45,6 +46,18 @@ const ENVELOPE_PRIVATE_MARKERS: [&str; 6] = [
 ];
 static RELAY_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Debug, Clone)]
+struct ParsedRelayRequest {
+    method: String,
+    path: String,
+    auth_header: Option<String>,
+    host_header: Option<String>,
+    origin_header: Option<String>,
+    workspace: Option<String>,
+    body: String,
+}
+
+#[cfg(test)]
 type RequestParts = (String, String, Option<String>, Option<String>, String);
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -600,6 +613,29 @@ fn create_room(db: &Mutex<Connection>, workspace_id: &str, room_id: &str) -> Res
     ensure_room(&conn, workspace_id, room_id)
 }
 
+fn sanitize_sender(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{0080}'..='\u{009f}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                )
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "peer".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
 fn push_room_message(
     db: &Mutex<Connection>,
     workspace_id: &str,
@@ -623,7 +659,7 @@ fn push_room_message(
         id: format!("rel-{now}-{seq}"),
         workspace_id: workspace_id.to_string(),
         room_id: room_id.to_string(),
-        sender: sender.chars().take(64).collect(),
+        sender: sanitize_sender(sender),
         body: text.chars().take(8192).collect(),
         sent_at: now,
     };
@@ -849,7 +885,52 @@ fn is_loopback_host(host: &str) -> bool {
     )
 }
 
+fn normalize_relay_token(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn host_allowed(host: Option<&str>, bind_host: &str, port: u16) -> bool {
+    let Some(h) = host else { return false };
+    let h = h.trim().to_ascii_lowercase();
+    if h == format!("127.0.0.1:{port}")
+        || h == format!("localhost:{port}")
+        || h == format!("[::1]:{port}")
+    {
+        return true;
+    }
+    let bind = bind_host.trim().to_ascii_lowercase();
+    if !is_loopback_host(&bind) && !bind.is_empty() {
+        let formatted = if bind.contains(':') && !bind.starts_with('[') {
+            format!("[{bind}]:{port}")
+        } else {
+            format!("{bind}:{port}")
+        };
+        if h == formatted {
+            return true;
+        }
+    }
+    false
+}
+
+fn origin_allowed(origin: Option<&str>, bind_host: &str, port: u16) -> bool {
+    let Some(raw) = origin else { return true };
+    let o = raw.trim().to_ascii_lowercase();
+    if o.is_empty() || o == "null" {
+        return false;
+    }
+    let Some(authority) = o
+        .strip_prefix("http://")
+        .or_else(|| o.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    host_allowed(Some(authority), bind_host, port)
+}
+
 fn bearer_matches(auth_header: Option<&str>, expected: &str) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
     let Some(raw) = auth_header else {
         return false;
     };
@@ -863,7 +944,7 @@ fn bearer_matches(auth_header: Option<&str>, expected: &str) -> bool {
     constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
+fn read_request_full(stream: &mut TcpStream) -> Option<ParsedRelayRequest> {
     let deadline = Instant::now() + REQUEST_DEADLINE;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let mut buf = Vec::new();
@@ -928,16 +1009,24 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
     let mut content_len: Option<usize> = None;
     let mut auth_header: Option<String> = None;
     let mut host_header: Option<String> = None;
+    let mut origin_header: Option<String> = None;
+    let mut header_count = 0usize;
     for line in lines {
         if line.is_empty() {
             continue;
         }
+        if header_count >= MAX_HEADERS {
+            return None;
+        }
+        header_count += 1;
         let (k, v) = line.split_once(':')?;
         let key = k.trim();
         if key.is_empty() {
             return None;
         }
-        if key.eq_ignore_ascii_case("content-length") {
+        if key.eq_ignore_ascii_case("transfer-encoding") {
+            return None;
+        } else if key.eq_ignore_ascii_case("content-length") {
             if content_len.is_some() {
                 return None;
             }
@@ -959,6 +1048,11 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
                 return None;
             }
             host_header = Some(v.trim().to_string());
+        } else if key.eq_ignore_ascii_case("origin") {
+            if origin_header.is_some() {
+                return None;
+            }
+            origin_header = Some(v.trim().to_string());
         }
     }
     let content_len = content_len.unwrap_or(0);
@@ -983,12 +1077,26 @@ fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
         return None;
     }
     body.truncate(content_len);
-    Some((
+    Some(ParsedRelayRequest {
         method,
         path,
         auth_header,
+        host_header,
+        origin_header,
         workspace,
-        String::from_utf8_lossy(&body).to_string(),
+        body: String::from_utf8_lossy(&body).to_string(),
+    })
+}
+
+#[cfg(test)]
+fn read_request(stream: &mut TcpStream) -> Option<RequestParts> {
+    let req = read_request_full(stream)?;
+    Some((
+        req.method,
+        req.path,
+        req.auth_header,
+        req.workspace,
+        req.body,
     ))
 }
 
@@ -1251,7 +1359,7 @@ pub fn relay_start(
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    let auth_token = crate::secrets::read_secret_internal("relay_token");
+    let auth_token = normalize_relay_token(crate::secrets::read_secret_internal("relay_token"));
     if !is_loopback_host(&host) && auth_token.is_none() {
         return Err(
             "non-loopback relay bind requires secret 'relay_token' in vault (fail-closed)"
@@ -1265,6 +1373,7 @@ pub fn relay_start(
         .set_nonblocking(true)
         .map_err(|e| format!("nonblocking failed: {e}"))?;
 
+    let bind_host_for_check = host.clone();
     if let Ok(mut h) = state.host.lock() {
         *h = host;
     }
@@ -1284,14 +1393,43 @@ pub fn relay_start(
 
     let handle = std::thread::spawn(move || {
         let _guard = RunningGuard(running_flag);
+        let mut message_limiter = ClientRateLimiter::new(
+            ENVELOPE_RATE_WINDOW_MS,
+            ENVELOPE_RATE_MAX_REQUESTS,
+            ENVELOPE_RATE_MAX_CLIENTS,
+        );
         while !stop_flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let Some((method, path, auth_hdr, workspace, body)) = read_request(&mut stream)
-                    else {
+                    let Some(req) = read_request_full(&mut stream) else {
                         send_json(&mut stream, "400 Bad Request", r#"{"ok":false}"#);
                         continue;
                     };
+                    if !host_allowed(req.host_header.as_deref(), &bind_host_for_check, bind_port) {
+                        send_json(
+                            &mut stream,
+                            "403 Forbidden",
+                            r#"{"ok":false,"error":"invalid host header"}"#,
+                        );
+                        continue;
+                    }
+                    if !origin_allowed(
+                        req.origin_header.as_deref(),
+                        &bind_host_for_check,
+                        bind_port,
+                    ) {
+                        send_json(
+                            &mut stream,
+                            "403 Forbidden",
+                            r#"{"ok":false,"error":"invalid origin header"}"#,
+                        );
+                        continue;
+                    }
+                    let method = req.method;
+                    let path = req.path;
+                    let auth_hdr = req.auth_header;
+                    let workspace = req.workspace;
+                    let body = req.body;
                     let workspace = workspace.as_deref().unwrap_or("default");
                     if !valid_workspace_id(workspace) {
                         send_json(
@@ -1392,7 +1530,15 @@ pub fn relay_start(
                             }
                             continue;
                         }
-                        let room_id = rest.trim_end_matches("/messages").trim_matches('/');
+                        let Some(msg_room) = rest.strip_suffix("/messages") else {
+                            send_json(&mut stream, "404 Not Found", r#"{"ok":false}"#);
+                            continue;
+                        };
+                        let room_id = msg_room.trim_matches('/');
+                        let peer_id = stream
+                            .peer_addr()
+                            .map(|a| a.ip().to_string())
+                            .unwrap_or_else(|_| "http-peer".to_string());
                         if !valid_workspace_id(workspace) || !valid_room_id(room_id) {
                             send_json(
                                 &mut stream,
@@ -1407,6 +1553,14 @@ pub fn relay_start(
                                 .to_string();
                             send_json(&mut stream, "200 OK", &out);
                         } else if method == "POST" {
+                            if let Err(err) = message_limiter.allow(&peer_id, now_epoch_ms()) {
+                                send_json(
+                                    &mut stream,
+                                    "429 Too Many Requests",
+                                    &json!({ "ok": false, "error": err }).to_string(),
+                                );
+                                continue;
+                            }
                             let v: Value =
                                 serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
                             let sender = v.get("sender").and_then(|x| x.as_str()).unwrap_or("peer");
@@ -1510,6 +1664,36 @@ mod tests {
         assert!(!bearer_matches(Some("Bearer wrong"), "secret-123"));
         assert!(!bearer_matches(Some("Basic secret-123"), "secret-123"));
         assert!(!bearer_matches(None, "secret-123"));
+    }
+
+    #[test]
+    fn host_origin_and_empty_token_fail_closed() {
+        assert!(host_allowed(Some("127.0.0.1:48120"), "127.0.0.1", 48120));
+        assert!(host_allowed(Some("localhost:48120"), "127.0.0.1", 48120));
+        assert!(host_allowed(Some("[::1]:48120"), "127.0.0.1", 48120));
+        assert!(host_allowed(Some("192.168.1.50:48120"), "192.168.1.50", 48120));
+        assert!(!host_allowed(Some("127.0.0.1"), "127.0.0.1", 48120));
+        assert!(!host_allowed(Some("127.0.0.1:9999"), "127.0.0.1", 48120));
+        assert!(!host_allowed(Some("evil.example:48120"), "127.0.0.1", 48120));
+        assert!(!host_allowed(None, "127.0.0.1", 48120));
+
+        assert!(origin_allowed(None, "127.0.0.1", 48120));
+        assert!(origin_allowed(Some("http://127.0.0.1:48120"), "127.0.0.1", 48120));
+        assert!(origin_allowed(Some("http://localhost:48120"), "127.0.0.1", 48120));
+        assert!(origin_allowed(Some("http://[::1]:48120"), "127.0.0.1", 48120));
+        assert!(!origin_allowed(Some("https://evil.example"), "127.0.0.1", 48120));
+        assert!(!origin_allowed(Some("null"), "127.0.0.1", 48120));
+        assert!(!origin_allowed(Some("http://127.0.0.1:9999"), "127.0.0.1", 48120));
+        assert!(!origin_allowed(Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop"), "127.0.0.1", 48120));
+
+        assert_eq!(normalize_relay_token(None), None);
+        assert_eq!(normalize_relay_token(Some("".into())), None);
+        assert_eq!(normalize_relay_token(Some("   \t\n ".into())), None);
+        assert_eq!(normalize_relay_token(Some("  tok-123  ".into())), Some("tok-123".into()));
+        assert!(!bearer_matches(Some("Bearer "), ""));
+
+        assert_eq!(sanitize_sender("alice\u{202e}\n\x07bob"), "alicebob");
+        assert_eq!(sanitize_sender("\u{200b}\r\n\t"), "peer");
     }
 
     #[test]
@@ -1890,10 +2074,16 @@ mod tests {
         );
         assert!(request_over_tcp(oversized.as_bytes()).is_none());
 
-        // Unsupported transfer encoding / oversized headers.
+        // Unsupported transfer encoding / too many headers / oversized headers.
         assert!(
-            request_over_tcp(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").is_some()
+            request_over_tcp(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").is_none()
         );
+        let mut too_many = String::from("GET / HTTP/1.1\r\n");
+        for i in 0..=MAX_HEADERS {
+            too_many.push_str(&format!("X-H-{i}: 1\r\n"));
+        }
+        too_many.push_str("\r\n");
+        assert!(request_over_tcp(too_many.as_bytes()).is_none());
         let huge_header = format!(
             "GET / HTTP/1.1\r\nX-Big: {}\r\n\r\n",
             "a".repeat(MAX_HEADER_BYTES)

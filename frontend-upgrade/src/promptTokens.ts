@@ -52,17 +52,20 @@ const MENTION_HINTS: ReadonlyArray<[RegExp, string]> = [
   [/(^|\s)@kits\b/i, 'Format reusable outputs cleanly so they can be saved as Kits.'],
 ];
 
+const TRAILING_CONTEXT_HINTS_RE = /(?:(?:\r?\n){1,2}\[Workspace context hints:[^\r\n\]]*\])+\s*$/;
+
 /**
  * Adds concise, deterministic tool-routing hints when the user includes `@` mentions
  * so both cloud and smaller/free models know which tools/sources to consult.
+ * Replaces any trailing hint block so newly added `@` mentions are reflected.
  */
 export function expandAtMentions(text: string): string {
-  if (text.includes('[Workspace context hints:')) return text;
+  const base = text.replace(TRAILING_CONTEXT_HINTS_RE, '');
   const hints: string[] = [];
   for (const [pattern, hint] of MENTION_HINTS) {
-    if (pattern.test(text)) hints.push(hint);
+    if (pattern.test(base)) hints.push(hint);
   }
-  const dynamicMatches = text.matchAll(/(?:^|\s)@(mcp|skill|plugin):([A-Za-z0-9._-]+)/gi);
+  const dynamicMatches = base.matchAll(/(?:^|\s)@(mcp|skill|plugin):([A-Za-z0-9._-]+)/gi);
   for (const m of dynamicMatches) {
     const kind = m[1].toLowerCase();
     const id = m[2];
@@ -72,12 +75,12 @@ export function expandAtMentions(text: string): string {
       hints.push(`Apply enabled ${kind} '${id}' if relevant.`);
     }
   }
-  if (hints.length === 0) return text;
+  if (hints.length === 0) return base;
   const unique = Array.from(new Set(hints));
-  return `${text}\n\n[Workspace context hints: ${unique.join(' ')}]`;
+  return `${base}\n\n[Workspace context hints: ${unique.join(' ')}]`;
 }
 
-/** Strips internal `[Workspace context hints: ...]` annotations before showing text in the chat bubble. */
+/** Strips trailing internal `[Workspace context hints: ...]` blocks without altering mid-text logs. */
 export function stripContextHints(text: string): string {
-  return text.replace(/(?:\r?\n){1,2}\[Workspace context hints:[\s\S]*?\]/g, '').trim();
+  return text.replace(TRAILING_CONTEXT_HINTS_RE, '').trim();
 }
