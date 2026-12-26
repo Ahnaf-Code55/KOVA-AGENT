@@ -145,6 +145,7 @@ function App() {
   const [homeEngineProviderId,setHomeEngineProviderId] = useState('openrouter-api');
   const [homeEngineModel,setHomeEngineModel] = useState('anthropic/claude-sonnet-4');
   const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>('engine');
+  const [homePermissionMode,setHomePermissionMode] = useState<'manual'|'ask'|'accept_edits'|'bypass'>('ask');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
@@ -486,6 +487,7 @@ function App() {
           workspaceId={workspaceId ?? workspace}
           providerId={homeProviderId}
           runMode={homeRunMode}
+          permissionMode={homePermissionMode}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
           onEngineModelChange={setHomeEngineModel}
@@ -511,6 +513,9 @@ function App() {
           onHideBot={()=>changeBot(false)}
           onModelChange={setHomeModel}
           onProviderChange={setHomeProviderId}
+          permissionMode={homePermissionMode}
+          onPermissionModeChange={setHomePermissionMode}
+          onOpenRepos={() => openSettingsSection('repos')}
           onEngineSelect={(id, model, label) => {
             setHomeEngineProviderId(id);
             if (model) setHomeEngineModel(model);

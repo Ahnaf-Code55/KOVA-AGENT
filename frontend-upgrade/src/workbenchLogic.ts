@@ -1,6 +1,6 @@
 export type WorkbenchTab = 'browser' | 'terminal' | 'computer' | 'files' | 'changes';
 
-export type WorkbenchView = 'launcher' | WorkbenchTab;
+export type WorkbenchView = 'launcher' | 'diff' | WorkbenchTab;
 
 export type WorkbenchWidthMode = 'dock' | 'wide';
 
@@ -13,12 +13,13 @@ export const WORKBENCH_TABS: ReadonlyArray<{ id: WorkbenchTab; label: string }> 
 ];
 
 export const WORKBENCH_LAUNCHER_ITEMS: ReadonlyArray<{
-  id: WorkbenchTab;
+  id: WorkbenchTab | 'diff';
   label: string;
   keys: readonly [string, string, string];
   keyCode: string;
 }> = [
   { id: 'changes', label: 'Review', keys: ['CTRL', 'ALT', 'R'], keyCode: 'r' },
+  { id: 'diff', label: 'Diff', keys: ['CTRL', 'ALT', 'D'], keyCode: 'd' },
   { id: 'browser', label: 'Browser', keys: ['CTRL', 'ALT', 'B'], keyCode: 'b' },
   { id: 'terminal', label: 'Terminal', keys: ['CTRL', 'ALT', 'T'], keyCode: 't' },
   { id: 'files', label: 'Open file', keys: ['CTRL', 'ALT', 'P'], keyCode: 'p' },

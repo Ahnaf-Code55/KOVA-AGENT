@@ -13,17 +13,27 @@ type RunPoll = {
   error: string | null;
 };
 
+type PermissionMode = 'manual' | 'ask' | 'accept_edits' | 'bypass';
+type PendingApproval = {
+  callId: string;
+  toolName: string;
+  summary: string;
+  argsPreview: string;
+  allowAcceptEdits: boolean;
+};
 type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string };
 type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
 type EngineHandle = { runId: string; sessionId: string };
 type EnginePoll = {
   runId: string;
   sessionId: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
   turns: number;
   text: string;
   toolCalls: EngineToolOutcome[];
   usage: EngineUsage;
+  pendingApproval: PendingApproval | null;
+  permissionMode: PermissionMode;
   error: string | null;
   done: boolean;
 };
@@ -118,6 +128,7 @@ export default function KovaWorkRun({
   workspaceId,
   providerId,
   runMode = 'engine',
+  permissionMode = 'ask',
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
   pendingPrompt,
@@ -130,6 +141,7 @@ export default function KovaWorkRun({
   workspaceId?: string;
   providerId: string;
   runMode?: 'engine' | 'cli';
+  permissionMode?: PermissionMode;
   engineProviderId?: string;
   engineModel?: string;
   onEngineModelChange?: (model: string) => void;
@@ -142,6 +154,11 @@ export default function KovaWorkRun({
 }) {
   const available = isTauri();
   const [repoCwd, setRepoCwd] = useState('');
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  const [trustCandidate, setTrustCandidate] = useState('');
+  const [trustPrompt, setTrustPrompt] = useState<string | null>(null);
+  const [trustError, setTrustError] = useState('');
+  const [trustBusy, setTrustBusy] = useState(false);
   const [internalProviderId] = useState('openrouter-api');
   const [internalModel] = useState('anthropic/claude-sonnet-4');
   const engineProviderId = controlledProviderId ?? internalProviderId;
@@ -168,40 +185,18 @@ export default function KovaWorkRun({
         setRepoCwd(list[0]);
       }
     }, () => {});
+    invoke<string>('harness_current_dir').then(cwd => {
+      if (typeof cwd === 'string' && cwd.trim()) {
+        setTrustCandidate(prev => prev || cwd.trim());
+      }
+    }, () => {});
   }, [available, repoCwd]);
 
-  useEffect(() => {
-    if (!pendingPrompt.trim()) return;
-    const prompt = pendingPrompt.trim();
-    onClearPending();
+  function startPromptWithRepo(prompt: string, targetRepo: string) {
     const target = detectRunTarget(prompt);
     const mode: 'cli' | 'engine' = runMode === 'cli' ? 'cli' : target.mode;
     const resolvedCliProvider = target.mode === 'cli' && target.providerId ? target.providerId : providerId;
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    if (!available) {
-      setTurns(prev => [...prev, {
-        id,
-        mode,
-        prompt,
-        output: '',
-        error: 'Open the Tauri desktop app to run the Rust engine or a signed-in coding CLI.',
-        bin: '',
-        status: 'error',
-      }]);
-      return;
-    }
-    if (!repoCwd) {
-      setTurns(prev => [...prev, {
-        id,
-        mode,
-        prompt,
-        output: '',
-        error: 'Add a trusted repository in Settings → Trusted repos first.',
-        bin: '',
-        status: 'error',
-      }]);
-      return;
-    }
 
     if (mode === 'engine') {
       const model = engineModel.trim() || selectedEngineProvider?.modelHint || '';
@@ -215,9 +210,10 @@ export default function KovaWorkRun({
         workspaceId: workspaceId || 'company',
         provider: engineProviderId,
         model,
-        repoCwd,
+        repoCwd: targetRepo,
         prompt,
         secretName: selectedEngineProvider?.secretName ?? null,
+        permissionMode,
       }).then(
         handle => {
           setActiveRun({ runId: handle.runId, mode: 'engine' });
@@ -236,7 +232,7 @@ export default function KovaWorkRun({
     offsetRef.current = 0;
     invoke<RunHandle>('agent_run_start', {
       providerId: resolvedCliProvider,
-      repoCwd,
+      repoCwd: targetRepo,
       prompt,
       model: null,
     }).then(
@@ -249,6 +245,53 @@ export default function KovaWorkRun({
         setTurns(prev => prev.map(t => (t.id === id ? { ...t, status: 'error', error: String(reason) } : t)));
       },
     );
+  }
+
+  async function confirmTrustFolder() {
+    const clean = trustCandidate.trim();
+    if (!clean || trustBusy) return;
+    setTrustBusy(true);
+    setTrustError('');
+    try {
+      const updated = await invoke<string[]>('harness_trusted_repo_add', { path: clean });
+      const chosen = Array.isArray(updated) && updated.length > 0 ? updated[updated.length - 1] : clean;
+      setRepoCwd(chosen);
+      const resume = trustPrompt;
+      setTrustPrompt(null);
+      if (resume) startPromptWithRepo(resume, chosen);
+    } catch (reason) {
+      setTrustError(String(reason));
+    } finally {
+      setTrustBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!pendingPrompt.trim()) return;
+    const prompt = pendingPrompt.trim();
+    onClearPending();
+    if (!available) {
+      const target = detectRunTarget(prompt);
+      const mode: 'cli' | 'engine' = runMode === 'cli' ? 'cli' : target.mode;
+      const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setTurns(prev => [...prev, {
+        id,
+        mode,
+        prompt,
+        output: '',
+        error: 'Open the Tauri desktop app to run the Rust engine or a signed-in coding CLI.',
+        bin: '',
+        status: 'error',
+      }]);
+      return;
+    }
+    if (!repoCwd) {
+      setTrustError('');
+      setTrustPrompt(prompt);
+      return;
+    }
+    startPromptWithRepo(prompt, repoCwd);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPrompt, onClearPending, available, providerId, runMode, repoCwd, engineProviderId, engineModel, selectedEngineProvider, workspaceId]);
 
   useEffect(() => {
@@ -259,6 +302,7 @@ export default function KovaWorkRun({
       if (activeRun.mode === 'engine') {
         invoke<EnginePoll>('engine_run_poll', { runId: activeRun.runId }).then(res => {
           if (!alive) return;
+          setPendingApproval(res.done ? null : (res.pendingApproval ?? null));
           setTurns(prev => prev.map(t => (
             t.id === turnId
               ? {
@@ -319,8 +363,20 @@ export default function KovaWorkRun({
     return () => { alive = false; window.clearInterval(timer); };
   }, [available, activeRun, activeTurnId]);
 
+  async function respondApproval(decision: 'approve' | 'accept_edits' | 'deny') {
+    if (!available || !activeRun || !pendingApproval) return;
+    const callId = pendingApproval.callId;
+    setPendingApproval(null);
+    try {
+      await invoke('engine_run_approve', { runId: activeRun.runId, callId, decision });
+    } catch {
+      // Poll loop surfaces errors.
+    }
+  }
+
   async function cancelRun() {
     if (!available || !activeRun) return;
+    setPendingApproval(null);
     try {
       const cmd = activeRun.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
       await invoke(cmd, { runId: activeRun.runId });
@@ -360,10 +416,59 @@ export default function KovaWorkRun({
 
   const running = activeTurnId !== null;
   const lastTurn = turns[turns.length - 1];
-  if (!running && turns.length === 0) return null;
+  if (!running && turns.length === 0 && !trustPrompt) return null;
 
   return (
     <section className="kova-run" aria-label="Live agent output">
+      {trustPrompt && (
+        <div className="kova-trust-card" role="dialog" aria-label="Trust this folder">
+          <strong className="kova-trust-title">Do you trust this folder?</strong>
+          <p className="kova-trust-desc">
+            KOVA will be able to read, create, edit, move, delete files, and run allowlisted commands inside this directory.
+          </p>
+          <input
+            type="text"
+            className="kova-trust-input"
+            aria-label="Folder path to trust"
+            placeholder="/path/to/your/project"
+            value={trustCandidate}
+            disabled={trustBusy}
+            onChange={e => setTrustCandidate(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') void confirmTrustFolder(); }}
+          />
+          {trustError && <p className="kova-run-error" role="alert">{trustError}</p>}
+          <div className="kova-trust-actions">
+            <button type="button" className="kova-trust-btn-primary" disabled={trustBusy || !trustCandidate.trim()} onClick={() => void confirmTrustFolder()}>
+              {trustBusy ? 'Trusting…' : 'Yes, trust this folder'}
+            </button>
+            <button type="button" className="kova-trust-btn" disabled={trustBusy} onClick={() => setTrustPrompt(null)}>
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+      {pendingApproval && (
+        <div className="kova-trust-card" role="dialog" aria-label="Approve tool action">
+          <strong className="kova-trust-title">
+            Allow <span className="sp-mono">{pendingApproval.toolName}</span>?
+          </strong>
+          <p className="kova-trust-desc">{pendingApproval.summary}</p>
+          <pre className="kova-run-log" style={{ maxHeight: 110, margin: 0 }}>{pendingApproval.argsPreview}</pre>
+          <div className="kova-trust-actions">
+            <button type="button" className="kova-trust-btn-primary" onClick={() => void respondApproval('approve')}>
+              Approve
+            </button>
+            {pendingApproval.allowAcceptEdits && (
+              <button type="button" className="kova-trust-btn" onClick={() => void respondApproval('accept_edits')}>
+                Accept edits
+              </button>
+            )}
+            <button type="button" className="kova-trust-btn" onClick={() => void respondApproval('deny')}>
+              Deny
+            </button>
+          </div>
+        </div>
+      )}
       {running && (
         <div className="kova-run-controls">
           <button type="button" className="kova-run-stop" onClick={() => void cancelRun()}>Stop</button>

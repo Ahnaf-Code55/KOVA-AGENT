@@ -18,7 +18,6 @@ import React, {
 import { animate, useMotionValue, useMotionValueEvent, useReducedMotion } from 'motion/react';
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
 import {
-  ArrowDown01Icon,
   Attachment01Icon,
   Calendar03Icon,
   Cancel01Icon,
@@ -73,6 +72,7 @@ export interface PromptBarProps {
   defaultModel?: string;
   efforts?: string[];
   defaultEffort?: string;
+  permissionControl?: ReactNode;
   onModelChange?: (model: PromptBarModel) => void;
   onEffortChange?: (effort: string) => void;
   busy?: boolean;
@@ -266,6 +266,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   defaultModel = '',
   efforts = DEFAULT_EFFORTS,
   defaultEffort = '',
+  permissionControl,
   onModelChange,
   onEffortChange,
   busy = false,
@@ -497,7 +498,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   useEffect(() => {
     const canvas = lightRef.current;
-    if (!canvas || !illuminated) return;
+    if (!canvas || !illuminated || sparkBoost <= 0) return;
     const gl = canvas.getContext('webgl2', { premultipliedAlpha: false, antialias: false, depth: false });
     if (!gl) return;
     const still = reduce || sparkBoost <= 0;
@@ -973,7 +974,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         <div className="prompt-bar__bar">
           <button
             type="button"
-            className="prompt-bar__tool"
+            className="prompt-bar__tool prompt-bar__plus"
             aria-label="Add files and sources"
             aria-haspopup="listbox"
             aria-expanded={plusOpen}
@@ -988,59 +989,65 @@ const PromptBar: React.FC<PromptBarProps> = ({
               focusInput();
             }}
           >
-            <HugeiconsIcon icon={PlusSignIcon} size={20} strokeWidth={2} />
+            <HugeiconsIcon icon={PlusSignIcon} size={19} strokeWidth={1.65} />
           </button>
-          {models.length > 0 ? (
-            <button
-              type="button"
-              className="prompt-bar__pick"
-              aria-label="Choose model"
-              aria-description={model.name}
-              title={model.name}
-              aria-haspopup="listbox"
-              aria-expanded={modelOpen}
-              data-on={modelOpen ? '' : undefined}
-              onMouseDown={e => e.preventDefault()}
-              onClick={() => {
-                setDismissed(true);
-                setPlusOpen(false);
-                setEffortOpen(false);
-                setModelSearch('');
-                setActive(Math.max(0, models.indexOf(model)));
-                setModelOpen(v => !v);
-              }}
-            >
-              <span key={model.key} className="prompt-bar__swap" data-dir="up">{model.name}</span>
-              <HugeiconsIcon icon={ArrowDown01Icon} size={14} strokeWidth={2} />
-            </button>
-          ) : null}
-          {efforts.length > 0 ? (
-            <button
-              type="button"
-              className="prompt-bar__pick"
-              aria-label="Choose effort"
-              aria-description={level}
-              data-max={maxed ? '' : undefined}
-              aria-haspopup="dialog"
-              aria-expanded={effortOpen}
-              aria-controls={effortOpen ? menuId : undefined}
-              data-on={effortOpen ? '' : undefined}
-              onClick={() => {
-                setDismissed(true);
-                setPlusOpen(false);
-                setModelOpen(false);
-                setEffortOpen(v => !v);
-                if (effortOpen) focusInput();
-              }}
-            >
-              <span key={level} className="prompt-bar__swap" data-dir={effortDir}>{level}</span>
-            </button>
+          {permissionControl ? (
+            <span className="prompt-bar__perm-slot" onPointerDown={() => closeMenus()}>
+              {permissionControl}
+            </span>
           ) : null}
           <span className="prompt-bar__spacer" />
+          <div className="prompt-bar__meta-picks">
+            {models.length > 0 ? (
+              <button
+                type="button"
+                className="prompt-bar__pick prompt-bar__pick--model"
+                aria-label="Choose model"
+                aria-description={model.name}
+                title={model.name}
+                aria-haspopup="listbox"
+                aria-expanded={modelOpen}
+                data-on={modelOpen ? '' : undefined}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => {
+                  setDismissed(true);
+                  setPlusOpen(false);
+                  setEffortOpen(false);
+                  setModelSearch('');
+                  setActive(Math.max(0, models.indexOf(model)));
+                  setModelOpen(v => !v);
+                }}
+              >
+                <span key={model.key} className="prompt-bar__swap" data-dir="up">{model.name}</span>
+              </button>
+            ) : null}
+            {efforts.length > 0 ? (
+              <button
+                type="button"
+                className="prompt-bar__pick prompt-bar__pick--effort"
+                aria-label="Choose effort"
+                aria-description={level}
+                data-max={maxed ? '' : undefined}
+                aria-haspopup="dialog"
+                aria-expanded={effortOpen}
+                aria-controls={effortOpen ? menuId : undefined}
+                data-on={effortOpen ? '' : undefined}
+                onClick={() => {
+                  setDismissed(true);
+                  setPlusOpen(false);
+                  setModelOpen(false);
+                  setEffortOpen(v => !v);
+                  if (effortOpen) focusInput();
+                }}
+              >
+                <span key={level} className="prompt-bar__swap" data-dir={effortDir}>{level}</span>
+              </button>
+            ) : null}
+          </div>
           {onDictate ? (
             <button
               type="button"
-              className="prompt-bar__tool"
+              className="prompt-bar__tool prompt-bar__mic"
               aria-label={listening ? 'Stop dictation' : 'Dictate'}
               aria-pressed={listening}
               data-on={listening ? '' : undefined}
@@ -1054,29 +1061,43 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   <i />
                 </span>
               ) : (
-                <HugeiconsIcon icon={Mic01Icon} size={19} strokeWidth={2} />
+                <HugeiconsIcon icon={Mic01Icon} size={17.5} strokeWidth={1.65} />
               )}
             </button>
           ) : null}
-          <button
-            type="button"
-            className="prompt-bar__send"
-            disabled={!armed}
-            aria-label={busy ? 'Stop' : 'Send'}
-            data-armed={armed ? '' : undefined}
-            data-pressed={pressed ? '' : undefined}
-            onMouseDown={e => e.preventDefault()}
-            onPointerDown={down}
-            onPointerUp={up}
-            onPointerCancel={up}
-            onPointerLeave={up}
-            onClick={() => {
-              if (busy) latest.current.onStop?.();
-              else send();
-            }}
-          >
-            <SendGlyph busy={busy} morphDuration={morphDuration} squash={squash} tilt={tilt} />
-          </button>
+          {!armed && onDictate ? (
+            <button
+              type="button"
+              className="prompt-bar__send prompt-bar__voice"
+              aria-label={listening ? 'Stop voice mode' : 'Voice mode'}
+              onMouseDown={e => e.preventDefault()}
+              onClick={toggleListen}
+            >
+              <svg className="prompt-bar__wave" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+                <path d="M5 10.5v3M8.5 7.5v9M12 5v14M15.5 8v8M19 10.5v3" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="prompt-bar__send"
+              disabled={!armed}
+              aria-label={busy ? 'Stop' : 'Send'}
+              data-armed={armed ? '' : undefined}
+              data-pressed={pressed ? '' : undefined}
+              onMouseDown={e => e.preventDefault()}
+              onPointerDown={down}
+              onPointerUp={up}
+              onPointerCancel={up}
+              onPointerLeave={up}
+              onClick={() => {
+                if (busy) latest.current.onStop?.();
+                else send();
+              }}
+            >
+              <SendGlyph busy={busy} morphDuration={morphDuration} squash={squash} tilt={tilt} />
+            </button>
+          )}
         </div>
       </div>
     </div>

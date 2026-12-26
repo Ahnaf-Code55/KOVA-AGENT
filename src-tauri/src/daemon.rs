@@ -275,6 +275,8 @@ struct StartRunPayload {
     secret_name: Option<String>,
     #[serde(default)]
     max_turns: Option<usize>,
+    #[serde(default)]
+    permission_mode: Option<crate::agent_engine::PermissionMode>,
 }
 
 fn handle_request(
@@ -378,6 +380,7 @@ fn handle_request(
                 payload.session_id,
                 payload.secret_name,
                 payload.max_turns,
+                payload.permission_mode,
             ) {
                 Ok(handle) => send_json(stream, "202 Accepted", &json!(handle).to_string()),
                 Err(e) => send_json(stream, "400 Bad Request", &json!({ "error": e }).to_string()),

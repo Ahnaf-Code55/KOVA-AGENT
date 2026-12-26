@@ -22,7 +22,7 @@
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
-  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.85)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.58));
+  filter: none;
   color: var(--sp-ink, var(--text));
   font-family: var(--font-sans);
   font-size: 10px;
@@ -44,7 +44,7 @@
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
-  filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.18)) drop-shadow(0 2px 4px rgba(15, 23, 42, 0.1));
+  filter: none;
 }
 
 [data-theme="light"] .ksp::after {
@@ -124,7 +124,6 @@
 /* Circular SVG context usage ring */
 .ksp-ring {
   flex: none;
-  filter: drop-shadow(0 0 4px rgba(91, 140, 255, 0.25));
 }
 
 .ksp-ring-track {
@@ -153,11 +152,10 @@
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--sp-ink, var(--text));
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 [data-theme="light"] .ksp-head-title {
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.8);
+  text-shadow: none;
 }
 
 .ksp-head-pct {
@@ -183,20 +181,19 @@
   margin-left: auto;
   padding: 2px 6.5px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.015));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.09));
+  background: var(--sp-recessed-bg, rgba(255, 255, 255, 0.045));
   font-family: var(--font-sans);
   font-size: 8.5px;
   font-weight: 500;
-  color: rgba(210, 220, 238, 0.78);
+  color: var(--sp-ink-secondary, rgba(210, 220, 238, 0.78));
 }
 
 [data-theme="light"] .ksp-head-chip {
-  border-color: rgba(255, 255, 255, 0.85);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(240, 245, 255, 0.55));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), 0 1px 2px rgba(15, 23, 42, 0.08);
-  color: rgba(30, 41, 59, 0.78);
+  border-color: rgba(15, 23, 42, 0.09);
+  background: rgba(15, 23, 42, 0.045);
+  box-shadow: none;
+  color: var(--sp-ink-secondary, rgba(30, 41, 59, 0.78));
 }
 
 .ksp-head-chip[data-live="true"] {
@@ -575,4 +572,9 @@
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 6px;
   outline: none;
+}
+
+.ksp-runtime-select[data-bypass='true'] {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.55);
 }

@@ -139,12 +139,12 @@ pub fn default_router_config() -> RouterConfig {
             },
             RouteEntry {
                 id: "opencode-free-flash".to_string(),
-                provider: "opencode".to_string(),
-                model: "kilo/kilo-auto/free".to_string(),
+                provider: "kilocode-api".to_string(),
+                model: "kilo-auto/free".to_string(),
                 tier: ModelTier::Fast,
                 input_cost_per_m: 0.0,
                 output_cost_per_m: 0.0,
-                secret_name: None,
+                secret_name: Some("kilocode_api_key".to_string()),
                 enabled: true,
                 priority: 20,
                 max_context_tokens: 128_000,
@@ -696,7 +696,7 @@ mod tests {
             exclude_providers: vec![],
         };
         let decision = select_route(&cfg, &req, &["chutes".to_string()]).expect("route");
-        assert_eq!(decision.selected.provider, "opencode");
+        assert_eq!(decision.selected.provider, "kilocode-api");
         assert!(decision.skipped_providers.contains(&"chutes".to_string()));
         assert!(!decision.fallback_chain.is_empty());
         assert_eq!(decision.estimated_cost_usd, 0.0);

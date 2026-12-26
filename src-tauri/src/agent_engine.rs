@@ -34,8 +34,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 use tauri::State;
 
 static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -55,12 +56,98 @@ const ALLOWED_EXEC_BINS: &[&str] = &[
 ];
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum EngineRunStatus {
     Running,
+    AwaitingApproval,
     Completed,
     Failed,
     Cancelled,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    Manual,
+    #[default]
+    Ask,
+    AcceptEdits,
+    Bypass,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    AcceptEdits,
+    Deny,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApproval {
+    pub call_id: String,
+    pub tool_name: String,
+    pub summary: String,
+    pub args_preview: String,
+    pub allow_accept_edits: bool,
+}
+
+#[derive(Default)]
+struct ApprovalGate {
+    decision: Mutex<Option<(String, ApprovalDecision)>>,
+    cv: Condvar,
+}
+
+fn is_read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall"
+    )
+}
+
+fn is_edit_tool(name: &str) -> bool {
+    matches!(name, "write_file" | "edit_file" | "create_dir" | "move_file" | "memory_save")
+}
+
+pub fn requires_approval(mode: PermissionMode, tool_name: &str) -> bool {
+    if is_read_only_tool(tool_name) {
+        return false;
+    }
+    match mode {
+        PermissionMode::Bypass => false,
+        PermissionMode::AcceptEdits => !is_edit_tool(tool_name),
+        PermissionMode::Ask | PermissionMode::Manual => true,
+    }
+}
+
+fn summarize_tool_call(call: &ToolCall) -> String {
+    match call.name.as_str() {
+        "write_file" | "edit_file" | "create_dir" | "delete_file" => {
+            call.args.get("path").and_then(Value::as_str).unwrap_or("(path)").to_string()
+        }
+        "move_file" => format!(
+            "{} -> {}",
+            call.args.get("from").and_then(Value::as_str).unwrap_or("?"),
+            call.args.get("to").and_then(Value::as_str).unwrap_or("?")
+        ),
+        "run_command" => {
+            let bin = call.args.get("bin").and_then(Value::as_str).unwrap_or("?");
+            let args = call
+                .args
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            if args.is_empty() { bin.to_string() } else { format!("{bin} {args}") }
+        }
+        "mcp_call" => format!(
+            "{}:{}",
+            call.args.get("serverId").and_then(Value::as_str).unwrap_or("?"),
+            call.args.get("toolName").and_then(Value::as_str).unwrap_or("?")
+        ),
+        _ => call.name.clone(),
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -104,6 +191,8 @@ pub struct EngineRunSnapshot {
     pub text: String,
     pub tool_calls: Vec<ToolOutcome>,
     pub usage: EngineUsage,
+    pub pending_approval: Option<PendingApproval>,
+    pub permission_mode: PermissionMode,
     pub error: Option<String>,
     pub done: bool,
 }
@@ -118,6 +207,7 @@ pub struct EngineRunHandle {
 struct EngineRunEntry {
     snap: Arc<Mutex<EngineRunSnapshot>>,
     cancelled: Arc<AtomicBool>,
+    gate: Arc<ApprovalGate>,
 }
 
 #[derive(Clone, Default)]
@@ -128,6 +218,7 @@ impl AgentEngineState {
         if let Ok(runs) = self.0.lock() {
             for r in runs.values() {
                 r.cancelled.store(true, Ordering::Relaxed);
+                r.gate.cv.notify_all();
             }
         }
     }
@@ -1131,6 +1222,8 @@ fn dispatch_turn_http(
     messages: &[Value],
     dynamic_mcp: &[MountedMcpTool],
     secret: Option<&str>,
+    expected_key_label: &str,
+    provider_label: &str,
     cancelled: &AtomicBool,
     mut on_delta: impl FnMut(&str),
 ) -> Result<TurnResponse, String> {
@@ -1142,7 +1235,9 @@ fn dispatch_turn_http(
     ];
     let (url, body) = match protocol {
         ApiProtocol::Gemini => {
-            let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Vault API key for Gemini")?;
+            let key = secret.filter(|s| !s.is_empty()).ok_or_else(|| {
+                format!("Missing Vault API key '{expected_key_label}' for '{provider_label}'. Save it in Settings → Providers or Vault.")
+            })?;
             if model
                 .bytes()
                 .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
@@ -1179,7 +1274,9 @@ fn dispatch_turn_http(
             )
         }
         ApiProtocol::Anthropic => {
-            let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Vault API key for Anthropic")?;
+            let key = secret.filter(|s| !s.is_empty()).ok_or_else(|| {
+                format!("Missing Vault API key '{expected_key_label}' for '{provider_label}'. Save it in Settings → Providers or Vault.")
+            })?;
             headers.push(("x-api-key".into(), key.to_string()));
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
             (
@@ -1197,7 +1294,9 @@ fn dispatch_turn_http(
         }
         _ => {
             if !is_loopback_http {
-                let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Vault API key")?;
+                let key = secret.filter(|s| !s.is_empty()).ok_or_else(|| {
+                    format!("Missing Vault API key '{expected_key_label}' for '{provider_label}'. Save it in Settings → Providers or Vault.")
+                })?;
                 headers.push(("Authorization".into(), format!("Bearer {key}")));
             } else if let Some(k) = secret.filter(|s| !s.is_empty()) {
                 headers.push(("Authorization".into(), format!("Bearer {k}")));
@@ -1445,9 +1544,65 @@ where
         max_turns,
         cancelled,
         false,
+        PermissionMode::Bypass,
+        |_, _| ApprovalDecision::Approve,
         call_model,
         on_progress,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_gated_tool(
+    repo_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+    store: Option<&AgentStoreState>,
+    dynamic_mcp: &[MountedMcpTool],
+    mode: &mut PermissionMode,
+    tc: &ToolCall,
+    approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
+) -> ToolOutcome {
+    if let Some(st) = store {
+        if let Ok(conn) = st.0.lock() {
+            let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
+        }
+    }
+    let outcome = if requires_approval(*mode, &tc.name) {
+        let decision = approve(tc, *mode);
+        if let Some(st) = store {
+            if let Ok(conn) = st.0.lock() {
+                let _ = append_event(
+                    &conn,
+                    session_id,
+                    "tool_approval_decision",
+                    &json!({ "callId": tc.id, "tool": tc.name, "decision": decision }).to_string(),
+                );
+            }
+        }
+        match decision {
+            ApprovalDecision::Approve => {
+                execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc)
+            }
+            ApprovalDecision::AcceptEdits => {
+                *mode = PermissionMode::AcceptEdits;
+                execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc)
+            }
+            ApprovalDecision::Deny => ToolOutcome {
+                call_id: tc.id.clone(),
+                name: tc.name.clone(),
+                ok: false,
+                output: "Tool call denied by user.".into(),
+            },
+        }
+    } else {
+        execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc)
+    };
+    if let Some(st) = store {
+        if let Ok(conn) = st.0.lock() {
+            let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+        }
+    }
+    outcome
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1462,6 +1617,8 @@ pub(crate) fn run_agent_loop_with_mcp<F>(
     max_turns: usize,
     cancelled: &AtomicBool,
     write_global_reflection: bool,
+    mut permission_mode: PermissionMode,
+    mut approve: impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
     mut call_model: F,
     mut on_progress: impl FnMut(usize, &str, &[ToolOutcome], u64, u64),
 ) -> Result<EngineRunSnapshot, String>
@@ -1505,6 +1662,8 @@ where
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
                 },
+                pending_approval: None,
+                permission_mode,
                 error: None,
                 done: true,
             });
@@ -1562,6 +1721,8 @@ where
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
                 },
+                pending_approval: None,
+                permission_mode,
                 error: None,
                 done: true,
             });
@@ -1580,17 +1741,16 @@ where
                 messages.push(json!({ "role": "model", "parts": model_parts }));
                 let mut resp_parts = Vec::new();
                 for tc in &resp.tool_calls {
-                    if let Some(st) = store {
-                        if let Ok(conn) = st.0.lock() {
-                            let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
-                        }
-                    }
-                    let outcome = execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc);
-                    if let Some(st) = store {
-                        if let Ok(conn) = st.0.lock() {
-                            let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
-                        }
-                    }
+                    let outcome = execute_gated_tool(
+                        repo_root,
+                        workspace_id,
+                        session_id,
+                        store,
+                        dynamic_mcp,
+                        &mut permission_mode,
+                        tc,
+                        &mut approve,
+                    );
                     resp_parts.push(json!({
                         "functionResponse": {
                             "name": tc.name,
@@ -1612,17 +1772,16 @@ where
                 messages.push(json!({ "role": "assistant", "content": blocks }));
                 let mut results = Vec::new();
                 for tc in &resp.tool_calls {
-                    if let Some(st) = store {
-                        if let Ok(conn) = st.0.lock() {
-                            let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
-                        }
-                    }
-                    let outcome = execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc);
-                    if let Some(st) = store {
-                        if let Ok(conn) = st.0.lock() {
-                            let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
-                        }
-                    }
+                    let outcome = execute_gated_tool(
+                        repo_root,
+                        workspace_id,
+                        session_id,
+                        store,
+                        dynamic_mcp,
+                        &mut permission_mode,
+                        tc,
+                        &mut approve,
+                    );
                     results.push(json!({
                         "type": "tool_result",
                         "tool_use_id": tc.id,
@@ -1649,17 +1808,16 @@ where
                     "tool_calls": tc_json
                 }));
                 for tc in &resp.tool_calls {
-                    if let Some(st) = store {
-                        if let Ok(conn) = st.0.lock() {
-                            let _ = append_event(&conn, session_id, "tool_call", &json!(tc).to_string());
-                        }
-                    }
-                    let outcome = execute_tool_with_mcp(repo_root, workspace_id, store, dynamic_mcp, tc);
-                    if let Some(st) = store {
-                        if let Ok(conn) = st.0.lock() {
-                            let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
-                        }
-                    }
+                    let outcome = execute_gated_tool(
+                        repo_root,
+                        workspace_id,
+                        session_id,
+                        store,
+                        dynamic_mcp,
+                        &mut permission_mode,
+                        tc,
+                        &mut approve,
+                    );
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": tc.id,
@@ -1691,6 +1849,7 @@ pub(crate) fn start_engine_run_inner(
     session_id: Option<String>,
     secret_name: Option<String>,
     max_turns: Option<usize>,
+    permission_mode: Option<PermissionMode>,
 ) -> Result<EngineRunHandle, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
@@ -1735,9 +1894,30 @@ pub(crate) fn start_engine_run_inner(
         }
     }
     let system_prompt = system_parts.join("\n\n");
-    let secret = secret_name.as_deref().and_then(read_secret_internal);
+    let secret_meta = default_providers()
+        .into_iter()
+        .find(|p| p.id == provider || p.id.starts_with(&format!("{provider}-")));
+    let effective_secret_name = secret_name
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| secret_meta.as_ref().and_then(|p| p.secret_name.clone()));
+    let env_var_fallback = secret_meta.as_ref().and_then(|p| p.env_var.clone());
+    let secret = effective_secret_name
+        .as_deref()
+        .and_then(read_secret_internal)
+        .or_else(|| {
+            env_var_fallback
+                .as_deref()
+                .and_then(|ev| std::env::var(ev).ok())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+    let expected_key_label = effective_secret_name
+        .clone()
+        .unwrap_or_else(|| format!("{provider}_api_key"));
+    let provider_label = provider.clone();
     let run_id = format!("erun-{}", ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed));
 
+    let mode = permission_mode.unwrap_or_default();
     let snap = Arc::new(Mutex::new(EngineRunSnapshot {
         run_id: run_id.clone(),
         session_id: sid.clone(),
@@ -1750,10 +1930,13 @@ pub(crate) fn start_engine_run_inner(
             output_tokens: 0,
             total_tokens: 0,
         },
+        pending_approval: None,
+        permission_mode: mode,
         error: None,
         done: false,
     }));
     let cancelled = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(ApprovalGate::default());
     {
         let mut runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
         if runs.len() >= MAX_STORED_ENGINE_RUNS {
@@ -1774,12 +1957,14 @@ pub(crate) fn start_engine_run_inner(
             EngineRunEntry {
                 snap: Arc::clone(&snap),
                 cancelled: Arc::clone(&cancelled),
+                gate: Arc::clone(&gate),
             },
         );
     }
 
     let snap_t = Arc::clone(&snap);
     let cancel_t = Arc::clone(&cancelled);
+    let gate_t = Arc::clone(&gate);
     let run_id_t = run_id.clone();
     let sid_t = sid.clone();
     let turns = max_turns.unwrap_or(DEFAULT_MAX_TURNS);
@@ -1811,6 +1996,50 @@ pub(crate) fn start_engine_run_inner(
             turns,
             &cancel_t,
             true,
+            mode,
+            |tc, cur_mode| {
+                let preview = cap_utf8(&tc.args.to_string(), 600);
+                if let Ok(mut g) = snap_t.lock() {
+                    g.status = EngineRunStatus::AwaitingApproval;
+                    g.permission_mode = cur_mode;
+                    g.pending_approval = Some(PendingApproval {
+                        call_id: tc.id.clone(),
+                        tool_name: tc.name.clone(),
+                        summary: summarize_tool_call(tc),
+                        args_preview: preview,
+                        allow_accept_edits: cur_mode == PermissionMode::Ask && is_edit_tool(&tc.name),
+                    });
+                }
+                let decision = {
+                    let mut slot = match gate_t.decision.lock() {
+                        Ok(g) => g,
+                        Err(_) => return ApprovalDecision::Deny,
+                    };
+                    loop {
+                        if cancel_t.load(Ordering::Relaxed) {
+                            break ApprovalDecision::Deny;
+                        }
+                        if let Some((cid, dec)) = slot.take() {
+                            if cid == tc.id {
+                                break dec;
+                            }
+                        }
+                        let (next, _) = match gate_t.cv.wait_timeout(slot, Duration::from_millis(150)) {
+                            Ok(pair) => pair,
+                            Err(_) => return ApprovalDecision::Deny,
+                        };
+                        slot = next;
+                    }
+                };
+                if let Ok(mut g) = snap_t.lock() {
+                    g.pending_approval = None;
+                    g.status = EngineRunStatus::Running;
+                    if decision == ApprovalDecision::AcceptEdits {
+                        g.permission_mode = PermissionMode::AcceptEdits;
+                    }
+                }
+                decision
+            },
             |msgs| {
                 let snap_delta = Arc::clone(&snap_t);
                 dispatch_turn_http(
@@ -1821,6 +2050,8 @@ pub(crate) fn start_engine_run_inner(
                     msgs,
                     &dynamic_mcp,
                     secret.as_deref(),
+                    &expected_key_label,
+                    &provider_label,
                     &cancel_t,
                     move |live_text| {
                         if let Ok(mut g) = snap_delta.lock() {
@@ -1892,7 +2123,27 @@ pub(crate) fn cancel_engine_run_inner(
         .get(run_id)
         .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
     entry.cancelled.store(true, Ordering::Relaxed);
+    entry.gate.cv.notify_all();
     Ok(json!({ "cancelled": true, "runId": run_id }))
+}
+
+pub(crate) fn approve_engine_run_inner(
+    engine_state: &AgentEngineState,
+    run_id: &str,
+    call_id: &str,
+    decision: ApprovalDecision,
+) -> Result<Value, String> {
+    let gate = {
+        let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
+        let entry = runs
+            .get(run_id)
+            .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
+        Arc::clone(&entry.gate)
+    };
+    let mut slot = gate.decision.lock().map_err(|_| "approval lock poisoned")?;
+    *slot = Some((call_id.to_string(), decision));
+    gate.cv.notify_all();
+    Ok(json!({ "ok": true, "runId": run_id, "callId": call_id, "decision": decision }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1913,6 +2164,7 @@ pub fn engine_run_start(
     session_id: Option<String>,
     secret_name: Option<String>,
     max_turns: Option<usize>,
+    permission_mode: Option<PermissionMode>,
 ) -> Result<EngineRunHandle, String> {
     let _g = harness_lock.0.lock().map_err(|_| "harness lock poisoned")?;
     start_engine_run_inner(
@@ -1926,7 +2178,18 @@ pub fn engine_run_start(
         session_id,
         secret_name,
         max_turns,
+        permission_mode,
     )
+}
+
+#[tauri::command]
+pub fn engine_run_approve(
+    engine_state: State<'_, AgentEngineState>,
+    run_id: String,
+    call_id: String,
+    decision: ApprovalDecision,
+) -> Result<Value, String> {
+    approve_engine_run_inner(engine_state.inner(), &run_id, &call_id, decision)
 }
 
 #[tauri::command]
@@ -2227,6 +2490,8 @@ mod tests {
             4,
             &cancelled,
             false,
+            PermissionMode::Bypass,
+            |_, _| ApprovalDecision::Approve,
             |_| {
                 step += 1;
                 if step == 1 {
@@ -2262,6 +2527,66 @@ mod tests {
         assert!(events.iter().any(|e| e.event_type == "auto_learning_recorded"));
         assert!(verify_session_chain(&conn, &sid).unwrap().ok);
         drop(conn);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn permission_modes_gate_manual_ask_accept_edits_and_bypass() {
+        assert!(!requires_approval(PermissionMode::Manual, "read_file"));
+        assert!(requires_approval(PermissionMode::Manual, "write_file"));
+        assert!(requires_approval(PermissionMode::Ask, "edit_file"));
+        assert!(requires_approval(PermissionMode::Ask, "run_command"));
+        assert!(!requires_approval(PermissionMode::AcceptEdits, "write_file"));
+        assert!(!requires_approval(PermissionMode::AcceptEdits, "edit_file"));
+        assert!(requires_approval(PermissionMode::AcceptEdits, "delete_file"));
+        assert!(requires_approval(PermissionMode::AcceptEdits, "run_command"));
+        assert!(!requires_approval(PermissionMode::Bypass, "delete_file"));
+        assert!(!requires_approval(PermissionMode::Bypass, "run_command"));
+
+        let repo = temp_repo("perm-deny");
+        let cancelled = AtomicBool::new(false);
+        let mut step = 0usize;
+        let snap = run_agent_loop_with_mcp(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-perm",
+            None,
+            &[],
+            "Write blocked.txt",
+            4,
+            &cancelled,
+            false,
+            PermissionMode::Ask,
+            |_, _| ApprovalDecision::Deny,
+            |_| {
+                step += 1;
+                if step == 1 {
+                    Ok(TurnResponse {
+                        text: String::new(),
+                        tool_calls: vec![ToolCall {
+                            id: "p1".into(),
+                            name: "write_file".into(),
+                            args: json!({ "path": "blocked.txt", "content": "nope" }),
+                        }],
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    })
+                } else {
+                    Ok(TurnResponse {
+                        text: "Stopped after denial.".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    })
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert!(!repo.join("blocked.txt").exists());
+        assert!(!snap.tool_calls[0].ok);
+        assert!(snap.tool_calls[0].output.contains("denied"));
         let _ = fs::remove_dir_all(&repo);
     }
 }

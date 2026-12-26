@@ -87,7 +87,7 @@ export default function KovaWorkbench({
   onClose: () => void;
   onOpenTrustedRepos: () => void;
 }) {
-  const activeTab: WorkbenchTab | null = activeView === 'launcher' ? null : activeView;
+  const activeTab: WorkbenchTab | null = activeView === 'launcher' || activeView === 'diff' ? null : activeView;
   const available = isTauri();
   const [repos, setRepos] = useState<string[]>([]);
   const [repoCwd, setRepoCwd] = useState('');
@@ -328,10 +328,30 @@ export default function KovaWorkbench({
   }, [available, repoCwd]);
 
   useEffect(() => {
-    if (open && activeTab === 'changes' && available && repoCwd) {
+    if (open && (activeTab === 'changes' || activeView === 'diff') && available && repoCwd) {
       void refreshDiff();
     }
-  }, [open, activeTab, available, repoCwd, refreshDiff]);
+  }, [open, activeTab, activeView, available, repoCwd, refreshDiff]);
+
+  const parsedDiffFiles = (() => {
+    const raw = diffData?.diff ?? '';
+    if (!raw.trim()) return [];
+    const chunks = raw.split(/^diff --git /m).filter(Boolean);
+    return chunks.map(chunk => {
+      const lines = chunk.split('\n');
+      const header = lines[0] ?? '';
+      const match = header.match(/b\/(.+)$/);
+      const file = match ? match[1] : header.slice(0, 80);
+      let adds = 0;
+      let dels = 0;
+      const body = lines.slice(1).filter(l => !l.startsWith('index ') && !l.startsWith('--- ') && !l.startsWith('+++ '));
+      for (const l of body) {
+        if (l.startsWith('+')) adds += 1;
+        else if (l.startsWith('-')) dels += 1;
+      }
+      return { file, adds, dels, lines: body };
+    });
+  })();
 
   if (!open) return null;
 
@@ -362,19 +382,28 @@ export default function KovaWorkbench({
           >
             <Icon name="plus" size={14} strokeWidth={1.85} />
           </button>
-          {activeView !== 'launcher' && WORKBENCH_TABS.map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              className="kwb-tab"
-              aria-selected={activeTab === tab.id}
-              onClick={() => onSelectView(tab.id)}
-            >
-              <TabGlyph id={tab.id} />
-              <span>{tab.label}</span>
-            </button>
-          ))}
+          {activeView !== 'launcher' && (
+            <>
+              {WORKBENCH_TABS.map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  className="kwb-tab"
+                  aria-selected={activeTab === tab.id}
+                  onClick={() => onSelectView(tab.id)}
+                >
+                  <TabGlyph id={tab.id} />
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+              {activeView === 'diff' && (
+                <button type="button" role="tab" className="kwb-tab" aria-selected="true" onClick={() => onSelectView('diff')}>
+                  <span>Diff</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
         <div className="kwb-head-actions">
           <button
@@ -410,7 +439,13 @@ export default function KovaWorkbench({
                 onClick={() => onSelectView(item.id)}
               >
                 <span className="kwb-launch-left">
-                  <TabGlyph id={item.id} />
+                  {item.id === 'diff' ? (
+                    <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 5v10M7 10h10M7 19h10" />
+                    </svg>
+                  ) : (
+                    <TabGlyph id={item.id} />
+                  )}
                   <span>{item.label}</span>
                 </span>
                 <span className="kwb-kbd-row" aria-hidden="true">
@@ -663,7 +698,7 @@ export default function KovaWorkbench({
           </>
         )}
 
-        {activeTab === 'changes' && (
+        {activeView === 'diff' && (
           <>
             <div className="kwb-toolbar">
               {repoPicker}
@@ -676,16 +711,75 @@ export default function KovaWorkbench({
             {diffErr && <p className="kwb-err" role="alert">{diffErr}</p>}
             {!available ? (
               <div className="kwb-empty">
-                <strong>Git Changes</strong>
-                <span>Live git status and diff run inside the KOVA desktop app.</span>
+                <strong>Git Diff</strong>
+                <span>Live per-file diffs run inside the KOVA desktop app.</span>
               </div>
             ) : !repoCwd ? (
               <div className="kwb-empty">
                 <strong>No trusted repo</strong>
-                <span>Add a repository in Settings → Trusted repos to inspect git changes.</span>
+                <span>Add a folder in Trusted repos to view git diffs.</span>
                 <button type="button" className="kwb-btn" onClick={onOpenTrustedRepos}>Open Trusted repos</button>
               </div>
-            ) : diffData && !diffData.status && !diffData.diff ? (
+            ) : parsedDiffFiles.length === 0 ? (
+              <div className="kwb-empty">
+                <strong>No diffs yet</strong>
+                <span>Working tree has no modified tracked files.</span>
+              </div>
+            ) : (
+              <div className="kwb-scroll kwb-diff-list">
+                {parsedDiffFiles.map(item => (
+                  <article key={item.file} className="kwb-diff-file">
+                    <header className="kwb-diff-head">
+                      <span className="kwb-diff-path" title={item.file}>{item.file}</span>
+                      <span className="kwb-diff-stats">
+                        <span className="kwb-diff-add">+{item.adds}</span>
+                        <span className="kwb-diff-del">-{item.dels}</span>
+                      </span>
+                    </header>
+                    <pre className="kwb-diff-code">
+                      {item.lines.map((line, i) => (
+                        <div
+                          key={i}
+                          className={line.startsWith('+') ? 'kwb-diff-line kwb-diff-add' : line.startsWith('-') ? 'kwb-diff-line kwb-diff-del' : line.startsWith('@@') ? 'kwb-diff-line kwb-diff-hunk' : 'kwb-diff-line'}
+                        >
+                          {line || ' '}
+                        </div>
+                      ))}
+                    </pre>
+                  </article>
+                ))}
+                {diffData?.truncated && <span className="kwb-note">Diff truncated at 512 KB.</span>}
+              </div>
+            )}
+          </>
+        )}
+
+        {activeTab === 'changes' && (
+          <>
+            <div className="kwb-toolbar">
+              {repoPicker}
+              {available && repoCwd && (
+                <>
+                  <button type="button" className="kwb-btn" onClick={() => onSelectView('diff')}>Open diff</button>
+                  <button type="button" className="kwb-btn" disabled={diffLoading} onClick={() => void refreshDiff()}>
+                    {diffLoading ? 'Loading…' : 'Refresh'}
+                  </button>
+                </>
+              )}
+            </div>
+            {diffErr && <p className="kwb-err" role="alert">{diffErr}</p>}
+            {!available ? (
+              <div className="kwb-empty">
+                <strong>Git Review</strong>
+                <span>Live git status runs inside the KOVA desktop app.</span>
+              </div>
+            ) : !repoCwd ? (
+              <div className="kwb-empty">
+                <strong>No trusted repo</strong>
+                <span>Add a repository in Settings → Trusted repos to review changes.</span>
+                <button type="button" className="kwb-btn" onClick={onOpenTrustedRepos}>Open Trusted repos</button>
+              </div>
+            ) : diffData && !diffData.status ? (
               <div className="kwb-empty">
                 <strong>Clean working tree</strong>
                 <span>No uncommitted changes in this repo.</span>
@@ -695,19 +789,6 @@ export default function KovaWorkbench({
                 {diffData?.status && (
                   <pre className="kwb-card kwb-diff">{diffData.status}</pre>
                 )}
-                {diffData?.diff && (
-                  <pre className="kwb-card kwb-diff">
-                    {diffData.diff.split('\n').map((line, i) => (
-                      <div
-                        key={i}
-                        className={line.startsWith('+') && !line.startsWith('+++') ? 'kwb-diff-add' : line.startsWith('-') && !line.startsWith('---') ? 'kwb-diff-del' : line.startsWith('@@') ? 'kwb-diff-hunk' : undefined}
-                      >
-                        {line || ' '}
-                      </div>
-                    ))}
-                  </pre>
-                )}
-                {diffData?.truncated && <span className="kwb-note">Diff truncated at 512 KB.</span>}
               </div>
             )}
           </>

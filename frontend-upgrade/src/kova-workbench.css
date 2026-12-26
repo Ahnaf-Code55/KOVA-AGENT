@@ -13,14 +13,13 @@
   padding: 2px 4px;
   border: 0;
   background: transparent;
-  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.72)) drop-shadow(0 1px 4px rgba(0, 0, 0, 0.48));
   color: var(--sp-ink-secondary, var(--muted));
   font-family: var(--font-sans);
   transition: right 220ms var(--ease-enter);
 }
 
 [data-theme="light"] .kova-top-tools {
-  filter: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.14)) drop-shadow(0 1px 3px rgba(15, 23, 42, 0.08));
+  filter: none;
 }
 
 .kova-top-tools[data-shifted="dock"] {
@@ -106,20 +105,29 @@
   padding-right: 576px;
 }
 
-/* Context inspector popover positioned directly below the top-right ring */
+/* Context inspector popover — selective glassmorphism over flat Bento canvas */
 .kova-top-tools .ksp {
   position: absolute;
   top: 34px;
   right: 0;
-  width: 212px;
-  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.72));
+  width: 224px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.09));
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-pop);
+  filter: none;
 }
 
 [data-theme="light"] .kova-top-tools .ksp {
-  filter: drop-shadow(0 8px 18px rgba(15, 23, 42, 0.18));
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.9);
+  filter: none;
 }
 
-/* Right-side Workbench Drawer */
+/* Right-side Workbench Drawer — flat matte Bento pane */
 .kwb {
   position: fixed;
   top: 0;
@@ -130,16 +138,14 @@
   max-width: calc(100vw - 60px);
   display: flex;
   flex-direction: column;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
-  background: linear-gradient(180deg, rgba(16, 19, 27, 0.94) 0%, rgba(11, 13, 19, 0.97) 100%);
-  backdrop-filter: blur(20px) saturate(135%);
-  -webkit-backdrop-filter: blur(20px) saturate(135%);
-  box-shadow: -18px 0 44px -22px rgba(0, 0, 0, 0.85);
+  border-left: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  background: var(--sidebar, #0c0e13);
+  box-shadow: -4px 0 14px -8px rgba(0, 0, 0, 0.35);
   color: var(--sp-ink, var(--text));
   font-family: var(--font-sans);
   font-size: 10.5px;
-  animation: kwb-in 210ms var(--ease-enter) both;
-  transition: width 220ms var(--ease-enter);
+  animation: kwb-in 190ms var(--ease-enter) both;
+  transition: width 200ms var(--ease-enter);
 }
 
 .kwb[data-width="wide"] {
@@ -148,8 +154,8 @@
 
 [data-theme="light"] .kwb {
   border-left-color: rgba(15, 23, 42, 0.09);
-  background: linear-gradient(180deg, rgba(249, 251, 254, 0.96) 0%, rgba(241, 244, 249, 0.98) 100%);
-  box-shadow: -14px 0 34px -20px rgba(15, 23, 42, 0.18);
+  background: var(--sidebar, #edeff3);
+  box-shadow: -4px 0 14px -10px rgba(15, 23, 42, 0.1);
 }
 
 @keyframes kwb-in {
@@ -652,21 +658,21 @@
   gap: 10px;
   height: 36px;
   padding: 0 11px;
-  border: 1px solid rgba(255, 255, 255, 0.085);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.085));
   border-radius: 9px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--sp-card-bg, var(--surface));
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.16);
   color: var(--sp-ink, var(--text));
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms var(--ease-standard), border-color 140ms var(--ease-standard), transform 140ms var(--ease-enter);
+  transition: background-color 140ms var(--ease-standard), border-color 140ms var(--ease-standard);
 }
 
 .kwb-launch-card:hover {
-  background: rgba(255, 255, 255, 0.068);
-  border-color: rgba(255, 255, 255, 0.15);
-  transform: translateY(-1px);
+  background: var(--sp-control-hover, rgba(255, 255, 255, 0.068));
+  border-color: var(--line-strong, rgba(255, 255, 255, 0.18));
 }
 
 [data-theme="light"] .kwb-launch-card {
@@ -780,4 +786,74 @@
     animation: none;
     transition: none;
   }
+}
+
+/* Clean per-file Diff view (flat matte Bento cards, zero awkward wrapping) */
+.kwb-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+
+.kwb-diff-file {
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.09));
+  border-radius: 8px;
+  background: var(--sp-card-bg, var(--surface));
+  overflow: hidden;
+}
+
+.kwb-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.075));
+  background: var(--sp-card-header-bg, rgba(255, 255, 255, 0.025));
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.kwb-diff-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.kwb-diff-stats {
+  display: inline-flex;
+  gap: 6px;
+  flex: none;
+  font-weight: 600;
+}
+
+.kwb-diff-code {
+  margin: 0;
+  padding: 6px 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.kwb-diff-line {
+  padding: 0 9px;
+  min-width: max-content;
+}
+
+.kwb-diff-line.kwb-diff-add {
+  background: rgba(34, 197, 94, 0.09);
+}
+
+.kwb-diff-line.kwb-diff-del {
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.kwb-diff-line.kwb-diff-hunk {
+  background: rgba(91, 140, 255, 0.07);
+  margin-top: 2px;
 }

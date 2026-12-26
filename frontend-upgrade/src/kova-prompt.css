@@ -1,52 +1,27 @@
-/* Dedicated elevated floating layer around the Home PromptBar (obsidian dark & alabaster light). */
+/* Remove double outer bezel — PromptBar itself is one crisp flat Bento card. */
 .kova-prompt {
   position: relative;
   z-index: 3;
   width: 100%;
-  padding: 5px;
-  border-radius: 23px;
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(16, 20, 29, 0.62) 100%);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
-    0 24px 52px -18px rgba(0, 0, 0, 0.85),
-    0 10px 24px -8px rgba(0, 0, 0, 0.56),
-    0 2px 6px rgba(0, 0, 0, 0.36);
-  transition: border-color 180ms var(--ease-standard), box-shadow 220ms var(--ease-enter);
+  padding: 0;
+  border-radius: 14px;
+  border: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
 }
 
 .kova-prompt:focus-within {
-  border-color: rgba(255, 255, 255, 0.15);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.38),
-    0 28px 60px -18px rgba(0, 0, 0, 0.9),
-    0 12px 26px -8px rgba(0, 0, 0, 0.62),
-    0 3px 8px rgba(0, 0, 0, 0.4);
+  border-color: transparent;
+  box-shadow: none;
 }
 
-[data-theme="light"] .kova-prompt {
-  border-color: rgba(15, 23, 42, 0.09);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(235, 240, 248, 0.72) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    inset 0 -1px 0 rgba(15, 23, 42, 0.05),
-    0 20px 44px -16px rgba(15, 23, 42, 0.18),
-    0 8px 18px -6px rgba(15, 23, 42, 0.1),
-    0 2px 4px rgba(15, 23, 42, 0.05);
-}
-
+[data-theme="light"] .kova-prompt,
 [data-theme="light"] .kova-prompt:focus-within {
-  border-color: rgba(15, 23, 42, 0.16);
-  box-shadow:
-    inset 0 1px 0 #ffffff,
-    inset 0 -1px 0 rgba(15, 23, 42, 0.06),
-    0 24px 50px -16px rgba(15, 23, 42, 0.22),
-    0 10px 20px -6px rgba(15, 23, 42, 0.12),
-    0 2px 5px rgba(15, 23, 42, 0.06);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 
 .kova-prompt .prompt-bar {
@@ -405,4 +380,85 @@
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.kova-trust-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 540px;
+  margin: 0 auto 12px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--sp-card-bg, var(--surface));
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+}
+
+.kova-trust-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kova-trust-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.kova-trust-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.kova-trust-input:focus {
+  border-color: var(--focus);
+}
+
+.kova-trust-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kova-trust-btn,
+.kova-trust-btn-primary {
+  appearance: none;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.kova-trust-btn-primary {
+  border: 1px solid #d97757;
+  background: #d97757;
+  color: #fffdfb;
+}
+
+.kova-trust-btn-primary:hover:not(:disabled) {
+  background: #c86450;
+  border-color: #c86450;
+}
+
+.kova-trust-btn {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+}
+
+.kova-trust-btn:hover:not(:disabled) {
+  background: var(--hover);
 }

@@ -115,19 +115,22 @@ const BASE_SOURCES: PromptBarSource[] = [
 ];
 
 const ENGINE_CATALOG_MODELS: PromptBarModel[] = [
-  { key: 'opencode-zen::x-preview-f-free', name: 'Auto Free', group: 'OpenCode Zen', free: true },
-  { key: 'opencode-zen::nemotron-3-ultra-free', name: 'Nemotron 3 Ultra', group: 'OpenCode Zen', tier: 'Low', free: true },
   { key: 'openrouter-api::anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', group: 'OpenRouter', tier: 'Medium' },
   { key: 'openrouter-api::openai/gpt-4.1', name: 'GPT-4.1', group: 'OpenRouter', tier: 'Medium' },
   { key: 'openrouter-api::deepseek/deepseek-chat', name: 'DeepSeek V3', group: 'OpenRouter', tier: 'Low' },
   { key: 'openrouter-api::google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', group: 'OpenRouter', tier: 'High' },
-  { key: 'anthropic-api::claude-sonnet-4', name: 'Claude Sonnet 4', group: 'Anthropic', tier: 'Medium' },
-  { key: 'openai-api::gpt-4.1', name: 'GPT-4.1', group: 'OpenAI', tier: 'Medium' },
+  { key: 'kilocode-api::kilo-auto/free', name: 'Kilo Auto Free', group: 'Kilo Code Gateway', free: true },
+  { key: 'kilocode-api::anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', group: 'Kilo Code Gateway', tier: 'Medium' },
+  { key: 'tokenharbor-api::gpt-4.1', name: 'GPT-4.1', group: 'Token Harbor', tier: 'Medium' },
   { key: 'gemini-api::gemini-2.5-flash', name: 'Gemini 2.5 Flash', group: 'Google Gemini', tier: 'Low' },
   { key: 'gemini-api::gemini-2.5-pro', name: 'Gemini 2.5 Pro', group: 'Google Gemini', tier: 'High' },
+  { key: 'opencode-zen::x-preview-f-free', name: 'Auto Free', group: 'OpenCode Zen', free: true },
+  { key: 'opencode-zen::nemotron-3-ultra-free', name: 'Nemotron 3 Ultra', group: 'OpenCode Zen', tier: 'Low', free: true },
+  { key: 'anthropic-api::claude-sonnet-4', name: 'Claude Sonnet 4', group: 'Anthropic', tier: 'Medium' },
+  { key: 'openai-api::gpt-4.1', name: 'GPT-4.1', group: 'OpenAI', tier: 'Medium' },
   ...PREVIEW_PROVIDERS
     .filter(p => (p.authMethod === 'api_key' || p.authMethod === 'local')
-      && !['opencode-zen', 'openrouter-api', 'anthropic-api', 'openai-api', 'gemini-api'].includes(p.id))
+      && !['opencode-zen', 'openrouter-api', 'kilocode-api', 'tokenharbor-api', 'anthropic-api', 'openai-api', 'gemini-api'].includes(p.id))
     .map(p => ({
       key: `${p.id}::${p.modelHint ?? ''}`,
       name: p.modelHint ?? p.label,
@@ -148,6 +151,15 @@ const promptCommands: PromptBarCommand[] = SLASH_COMMANDS.map(item => ({
   description: item.target.description,
 }));
 
+type PermissionOptionId = 'manual' | 'ask' | 'accept_edits' | 'bypass';
+
+const PERMISSION_OPTIONS: ReadonlyArray<{ id: PermissionOptionId; short: string; label: string; desc: string }> = [
+  { id: 'manual', short: 'Manual', label: 'Manual', desc: 'Confirm every edit, command & MCP call' },
+  { id: 'ask', short: 'Ask', label: 'Ask for approval', desc: 'Read freely; confirm edits & commands' },
+  { id: 'accept_edits', short: 'Accept edits', label: 'Accept edits', desc: 'Auto-apply edits; confirm deletes & commands' },
+  { id: 'bypass', short: 'Bypass', label: 'Bypass permissions', desc: 'Run all allowlisted repo actions automatically' },
+];
+
 export default function HomeComposer({
   draft,
   setDraft,
@@ -157,6 +169,9 @@ export default function HomeComposer({
   onProviderChange,
   onEngineSelect,
   onEffortChange,
+  permissionMode = 'ask',
+  onPermissionModeChange,
+  onOpenRepos,
   workspaceId = null,
   onStartSession,
   onOpenWorkbench,
@@ -173,6 +188,9 @@ export default function HomeComposer({
   onProviderChange?: (id: string) => void;
   onEngineSelect?: (providerId: string, model: string, label: string) => void;
   onEffortChange?: (effort: string) => void;
+  permissionMode?: PermissionOptionId;
+  onPermissionModeChange?: (mode: PermissionOptionId) => void;
+  onOpenRepos?: () => void;
   workspaceId?: string | null;
   onStartSession?: (message: string) => void;
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
@@ -200,6 +218,48 @@ export default function HomeComposer({
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
+  const [liveModels, setLiveModels] = useState<PromptBarModel[]>([]);
+  const [modelsStatus, setModelsStatus] = useState('');
+  const [permOpen, setPermOpen] = useState(false);
+  const [activeFolder, setActiveFolder] = useState('');
+  const permRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!permOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (permRef.current && !permRef.current.contains(e.target as Node)) setPermOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPermOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [permOpen]);
+
+  useEffect(() => {
+    setPermOpen(false);
+  }, [draft]);
+
+  useEffect(() => {
+    if (!available) return;
+    invoke<string[]>('harness_trusted_repos_list').then(list => {
+      if (Array.isArray(list) && list.length > 0) setActiveFolder(list[0]);
+      else {
+        invoke<string>('harness_current_dir').then(cwd => {
+          if (typeof cwd === 'string' && cwd.trim()) setActiveFolder(cwd.trim());
+        }, () => {});
+      }
+    }, () => {});
+  }, [available]);
+
+  const activeFolderLabel = activeFolder
+    ? activeFolder.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() ?? activeFolder
+    : 'Select folder';
+  const currentPerm = PERMISSION_OPTIONS.find(o => o.id === permissionMode) ?? PERMISSION_OPTIONS[1];
 
   const enabledRoutes = routes.filter(route => route.enabled);
   const directModels: PromptBarModel[] = enabledRoutes.map(route => ({
@@ -209,7 +269,17 @@ export default function HomeComposer({
     tier: route.tier,
     tag: `${route.provider} · ${route.tier}`,
   }));
-  const promptModels = [...directModels, ...ENGINE_CATALOG_MODELS];
+  const mergedCatalog = useMemo(() => {
+    const out: PromptBarModel[] = [];
+    const seen = new Set<string>();
+    for (const m of [...liveModels, ...ENGINE_CATALOG_MODELS]) {
+      if (seen.has(m.key)) continue;
+      seen.add(m.key);
+      out.push(m);
+    }
+    return out;
+  }, [liveModels]);
+  const promptModels = [...mergedCatalog, ...directModels];
   const activeRunId = run && !run.done ? run.runId : null;
   const running = Boolean(run && !run.done);
 
@@ -263,6 +333,32 @@ export default function HomeComposer({
       speech.current?.stop();
     };
   }, []);
+
+  // Fetch live model catalogs from every ready provider (OS Keychain / env / local).
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    setModelsStatus('Loading models…');
+    invoke<Array<{ providerId: string; providerLabel: string; id: string; name: string; free: boolean }>>('providers_fetch_models')
+      .then(items => {
+        if (!active) return;
+        if (Array.isArray(items) && items.length > 0) {
+          setLiveModels(items.map(m => ({
+            key: `${m.providerId}::${m.id}`,
+            name: m.name,
+            group: m.providerLabel,
+            free: m.free,
+          })));
+          setModelsStatus('');
+        } else {
+          setModelsStatus('No live models returned — check API keys in Settings → Providers.');
+        }
+      })
+      .catch(() => {
+        if (active) setModelsStatus('');
+      });
+    return () => { active = false; };
+  }, [available]);
 
   useEffect(() => {
     if (!available) return;
@@ -464,7 +560,7 @@ export default function HomeComposer({
   return <div className="kova-prompt">
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
-    <PromptBar value={draft} onChange={setDraft} placeholder="Ask anything · @ for context · / for commands"
+    <PromptBar value={draft} onChange={setDraft} placeholder="How can I help you today?"
       sources={sources} commands={promptCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling}
       onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
@@ -488,10 +584,78 @@ export default function HomeComposer({
         }
       }}
       onEffortChange={effort => onEffortChange?.(effort)}
+      permissionControl={
+        <div className="prompt-bar__perm-wrap" ref={permRef}>
+          <button
+            type="button"
+            className="prompt-bar__perm-btn"
+            aria-label="Permission mode"
+            aria-haspopup="listbox"
+            aria-expanded={permOpen}
+            data-mode={permissionMode}
+            data-bypass={permissionMode === 'bypass' ? 'true' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => setPermOpen(v => !v)}
+          >
+            <span className="prompt-bar__perm-dot" aria-hidden="true" />
+            <span>{currentPerm.short}</span>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          {permOpen && (
+            <div className="prompt-bar__perm-menu" role="listbox" aria-label="Permission modes">
+              {PERMISSION_OPTIONS.map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="option"
+                  aria-selected={opt.id === permissionMode}
+                  className="prompt-bar__perm-item"
+                  onClick={() => {
+                    onPermissionModeChange?.(opt.id);
+                    setPermOpen(false);
+                  }}
+                >
+                  <span className="prompt-bar__perm-item-head">
+                    <span>{opt.label}</span>
+                    {opt.id === permissionMode && <span aria-hidden="true">✓</span>}
+                  </span>
+                  <span className="prompt-bar__perm-item-desc">{opt.desc}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      }
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
-      sparkColor="var(--accent)" sparkBoost={1.35} width={540} radius={18} maxRows={5}
-      morphDuration={280} squash={0.18} tilt={10} pressScale={0.93} />
+      sparkColor="var(--accent)" sparkBoost={0} width={640} radius={18} maxRows={8}
+      morphDuration={180} squash={0.04} tilt={0} pressScale={0.96} />
+    <div className="kova-composer-meta">
+      <div className="kova-composer-meta-left">
+        <span className="kova-meta-chip" style={{ cursor: 'default' }}>
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M2 20h20" />
+          </svg>
+          <span>{available ? 'Local' : 'Preview'}</span>
+        </span>
+        <button
+          type="button"
+          className="kova-meta-chip"
+          title={activeFolder || 'Choose trusted folder'}
+          onClick={() => (onOpenRepos ? onOpenRepos() : onNavigate('Workspace settings'))}
+        >
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+          <span>{activeFolderLabel}</span>
+        </button>
+      </div>
+      <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>
+    </div>
     {notice && <p className="composer-notice" role="status">{notice}</p>}
+    {modelsStatus && !running && <p className="composer-notice" role="status">{modelsStatus}</p>}
     {starting && <p className="composer-notice" role="status">Starting direct API run…</p>}
     {available && routeLoadError && !running && (
       <p className="composer-notice" role="status">Direct API routes unavailable ({routeLoadError}). Prompts open in Recent.</p>

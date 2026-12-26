@@ -10,12 +10,15 @@
 //! - Plain `http://` base URLs are restricted strictly to loopback hosts.
 //! - CLI binary names disallow paths and shell metacharacters.
 
-use crate::secrets::{present_secret_names, write_secret_internal, SecretVaultLock};
+use crate::secrets::{present_secret_names, read_secret_internal, write_secret_internal, SecretVaultLock};
 use crate::util::{hive_root, read_json_capped, write_json_atomic};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::State;
@@ -1040,6 +1043,245 @@ pub fn providers_test(
     Ok(result)
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteModelItem {
+    pub provider_id: String,
+    pub provider_label: String,
+    pub id: String,
+    pub name: String,
+    pub free: bool,
+}
+
+const MAX_MODELS_PER_PROVIDER: usize = 200;
+const MAX_MODELS_TOTAL: usize = 800;
+const MODELS_FETCH_TIMEOUT_SECS: u64 = 10;
+
+fn escape_curl_cfg_val(raw: &str) -> Result<String, String> {
+    if raw.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+        return Err("Header or URL contains invalid control characters".into());
+    }
+    Ok(raw.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn is_zero_price(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::String(s)) => s.trim().parse::<f64>().map(|n| n == 0.0).unwrap_or(false),
+        Some(Value::Number(n)) => n.as_f64().map(|v| v == 0.0).unwrap_or(false),
+        _ => false,
+    }
+}
+
+fn parse_models_response(
+    provider_id: &str,
+    provider_label: &str,
+    raw_json: &str,
+) -> Result<Vec<RemoteModelItem>, String> {
+    let val: Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("Invalid models JSON: {e}"))?;
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(arr) = val.get("data").and_then(Value::as_array) {
+        for entry in arr {
+            let Some(id) = entry.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if id.is_empty() || !seen.insert(id.to_string()) {
+                continue;
+            }
+            let name = entry
+                .get("display_name")
+                .or_else(|| entry.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_string();
+            let pricing = entry.get("pricing");
+            let price_free = pricing
+                .map(|p| is_zero_price(p.get("prompt")) && is_zero_price(p.get("completion")))
+                .unwrap_or(false);
+            let free = price_free
+                || id.ends_with(":free")
+                || id.contains("/free")
+                || id.ends_with("-free")
+                || name.to_ascii_lowercase().contains("(free)");
+            items.push(RemoteModelItem {
+                provider_id: provider_id.to_string(),
+                provider_label: provider_label.to_string(),
+                id: id.to_string(),
+                name,
+                free,
+            });
+            if items.len() >= MAX_MODELS_PER_PROVIDER {
+                break;
+            }
+        }
+    } else if let Some(arr) = val.get("models").and_then(Value::as_array) {
+        for entry in arr {
+            let Some(raw_id) = entry.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
+            if id.is_empty() || !seen.insert(id.to_string()) {
+                continue;
+            }
+            let name = entry
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_string();
+            let free = provider_id == "ollama-local" || id.contains("free");
+            items.push(RemoteModelItem {
+                provider_id: provider_id.to_string(),
+                provider_label: provider_label.to_string(),
+                id: id.to_string(),
+                name,
+                free,
+            });
+            if items.len() >= MAX_MODELS_PER_PROVIDER {
+                break;
+            }
+        }
+    }
+
+    items.sort_by(|a, b| b.free.cmp(&a.free).then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())));
+    Ok(items)
+}
+
+fn resolve_provider_secret(cfg: &ProviderConfig) -> Option<String> {
+    cfg.secret_name
+        .as_deref()
+        .and_then(read_secret_internal)
+        .or_else(|| {
+            cfg.env_var
+                .as_deref()
+                .and_then(|ev| std::env::var(ev).ok())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+}
+
+fn fetch_models_for_provider(cfg: &ProviderConfig, secret: Option<&str>) -> Result<Vec<RemoteModelItem>, String> {
+    let base = validate_base_url(cfg.base_url.as_deref().unwrap_or(""))?;
+    let is_loopback_http = base.starts_with("http://");
+    let key_lower = cfg.id.to_ascii_lowercase();
+    let url = if key_lower == "ollama-local" {
+        let root = base.strip_suffix("/v1").unwrap_or(&base);
+        format!("{root}/api/tags")
+    } else {
+        format!("{base}/models")
+    };
+
+    let mut cfg_txt = String::new();
+    cfg_txt.push_str("silent\nshow-error\nfail\n");
+    cfg_txt.push_str(&format!("max-time = {MODELS_FETCH_TIMEOUT_SECS}\n"));
+    cfg_txt.push_str("max-redirs = 0\n");
+    if is_loopback_http {
+        cfg_txt.push_str("proto = \"=http\"\nnoproxy = \"127.0.0.1,localhost,::1\"\n");
+    } else {
+        cfg_txt.push_str("proto = \"=https\"\ntlsv1.2\n");
+    }
+    cfg_txt.push_str("header = \"Accept: application/json\"\n");
+
+    if key_lower.contains("anthropic") {
+        let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Anthropic key")?;
+        cfg_txt.push_str(&format!("header = \"x-api-key: {}\"\n", escape_curl_cfg_val(key)?));
+        cfg_txt.push_str("header = \"anthropic-version: 2023-06-01\"\n");
+    } else if key_lower.contains("gemini") {
+        let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Gemini key")?;
+        cfg_txt.push_str(&format!("header = \"x-goog-api-key: {}\"\n", escape_curl_cfg_val(key)?));
+    } else if let Some(key) = secret.filter(|s| !s.is_empty()) {
+        cfg_txt.push_str(&format!("header = \"Authorization: Bearer {}\"\n", escape_curl_cfg_val(key)?));
+    } else if !is_loopback_http {
+        return Err("Missing API key".into());
+    }
+    cfg_txt.push_str(&format!("url = \"{}\"\n", escape_curl_cfg_val(&url)?));
+
+    let mut child = Command::new("curl")
+        .args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed invoking curl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(cfg_txt.as_bytes())
+            .map_err(|e| format!("Failed writing curl config: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Model fetch failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let scrubbed = secret.map(|s| err.replace(s, "[REDACTED]")).unwrap_or(err);
+        return Err(if scrubbed.is_empty() {
+            format!("HTTP model list failed (exit {})", out.status.code().unwrap_or(-1))
+        } else {
+            scrubbed
+        });
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    parse_models_response(&cfg.id, &cfg.label, &body)
+}
+
+#[tauri::command]
+pub fn providers_fetch_models(
+    lock: State<'_, ProvidersLock>,
+    provider_id: Option<String>,
+) -> Result<Vec<RemoteModelItem>, String> {
+    let targets: Vec<(ProviderConfig, Option<String>)> = {
+        let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+        let store = load_store();
+        let configs = if let Some(ref pid) = provider_id {
+            vec![find_provider(&store, pid)?]
+        } else {
+            merged_configs(&store)
+                .into_iter()
+                .filter(|p| {
+                    p.enabled
+                        && p.base_url.is_some()
+                        && matches!(p.auth_method, AuthMethod::ApiKey | AuthMethod::Local)
+                })
+                .collect()
+        };
+        configs
+            .into_iter()
+            .filter_map(|cfg| {
+                let sec = resolve_provider_secret(&cfg);
+                if cfg.auth_method == AuthMethod::Local || sec.is_some() {
+                    Some((cfg, sec))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let mut all_models = Vec::new();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = targets
+            .iter()
+            .map(|(cfg, sec)| s.spawn(move || fetch_models_for_provider(cfg, sec.as_deref())))
+            .collect();
+        for h in handles {
+            if let Ok(Ok(mut list)) = h.join() {
+                all_models.append(&mut list);
+                if all_models.len() >= MAX_MODELS_TOTAL {
+                    all_models.truncate(MAX_MODELS_TOTAL);
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(all_models)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,5 +1356,23 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("reserved"));
+    }
+
+    #[test]
+    fn parse_models_response_handles_openai_gemini_and_ollama() {
+        let oai = r#"{"data":[{"id":"paid/model","name":"Paid"},{"id":"kilo-auto/free","name":"Kilo Auto","pricing":{"prompt":"0","completion":"0"}}]}"#;
+        let list = parse_models_response("openrouter-api", "OpenRouter API", oai).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].free && list[0].id == "kilo-auto/free");
+
+        let gem = r#"{"models":[{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash"}]}"#;
+        let gl = parse_models_response("gemini-api", "Google Gemini API", gem).unwrap();
+        assert_eq!(gl[0].id, "gemini-2.5-flash");
+        assert_eq!(gl[0].name, "Gemini 2.5 Flash");
+
+        let ollama = r#"{"models":[{"name":"llama3.1:latest"}]}"#;
+        let ol = parse_models_response("ollama-local", "Ollama (Local)", ollama).unwrap();
+        assert_eq!(ol[0].id, "llama3.1:latest");
+        assert!(ol[0].free);
     }
 }

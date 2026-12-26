@@ -21,6 +21,7 @@ test('WORKBENCH_TABS lists browser, terminal, computer, files, changes', () => {
     WORKBENCH_LAUNCHER_ITEMS.map(item => [item.label, item.id, item.keyCode]),
     [
       ['Review', 'changes', 'r'],
+      ['Diff', 'diff', 'd'],
       ['Browser', 'browser', 'b'],
       ['Terminal', 'terminal', 't'],
       ['Open file', 'files', 'p'],

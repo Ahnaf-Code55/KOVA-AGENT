@@ -134,6 +134,13 @@ pub(crate) fn read_trusted_repos() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+pub fn harness_current_dir() -> Result<String, String> {
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| format!("failed reading current directory: {e}"))
+}
+
+#[tauri::command]
 pub fn harness_trusted_repos_list(lock: State<'_, HarnessLock>) -> Result<Vec<String>, String> {
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
     read_trusted_repos()
