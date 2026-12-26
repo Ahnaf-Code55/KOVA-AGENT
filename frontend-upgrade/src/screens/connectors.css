@@ -218,3 +218,17 @@
   font-size: 11px;
   color: var(--muted);
 }
+
+.conn-logo {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  display: grid;
+  place-items: center;
+}
+
+.conn-logo svg {
+  display: block;
+}

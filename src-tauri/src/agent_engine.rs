@@ -105,7 +105,7 @@ struct ApprovalGate {
 fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall"
+        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall" | "web_search" | "web_fetch"
     )
 }
 
@@ -341,6 +341,22 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "severityFilter": { "type": "string" }
             }}
         }}),
+        json!({ "type": "function", "function": {
+            "name": "web_search",
+            "description": "Search the live public web (returns top titles, URLs, and snippets).",
+            "parameters": { "type": "object", "required": ["query"], "properties": {
+                "query": { "type": "string" },
+                "limit": { "type": "integer", "description": "1..10 results (default 6)" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "web_fetch",
+            "description": "Fetch live text from any public http/https URL (set renderJs: true for JS-rendered pages via headless Chromium).",
+            "parameters": { "type": "object", "required": ["url"], "properties": {
+                "url": { "type": "string" },
+                "renderJs": { "type": "boolean" }
+            }}
+        }}),
     ];
 
     for mcp in dynamic_mcp.iter().take(MAX_DYNAMIC_MCP_TOOLS) {
@@ -384,6 +400,10 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "mkdir", "create dir", "list dir", "ls ", "tree", "folder",
         "memory", "remember", "recall", "mcp", "connector", "extension",
         "plugin", "lsp", "diagnostic", "typecheck", "lint",
+        "internet", "online", "web ", "browse", "fetch", "look up", "lookup",
+        "latest", "changelog", "release", "news", "today", "current ",
+        "http://", "https://", "website", "url", "docs ", "documentation",
+        "price", "weather", "compare ", "versus", " vs ",
     ];
     let wants_full = FULL_KEYWORDS.iter().any(|kw| lower.contains(kw))
         || (mode == "on_demand" && (lower.contains('@') || lower.contains('/')));
@@ -503,6 +523,290 @@ fn cap_utf8(text: &str, max_bytes: usize) -> String {
         cut -= 1;
     }
     format!("{}\n…[truncated]", &text[..cut])
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode_basic(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Validates a public http/https URL and blocks SSRF into loopback/private/link-local hosts.
+pub(crate) fn validate_public_web_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("URL must be between 1 and 2048 characters".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL must not contain whitespace or control characters".into());
+    }
+    let parsed = tauri::Url::parse(trimmed).map_err(|_| "Enter a valid http:// or https:// URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http:// and https:// URLs are allowed".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Embedded credentials in URLs are not allowed".into());
+    }
+    let host = parsed.host_str().ok_or_else(|| "URL must include a host".to_string())?;
+    let host_l = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if host_l == "localhost"
+        || host_l.ends_with(".localhost")
+        || host_l.ends_with(".local")
+        || host_l.ends_with(".internal")
+    {
+        return Err("Private or local hosts are blocked for web_fetch".into());
+    }
+    if let Ok(ip) = host_l.parse::<std::net::IpAddr>() {
+        if is_disallowed_ip(ip) {
+            return Err("Private, loopback, or link-local IP addresses are blocked".into());
+        }
+    }
+    Ok(parsed.to_string())
+}
+
+fn strip_html_block(html: &str, tag: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(&open) {
+        let start = pos + rel;
+        out.push_str(&html[pos..start]);
+        if let Some(end_rel) = lower[start..].find(&close) {
+            pos = start + end_rel + close.len();
+        } else {
+            pos = html.len();
+            break;
+        }
+    }
+    if pos < html.len() {
+        out.push_str(&html[pos..]);
+    }
+    out
+}
+
+fn decode_basic_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn html_to_readable_text(raw: &str) -> String {
+    let no_script = strip_html_block(raw, "script");
+    let no_style = strip_html_block(&no_script, "style");
+    let no_svg = strip_html_block(&no_style, "svg");
+    let mut out = String::with_capacity(no_svg.len());
+    let mut in_tag = false;
+    for ch in no_svg.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = decode_basic_entities(&out);
+    let mut lines: Vec<String> = Vec::new();
+    for line in decoded.lines() {
+        let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            lines.push(collapsed);
+        }
+    }
+    lines.join("\n")
+}
+
+fn run_web_fetch(raw_url: &str, render_js: bool) -> Result<String, String> {
+    let url = validate_public_web_url(raw_url)?;
+    if let Ok(parsed) = tauri::Url::parse(&url) {
+        if let Some(host) = parsed.host_str() {
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)) {
+                for addr in addrs {
+                    if is_disallowed_ip(addr.ip()) {
+                        return Err("Host resolves to a private or loopback IP address".into());
+                    }
+                }
+            }
+        }
+    }
+
+    let raw = if render_js {
+        let output = Command::new("chromium")
+            .args(["--headless=new", "--disable-gpu", "--virtual-time-budget=5000", "--dump-dom", &url])
+            .output()
+            .map_err(|e| format!("Could not launch headless Chromium: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Headless Chromium failed: {}", stderr.trim()));
+        }
+        String::from_utf8_lossy(&output.stdout).to_string()
+    } else {
+        let output = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                "=http,https",
+                "--max-redirs",
+                "5",
+                "--max-time",
+                "15",
+                "--max-filesize",
+                "2097152",
+                "-A",
+                "Mozilla/5.0 (compatible; KovaWork/1.0)",
+                &url,
+            ])
+            .output()
+            .map_err(|e| format!("curl unavailable: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let code = output.status.code().unwrap_or(-1);
+            return Err(friendly_http_error(code, stderr.trim()));
+        }
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+
+    let readable = if raw.trim_start().starts_with('{') || raw.trim_start().starts_with('[') {
+        raw
+    } else {
+        html_to_readable_text(&raw)
+    };
+    Ok(cap_utf8(&readable, MAX_TOOL_OUTPUT_BYTES))
+}
+
+fn parse_ddg_results(html: &str, limit: usize) -> Vec<(String, String)> {
+    let mut results = Vec::new();
+    let marker = "class=\"result__a\"";
+    let mut pos = 0;
+    while results.len() < limit {
+        let Some(rel) = html[pos..].find(marker) else { break };
+        let start = pos + rel;
+        let href_chunk = &html[start.saturating_sub(260)..start + marker.len()];
+        let href = href_chunk
+            .rfind("href=\"")
+            .and_then(|hi| {
+                let s = &href_chunk[hi + 6..];
+                s.find('"').map(|end| &s[..end])
+            })
+            .map(decode_basic_entities)
+            .unwrap_or_default();
+        let after = &html[start + marker.len()..];
+        let title = after
+            .find('>')
+            .and_then(|gt| {
+                let body = &after[gt + 1..];
+                body.find("</a>").map(|end| html_to_readable_text(&body[..end]))
+            })
+            .unwrap_or_default();
+        let clean_url = if let Some(idx) = href.find("uddg=") {
+            let enc = href[idx + 5..].split('&').next().unwrap_or("");
+            percent_decode_basic(enc)
+        } else {
+            href
+        };
+        if !title.is_empty() && (clean_url.starts_with("http://") || clean_url.starts_with("https://")) {
+            results.push((title, clean_url));
+        }
+        pos = start + marker.len();
+    }
+    results
+}
+
+fn run_web_search(query: &str, limit: usize) -> Result<String, String> {
+    if query.is_empty() || query.len() > 300 {
+        return Err("Search query must be 1..300 characters".into());
+    }
+    let url = format!("https://html.duckduckgo.com/html/?q={}", percent_encode(query));
+    let output = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--max-time",
+            "12",
+            "--max-filesize",
+            "1048576",
+            "-A",
+            "Mozilla/5.0 (compatible; KovaWork/1.0)",
+            &url,
+        ])
+        .output()
+        .map_err(|e| format!("curl unavailable: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let code = output.status.code().unwrap_or(-1);
+        return Err(friendly_http_error(code, stderr.trim()));
+    }
+    let html = String::from_utf8_lossy(&output.stdout);
+    let results = parse_ddg_results(&html, limit);
+    if results.is_empty() {
+        return Ok(format!("No web results found for \"{query}\"."));
+    }
+    let mut lines = vec![format!("Web search results for \"{query}\":")];
+    for (i, (title, link)) in results.iter().enumerate() {
+        lines.push(format!("{}. {} — {}", i + 1, title, link));
+    }
+    Ok(lines.join("\n"))
 }
 
 /// Resolves a relative path strictly inside `repo_root`, blocking `..`,
@@ -896,6 +1200,18 @@ pub(crate) fn execute_tool_with_mcp(
             let tname = call.args.get("toolName").and_then(Value::as_str).unwrap_or("");
             let args = call.args.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let out = call_enabled_mcp_tool(sid, tname, args)?;
+            Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "web_search" => (|| -> Result<String, String> {
+            let query = call.args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+            let limit = call.args.get("limit").and_then(Value::as_u64).unwrap_or(6).clamp(1, 10) as usize;
+            let out = run_web_search(query, limit)?;
+            Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "web_fetch" => (|| -> Result<String, String> {
+            let url = call.args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+            let render_js = call.args.get("renderJs").and_then(Value::as_bool).unwrap_or(false);
+            let out = run_web_fetch(url, render_js)?;
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "lsp_diagnostics" => (|| -> Result<String, String> {
@@ -2129,7 +2445,7 @@ pub(crate) fn start_engine_run_inner(
     let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
     let default_base_prompt = match tool_tier {
         ToolTier::None => "You are a helpful, concise AI assistant running inside Kova Work — a local-first desktop AI coding and workspace app (Rust tool engine, local file read/write/edit, shell commands, git diffs, LSP diagnostics, MCP connectors, multi-provider BYOK & local models, integrated terminal, browser, and Kits/Canvas). Be honest about the underlying model you are running.",
-        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with access to local repository tools. For greetings or general questions, reply directly and concisely without calling tools. Only call tools when the user asks you to inspect, edit, or run something in the workspace. Be honest about the underlying model you are running.",
+        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with access to local repository tools and live public web tools (web_search, web_fetch with optional renderJs via headless Chromium). For greetings or general questions, reply directly and concisely without calling tools. Use web_search/web_fetch freely when asked for current info, docs, changelogs, or URLs. Use local repo tools only when asked to inspect, edit, or run something in the workspace. Be honest about the underlying model you are running.",
     };
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
@@ -2652,9 +2968,9 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 14);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 15);
-        for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics"] {
+        assert_eq!(base_tools.as_array().unwrap().len(), 16);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 17);
+        for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics", "web_search", "web_fetch"] {
             assert!(
                 base_tools
                     .as_array()
@@ -2909,6 +3225,7 @@ mod tests {
         assert_eq!(select_tool_tier("can you code?", Some("auto")), ToolTier::None);
         assert_eq!(select_tool_tier("fix the bug in src/main.rs", Some("auto")), ToolTier::Lean);
         assert_eq!(select_tool_tier("check git diff and run search", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("pull the latest OpenCode changelog", Some("auto")), ToolTier::Full);
         assert_eq!(select_tool_tier("hi", Some("always")), ToolTier::Full);
 
         let none_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::None);
@@ -2916,8 +3233,18 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 4);
-        assert_eq!(full_tools.as_array().unwrap().len(), 14);
+        assert_eq!(full_tools.as_array().unwrap().len(), 16);
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(lean_est_tokens < 400, "expected lean tools under 400 tokens, got {lean_est_tokens}");
+
+        assert!(validate_public_web_url("https://oqviangroup.com/").is_ok());
+        assert!(validate_public_web_url("http://127.0.0.1:5173").is_err());
+        assert!(validate_public_web_url("http://169.254.169.254/latest").is_err());
+        assert!(validate_public_web_url("file:///etc/passwd").is_err());
+        assert!(is_read_only_tool("web_search"));
+        assert!(is_read_only_tool("web_fetch"));
+        assert_eq!(html_to_readable_text("<html><script>bad()</script><h1>Hello</h1><p>World &amp; KOVA</p></html>").split_whitespace().collect::<Vec<_>>().join(" "), "Hello World & KOVA");
+        let parsed = parse_ddg_results("<a href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs\" class=\"result__a\">Docs Page</a>", 4);
+        assert_eq!(parsed, vec![("Docs Page".to_string(), "https://example.com/docs".to_string())]);
     }
 }

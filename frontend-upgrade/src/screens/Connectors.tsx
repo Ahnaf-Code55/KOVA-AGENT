@@ -11,24 +11,30 @@ import {
 import { LoadingSkeleton } from '../UiStates';
 import { BlurFade } from '../components/BlurFade';
 import { NumberTicker } from '../components/NumberTicker';
+import { ConnectorLogo } from '../components/ConnectorLogo';
 import { Icon } from './work-icons';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
 import './connectors.css';
 
-type FilterMode = 'all' | 'connected' | 'remote' | 'local' | ConnectorCategory;
+type FilterMode = 'all' | 'connected' | 'remote' | 'local' | 'registry' | ConnectorCategory;
+
+type RegistryItem = {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  url: string | null;
+  packageName: string | null;
+  websiteUrl: string | null;
+};
 
 function errText(reason: unknown): string {
   if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
   const s = String(reason ?? '').trim();
   return s || 'Request failed';
-}
-
-function monogram(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  return name.slice(0, 2).toUpperCase();
 }
 
 export default function Connectors({
@@ -45,6 +51,8 @@ export default function Connectors({
   const [filter, setFilter] = useState<FilterMode>('all');
   const [query, setQuery] = useState('');
   const [toolsById, setToolsById] = useState<Record<string, McpToolMeta[]>>({});
+  const [registryItems, setRegistryItems] = useState<RegistryItem[]>([]);
+  const [registryLoading, setRegistryLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -66,6 +74,53 @@ export default function Connectors({
     if (available) void loadServers();
   }, [available, loadServers]);
 
+  const searchRegistry = useCallback(async (q: string) => {
+    if (!available) return;
+    setRegistryLoading(true);
+    setError('');
+    try {
+      const res = await invoke<RegistryItem[]>('mcp_registry_search', { query: q.trim(), limit: 30 });
+      setRegistryItems(Array.isArray(res) ? res : []);
+    } catch (reason) {
+      setError(errText(reason));
+      setRegistryItems([]);
+    } finally {
+      setRegistryLoading(false);
+    }
+  }, [available]);
+
+  useEffect(() => {
+    if (filter !== 'registry' || !available) return;
+    const t = window.setTimeout(() => { void searchRegistry(query); }, 240);
+    return () => window.clearTimeout(t);
+  }, [filter, query, available, searchRegistry]);
+
+  async function connectRegistryItem(item: RegistryItem) {
+    if (!available || busyId) return;
+    setBusyId(item.id);
+    setError('');
+    setNotice('');
+    try {
+      const isRemote = Boolean(item.url);
+      const payload = validateMcpServerInput({
+        id: item.id,
+        name: item.title || item.name,
+        transport: isRemote ? 'https' : 'stdio',
+        command: isRemote ? null : 'npx',
+        args: isRemote ? [] : ['-y', item.packageName || ''],
+        url: isRemote ? item.url : null,
+        secretName: null,
+      });
+      await invoke('mcp_server_add', payload);
+      await loadServers();
+      setNotice(`Added ${item.title || item.name} from the official MCP Registry.`);
+    } catch (reason) {
+      setError(errText(reason));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const serverMap = useMemo(() => new Map(servers.map(s => [s.id, s])), [servers]);
 
   const filtered = useMemo(() => {
@@ -75,7 +130,7 @@ export default function Connectors({
       if (filter === 'connected' && !connected) return false;
       if (filter === 'remote' && item.transport !== 'https') return false;
       if (filter === 'local' && item.transport !== 'stdio') return false;
-      if (['Engineering', 'Productivity', 'Design', 'Data', 'Local'].includes(filter) && item.category !== filter) return false;
+      if (['Engineering', 'Productivity', 'Design', 'Data', 'Cloud', 'Local'].includes(filter) && item.category !== filter) return false;
       if (q && !(`${item.name} ${item.vendor} ${item.description} ${item.category}`).toLowerCase().includes(q)) return false;
       return true;
     });
@@ -200,6 +255,8 @@ export default function Connectors({
             ['Productivity', 'Productivity', null],
             ['Design', 'Design', null],
             ['Data', 'Data', null],
+            ['Cloud', 'Cloud', null],
+            ['registry', 'Live Registry', null],
           ] as Array<[FilterMode, string, number | null]>).map(([id, label, count]) => (
             <button key={id} type="button" className="conn-chip" aria-pressed={filter === id} onClick={() => setFilter(id)}>
               {label}{count !== null ? <> (<NumberTicker value={count} />)</> : null}
@@ -224,7 +281,67 @@ export default function Connectors({
       {error && <p className="ops-alert" role="alert">{error}</p>}
       {notice && <p className="ops-notice" role="status">{notice}</p>}
 
-      {loading ? (
+      {filter === 'registry' ? (
+        registryLoading ? (
+          <section className="kova-ops-panel">
+            <LoadingSkeleton label="Searching official MCP Registry" count={6} variant="row" />
+          </section>
+        ) : !available ? (
+          <p className="ops-notice" role="status">
+            Open the desktop app to browse and install thousands of live servers from registry.modelcontextprotocol.io.
+          </p>
+        ) : (
+          <ul className="conn-grid" aria-label="Live official MCP Registry">
+            {registryItems.map(item => {
+              const installed = serverMap.get(item.id);
+              const connectable = Boolean(item.url || item.packageName);
+              const isBusy = busyId === item.id;
+              return (
+                <li key={item.name} className="conn-card">
+                  <div className="conn-card-head">
+                    <div className="conn-head-left">
+                      <ConnectorLogo id={item.id} name={item.title || item.name} />
+                      <div className="conn-card-title">
+                        <strong>{item.title || item.name}</strong>
+                        <span className="conn-card-sub">{item.name} · v{item.version || 'latest'}</span>
+                      </div>
+                    </div>
+                    <span className="kova-ops-badge" data-state={installed?.enabled ? 'ok' : undefined}>
+                      {installed ? 'Connected' : item.url ? 'Remote' : item.packageName ? 'npm' : 'Info'}
+                    </span>
+                  </div>
+                  <p className="conn-card-summary">{item.description || 'Official MCP Registry server.'}</p>
+                  {(item.url || item.packageName) && (
+                    <p className="conn-card-endpoint">
+                      <code>{item.url ?? `npx -y ${item.packageName}`}</code>
+                    </p>
+                  )}
+                  <div className="conn-actions">
+                    {!installed && connectable && (
+                      <button
+                        type="button"
+                        className="ops-btn ops-btn--sm kova-ops-primary"
+                        disabled={isBusy}
+                        onClick={() => void connectRegistryItem(item)}
+                      >
+                        {isBusy ? 'Connecting…' : 'Connect'}
+                      </button>
+                    )}
+                    {installed && (
+                      <button type="button" className="ops-btn ops-btn--sm" disabled={isBusy} onClick={() => void disconnectServer(installed)}>
+                        Disconnect
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+            {registryItems.length === 0 && (
+              <li className="conn-card"><p className="conn-card-summary">No matching servers in the official MCP Registry.</p></li>
+            )}
+          </ul>
+        )
+      ) : loading ? (
         <section className="kova-ops-panel">
           <LoadingSkeleton label="Loading app connectors" count={4} variant="row" />
         </section>
@@ -239,7 +356,7 @@ export default function Connectors({
                 <li key={preset.id} className="conn-card">
                   <div className="conn-card-head">
                     <div className="conn-head-left">
-                      <span className="conn-monogram" aria-hidden="true">{monogram(preset.name)}</span>
+                      <ConnectorLogo id={preset.id} name={preset.name} />
                       <div className="conn-card-title">
                         <strong>{preset.name}</strong>
                         <span className="conn-card-sub">{preset.vendor} · {preset.transport === 'https' ? 'Remote MCP' : 'Local stdio'}</span>

@@ -1507,3 +1507,163 @@ mod tests {
         assert!(capped.len() <= 48);
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryServerItem {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub version: String,
+    pub url: Option<String>,
+    pub package_name: Option<String>,
+    pub website_url: Option<String>,
+}
+
+fn registry_encode_query(q: &str) -> String {
+    let mut out = String::with_capacity(q.len() * 2);
+    for b in q.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn slug_registry_id(name: &str) -> String {
+    let mut s = String::with_capacity(name.len().min(60));
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            s.push(ch.to_ascii_lowercase());
+        } else if !s.ends_with('-') && !s.is_empty() {
+            s.push('-');
+        }
+        if s.len() >= 48 {
+            break;
+        }
+    }
+    s.trim_matches('-').to_string()
+}
+
+/// Searches the official Model Context Protocol Registry (thousands of live servers).
+#[tauri::command]
+pub fn mcp_registry_search(query: String, limit: Option<usize>) -> Result<Vec<RegistryServerItem>, String> {
+    let q = query.trim();
+    let cap = limit.unwrap_or(24).clamp(1, 50);
+    let url = if q.is_empty() {
+        format!("https://registry.modelcontextprotocol.io/v0/servers?limit={cap}")
+    } else {
+        format!(
+            "https://registry.modelcontextprotocol.io/v0/servers?search={}&limit={cap}",
+            registry_encode_query(q)
+        )
+    };
+    let output = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--max-time",
+            "10",
+            "--max-filesize",
+            "1048576",
+            "-A",
+            "Mozilla/5.0 (compatible; KovaWork/1.0)",
+            &url,
+        ])
+        .output()
+        .map_err(|e| format!("curl unavailable: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "MCP Registry request failed (exit {})",
+            output.status.code().unwrap_or(-1)
+        ));
+    }
+    let root: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Invalid registry JSON: {e}"))?;
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(arr) = root.get("servers").and_then(serde_json::Value::as_array) {
+        for entry in arr {
+            let srv = entry.get("server").unwrap_or(entry);
+            let name = srv.get("name").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+            if name.is_empty() || !seen.insert(name.to_string()) {
+                continue;
+            }
+            let title = srv
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| name.split('/').next_back().unwrap_or(name))
+                .trim()
+                .chars()
+                .take(80)
+                .collect::<String>();
+            let description = srv
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(240)
+                .collect::<String>();
+            let version = srv
+                .get("version")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(32)
+                .collect::<String>();
+            let remote_url = srv
+                .get("remotes")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|rs| {
+                    rs.iter()
+                        .find_map(|r| r.get("url").and_then(serde_json::Value::as_str))
+                })
+                .filter(|u| u.starts_with("https://"))
+                .map(str::to_string);
+            let package_name = srv
+                .get("packages")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|ps| {
+                    ps.iter().find_map(|p| {
+                        let reg = p.get("registryType").and_then(serde_json::Value::as_str)?;
+                        if reg == "npm" {
+                            p.get("identifier")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string)
+                        } else {
+                            None
+                        }
+                    })
+                });
+            let website_url = srv
+                .get("websiteUrl")
+                .and_then(serde_json::Value::as_str)
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+                .map(str::to_string);
+            let id = slug_registry_id(name);
+            if id.is_empty() {
+                continue;
+            }
+            items.push(RegistryServerItem {
+                id,
+                name: name.to_string(),
+                title,
+                description,
+                version,
+                url: remote_url,
+                package_name,
+                website_url,
+            });
+        }
+    }
+    Ok(items)
+}

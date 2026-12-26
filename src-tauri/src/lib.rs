@@ -242,6 +242,7 @@ pub fn run() {
             extensions::mcp_server_set_enabled,
             extensions::mcp_server_remove,
             extensions::mcp_server_tools,
+            extensions::mcp_registry_search,
             extensions::plugin_bundle_list,
             extensions::plugin_bundle_inspect,
             extensions::plugin_bundle_add,
