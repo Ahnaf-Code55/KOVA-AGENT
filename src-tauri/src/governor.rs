@@ -150,6 +150,19 @@ pub fn open_breaker_ids() -> Vec<String> {
         .collect()
 }
 
+/// Returns remaining cooldown seconds if `agent_id`'s circuit breaker is currently `open`.
+pub fn open_breaker_cooldown_secs(agent_id: &str) -> Option<u64> {
+    let map = read_breakers().ok()?;
+    let b = map.get(agent_id)?;
+    let now = now_epoch_ms();
+    if eval_effective_state(b, now) != BreakerState::Open {
+        return None;
+    }
+    let opened = b.opened_at_ms?;
+    let remain_ms = opened.saturating_add(b.cooldown_ms).saturating_sub(now);
+    Some(remain_ms.div_ceil(1000).max(1))
+}
+
 #[tauri::command]
 pub fn harness_breaker_status(
     lock: State<'_, GovernorLock>,

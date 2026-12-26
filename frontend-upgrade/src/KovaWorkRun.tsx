@@ -496,6 +496,19 @@ export default function KovaWorkRun({
     }
   }
 
+  async function resetBreakerAndRetry(errMsg: string, resumePrompt: string) {
+    if (!available) return;
+    const match = errMsg.match(/Circuit breaker is open for '([^']+)'/);
+    const agentId = match?.[1] || engineProviderId;
+    try {
+      await invoke('harness_breaker_reset', { agentId });
+    } catch {
+      // Surface through a clean retry if breaker is already closed or reset failed.
+    }
+    if (repoCwd) startPromptWithRepo(resumePrompt, repoCwd);
+    else setTrustPrompt(resumePrompt);
+  }
+
   async function pickFolderAndRetry(resumePrompt?: string) {
     if (!available || trustBusy) return;
     setTrustBusy(true);
@@ -910,7 +923,17 @@ export default function KovaWorkRun({
                         </button>
                       </>
                     )}
-                    {turn.error.includes('Missing Vault API key') && (
+                    {turn.error.includes('Circuit breaker is open') && (
+                      <>
+                        {' '}
+                        <button type="button" className="kova-run-link" onClick={() => void resetBreakerAndRetry(turn.error, turn.prompt)}>
+                          Reset breaker &amp; retry
+                        </button>
+                      </>
+                    )}
+                    {(turn.error.includes('Missing Vault API key') ||
+                      turn.error.includes('Authentication failed') ||
+                      turn.error.includes('Secret vault')) && (
                       <>
                         {' '}
                         <button type="button" className="kova-run-link" onClick={onOpenSettings}>

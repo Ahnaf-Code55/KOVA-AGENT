@@ -19,7 +19,8 @@ use crate::extensions::{
     looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
-    add_reflection_internal, harness_budget_check, open_breaker_ids, record_breaker_internal,
+    add_reflection_internal, harness_budget_check, open_breaker_cooldown_secs,
+    record_breaker_internal,
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
 use crate::lsp_diag::run_lsp_diagnostics_with_trusted;
@@ -1891,6 +1892,36 @@ fn dispatch_turn_http(
     }
 }
 
+fn is_local_endpoint(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("https://127.0.0.1")
+        || lower.starts_with("https://localhost")
+}
+
+/// Returns `false` for client/configuration errors (missing keys, HTTP 400/401/403/404)
+/// so misconfiguration never locks a provider behind a tripped circuit breaker.
+fn should_trip_circuit_breaker(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("missing vault api key")
+        || lower.contains("authentication failed")
+        || lower.contains("http 400")
+        || lower.contains("http 401")
+        || lower.contains("http 403")
+        || lower.contains("http 404")
+        || lower.contains("model or endpoint not found")
+        || lower.contains("prompt cannot be empty")
+        || lower.contains("circuit breaker is open")
+        || lower.contains("budget exceeded")
+        || lower.contains("not trusted")
+    {
+        return false;
+    }
+    true
+}
+
 fn friendly_http_error(code: i32, stderr: &str) -> String {
     if code == 28 {
         return format!("Model turn timed out after {HTTP_TURN_TIMEOUT_SECS}s");
@@ -1903,6 +1934,7 @@ fn friendly_http_error(code: i32, stderr: &str) -> String {
             .and_then(|s| s.trim().parse::<u16>().ok())
         {
             return match status {
+                400 => "Request rejected by provider (HTTP 400). Check the model ID or your API key in Settings → Secret vault.".into(),
                 401 | 403 => format!("Authentication failed (HTTP {status}). Check your API key in Settings → Secret vault."),
                 404 => "Model or endpoint not found (HTTP 404). Try another model in the picker.".into(),
                 429 => "Rate limit reached (HTTP 429). Free-tier models get throttled upstream — wait a moment or pick another model.".into(),
@@ -2448,8 +2480,10 @@ pub(crate) fn start_engine_run_inner(
     let trusted = read_trusted_repos()?;
     let trusted_repo = resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?;
     let (protocol, base_url) = resolve_engine_provider(&provider)?;
-    if open_breaker_ids().iter().any(|id| id == &provider) {
-        return Err(format!("Circuit breaker is open for '{provider}'"));
+    if let Some(secs) = open_breaker_cooldown_secs(&provider) {
+        return Err(format!(
+            "Circuit breaker is open for '{provider}' ({secs}s cooldown remaining). Reset breaker or switch models."
+        ));
     }
     if let Ok(budget) = harness_budget_check(1, 0.0, 0.05) {
         if !budget.allowed {
@@ -2528,6 +2562,11 @@ pub(crate) fn start_engine_run_inner(
     let expected_key_label = effective_secret_name
         .clone()
         .unwrap_or_else(|| format!("{provider}_api_key"));
+    if secret.is_none() && effective_secret_name.is_some() && !is_local_endpoint(&base_url) {
+        return Err(format!(
+            "Missing Vault API key '{expected_key_label}' for '{provider}'. Add it in Settings → Secret vault or switch models."
+        ));
+    }
     let provider_label = provider.clone();
     let run_id = format!("erun-{}", ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed));
 
@@ -2698,7 +2737,13 @@ pub(crate) fn start_engine_run_inner(
 
         let ok = matches!(res, Ok(ref s) if s.status == EngineRunStatus::Completed);
         if !cancel_t.load(Ordering::Relaxed) {
-            let _ = record_breaker_internal(&provider, ok, Some(3), Some(120_000));
+            let should_record = match &res {
+                Ok(_) => true,
+                Err(e) => should_trip_circuit_breaker(e),
+            };
+            if should_record {
+                let _ = record_breaker_internal(&provider, ok, Some(3), Some(120_000));
+            }
         }
 
         if let Ok(mut g) = snap_t.lock() {
@@ -3288,5 +3333,20 @@ mod tests {
         assert_eq!(html_to_readable_text("<html><script>bad()</script><h1>Hello</h1><p>World &amp; KOVA</p></html>").split_whitespace().collect::<Vec<_>>().join(" "), "Hello World & KOVA");
         let parsed = parse_ddg_results("<a href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs\" class=\"result__a\">Docs Page</a>", 4);
         assert_eq!(parsed, vec![("Docs Page".to_string(), "https://example.com/docs".to_string())]);
+    }
+
+    #[test]
+    fn circuit_breaker_skips_config_and_auth_errors() {
+        assert!(!should_trip_circuit_breaker("Missing Vault API key 'opencode_api_key' for 'opencode-zen'."));
+        assert!(!should_trip_circuit_breaker("Request rejected by provider (HTTP 400). Check the model ID."));
+        assert!(!should_trip_circuit_breaker("Authentication failed (HTTP 401). Check your API key."));
+        assert!(!should_trip_circuit_breaker("Authentication failed (HTTP 403). Check your API key."));
+        assert!(!should_trip_circuit_breaker("Model or endpoint not found (HTTP 404)."));
+        assert!(should_trip_circuit_breaker("Rate limit reached (HTTP 429)."));
+        assert!(should_trip_circuit_breaker("Provider is temporarily unavailable (HTTP 503)."));
+        assert!(should_trip_circuit_breaker("Model turn timed out after 120s"));
+        assert!(is_local_endpoint("http://127.0.0.1:11434/v1"));
+        assert!(is_local_endpoint("http://localhost:1234/v1"));
+        assert!(!is_local_endpoint("https://opencode.ai/zen/v1"));
     }
 }
