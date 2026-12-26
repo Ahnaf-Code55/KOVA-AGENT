@@ -669,7 +669,6 @@ fn handle_request(
             match start_engine_run_inner(
                 engine_state,
                 store_state,
-                None,
                 payload.workspace_id,
                 payload.provider,
                 payload.model,
