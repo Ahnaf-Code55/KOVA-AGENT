@@ -1240,17 +1240,23 @@ export default function KovaWorkRun({
                         })()}
                         {parsed.body && (() => {
                           const tps = formatTokensPerSecond(turn);
+                          const tokTotal = turn.usage && turn.usage.totalTokens > 0
+                            ? `${formatTokenCount(turn.usage.totalTokens)} tok`
+                            : null;
                           const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
                           const tipParts: string[] = [];
                           if (turn.usage && turn.usage.totalTokens > 0) {
                             tipParts.push(`${formatTokenCount(turn.usage.outputTokens)} out · ${formatTokenCount(turn.usage.totalTokens)} / ${formatTokenCount(budget)} tok`);
                           }
                           if (turn.durationMs) tipParts.push(`${(turn.durationMs / 1000).toFixed(1)}s`);
-                          const metaNode = tps || turn.fallbackFrom ? (
+                          const metaText = [
+                            tps,
+                            tokTotal,
+                            turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : null,
+                          ].filter(Boolean).join(' · ');
+                          const metaNode = metaText ? (
                             <span className="kova-run-tps" title={tipParts.join(' · ') || undefined}>
-                              {tps ?? ''}
-                              {tps && turn.fallbackFrom ? ' · ' : ''}
-                              {turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : ''}
+                              {metaText}
                             </span>
                           ) : null;
                           return (
