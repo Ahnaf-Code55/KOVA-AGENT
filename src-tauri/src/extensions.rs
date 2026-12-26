@@ -383,7 +383,20 @@ pub(crate) fn format_session_context_from_store(
             } else {
                 format!(" — {}", sanitize_single_line(&b.description, 120))
             };
-            lines.push(format!("- {} ({}{}): {}{}", b.id, kind, ver, safe_name, desc));
+            if b.kind == BundleKind::Skill {
+                let skill_file = Path::new(&b.path).join(&b.manifest_file);
+                lines.push(format!(
+                    "- {} ({}{}): {}{} [path: {}]",
+                    b.id,
+                    kind,
+                    ver,
+                    safe_name,
+                    desc,
+                    sanitize_single_line(&skill_file.to_string_lossy(), 200)
+                ));
+            } else {
+                lines.push(format!("- {} ({}{}): {}{}", b.id, kind, ver, safe_name, desc));
+            }
         }
     }
     let joined = lines.join("\n");
@@ -1773,4 +1786,303 @@ pub fn mcp_registry_search(query: String, limit: Option<usize>) -> Result<Vec<Re
     let root: Value =
         serde_json::from_slice(&output.stdout).map_err(|e| format!("Invalid registry JSON: {e}"))?;
     Ok(parse_registry_servers(&root))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiscoveredSkill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub path: PathBuf,
+    pub source: &'static str,
+}
+
+const MAX_DISCOVERED_SKILLS: usize = 48;
+const MAX_SKILL_CATALOG_BYTES: usize = 1500;
+const MAX_LOADED_SKILLS: usize = 2;
+
+fn contains_skill_word(haystack: &str, needle: &str) -> bool {
+    if needle.len() < 4 {
+        return false;
+    }
+    let needle_lower = needle.to_ascii_lowercase();
+    if let Some(pos) = haystack.find(&needle_lower) {
+        let before_ok = haystack[..pos]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let after_ok = haystack[pos + needle_lower.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn skill_matches_prompt(prompt_lower: &str, id: &str, name: &str) -> bool {
+    let id_lower = id.to_ascii_lowercase();
+    if prompt_lower.contains(&format!("@skill:{id_lower}")) {
+        return true;
+    }
+    if contains_skill_word(prompt_lower, &id_lower) {
+        return true;
+    }
+    if !name.is_empty() && name.to_ascii_lowercase() != id_lower {
+        return contains_skill_word(prompt_lower, name);
+    }
+    false
+}
+
+fn scan_skills_dir(
+    dir: &Path,
+    source: &'static str,
+    out: &mut Vec<DiscoveredSkill>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if out.len() >= MAX_DISCOVERED_SKILLS {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .collect();
+    children.sort();
+    for child in children {
+        if out.len() >= MAX_DISCOVERED_SKILLS {
+            break;
+        }
+        let Ok(canon_child) = fs::canonicalize(&child) else {
+            continue;
+        };
+        if !canon_child.is_dir() {
+            continue;
+        }
+        let skill_md = canon_child.join("SKILL.md");
+        if skill_md.exists() {
+            let Ok(canon_skill) = fs::canonicalize(&skill_md) else {
+                continue;
+            };
+            // Block symlink escapes outside the skill directory.
+            if !canon_skill.starts_with(&canon_child) || !canon_skill.is_file() {
+                continue;
+            }
+            let raw_id = canon_child
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("skill");
+            let id = slug_from_text(raw_id);
+            let key = id.to_ascii_lowercase();
+            if seen.contains(&key) {
+                continue;
+            }
+            let Ok(content) = read_bounded_file(&canon_skill) else {
+                continue;
+            };
+            let (parsed_name, parsed_desc, _ver) = parse_skill_frontmatter(&content);
+            let name = if parsed_name.is_empty() {
+                id.clone()
+            } else {
+                parsed_name
+            };
+            seen.insert(key);
+            out.push(DiscoveredSkill {
+                id,
+                name,
+                description: parsed_desc,
+                path: canon_skill,
+                source,
+            });
+        } else if canon_child.file_name().and_then(|s| s.to_str()) == Some("auto") {
+            scan_skills_dir(&canon_child, source, out, seen);
+        }
+    }
+}
+
+/// Discovers skills from registered enabled bundles, `<repo>/skills/`, and global user skill dirs.
+pub(crate) fn discover_available_skills(repo_root: &Path) -> Vec<DiscoveredSkill> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // 1. Registered enabled SKILL.md bundles (highest precedence).
+    if let Ok(path) = store_path() {
+        if let Ok(store) = read_store_at(&path) {
+            for b in store.bundles {
+                if !b.enabled || b.kind != BundleKind::Skill {
+                    continue;
+                }
+                let Ok(canon_dir) = fs::canonicalize(&b.path) else {
+                    continue;
+                };
+                let skill_path = canon_dir.join(&b.manifest_file);
+                let Ok(canon_skill) = fs::canonicalize(&skill_path) else {
+                    continue;
+                };
+                if !canon_skill.starts_with(&canon_dir) || !canon_skill.is_file() {
+                    continue;
+                }
+                let key = b.id.to_ascii_lowercase();
+                if seen.insert(key) {
+                    out.push(DiscoveredSkill {
+                        id: b.id,
+                        name: b.name,
+                        description: b.description,
+                        path: canon_skill,
+                        source: "registered",
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Repo-local skills (<repo>/skills/<slug>/SKILL.md and skills/auto/<slug>/SKILL.md).
+    scan_skills_dir(&repo_root.join("skills"), "repo", &mut out, &mut seen);
+
+    // 3. Global user skills (~/.agents/skills/ and ~/.gemini/skills/).
+    if let Some(home) = dirs::home_dir() {
+        scan_skills_dir(&home.join(".agents").join("skills"), "global", &mut out, &mut seen);
+        scan_skills_dir(&home.join(".gemini").join("skills"), "global", &mut out, &mut seen);
+    }
+
+    out
+}
+
+fn format_skills_prompt_from_list(
+    skills: &[DiscoveredSkill],
+    prompt: &str,
+    max_body_bytes: usize,
+) -> Option<String> {
+    if skills.is_empty() {
+        return None;
+    }
+    let prompt_lower = prompt.to_ascii_lowercase();
+    let mut lines = vec!["Available skills (use read_file on [path] or @skill:<id> to load):".to_string()];
+    let mut used = lines[0].len();
+    for s in skills {
+        let safe_name = if looks_like_raw_secret(&s.name) {
+            "[REDACTED]".to_string()
+        } else {
+            sanitize_single_line(&s.name, 64)
+        };
+        let desc = if s.description.is_empty() {
+            String::new()
+        } else if looks_like_raw_secret(&s.description) {
+            " — [REDACTED]".to_string()
+        } else {
+            format!(" — {}", sanitize_single_line(&s.description, 100))
+        };
+        let line = format!(
+            "- {} ({}): {}{} [path: {}]",
+            s.id,
+            s.source,
+            safe_name,
+            desc,
+            sanitize_single_line(&s.path.to_string_lossy(), 180)
+        );
+        if used + line.len() + 1 > MAX_SKILL_CATALOG_BYTES {
+            break;
+        }
+        used += line.len() + 1;
+        lines.push(line);
+    }
+
+    // Progressive disclosure: inline full SKILL.md bodies for explicitly matched skills.
+    let mut loaded = 0usize;
+    for s in skills {
+        if loaded >= MAX_LOADED_SKILLS {
+            break;
+        }
+        if !skill_matches_prompt(&prompt_lower, &s.id, &s.name) {
+            continue;
+        }
+        let Ok(body) = read_bounded_file(&s.path) else {
+            continue;
+        };
+        let mut cut = body.len().min(max_body_bytes);
+        while cut > 0 && !body.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let truncated = if cut < body.len() { "\n[...truncated]" } else { "" };
+        lines.push(format!(
+            "\n### Loaded skill: {} ({})\n{}{}",
+            s.id,
+            s.path.to_string_lossy(),
+            &body[..cut],
+            truncated
+        ));
+        loaded += 1;
+    }
+
+    Some(lines.join("\n"))
+}
+
+/// Builds a progressive-disclosure skills catalog + inline `SKILL.md` body for matching skills.
+pub(crate) fn build_skills_prompt_context(
+    repo_root: &Path,
+    prompt: &str,
+    max_body_bytes: usize,
+) -> Option<String> {
+    let skills = discover_available_skills(repo_root);
+    format_skills_prompt_from_list(&skills, prompt, max_body_bytes)
+}
+
+#[cfg(test)]
+mod skill_loader_tests {
+    use super::*;
+
+    #[test]
+    fn skill_discovery_loads_body_on_match_and_blocks_symlink_escape() {
+        let base = std::env::temp_dir().join(format!("kova-skills-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let skill_dir = base.join("skills").join("rust-audit");
+        let auto_dir = base.join("skills").join("auto").join("deploy-check");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::create_dir_all(&auto_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: Rust Audit\ndescription: Checks clippy and safety\n---\n# Steps\nRun cargo clippy --all-targets.\n",
+        )
+        .unwrap();
+        fs::write(
+            auto_dir.join("SKILL.md"),
+            "---\nname: Deploy Check\ndescription: Verifies release assets\n---\nVerify checksums.\n",
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = base.join("outside-secret.md");
+            fs::write(&outside, "SECRET_OUTSIDE").unwrap();
+            let escaped = base.join("skills").join("escaped");
+            fs::create_dir_all(&escaped).unwrap();
+            let _ = std::os::unix::fs::symlink(&outside, escaped.join("SKILL.md"));
+        }
+
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        scan_skills_dir(&base.join("skills"), "repo", &mut found, &mut seen);
+        assert_eq!(found.len(), 2, "expected rust-audit + deploy-check, symlink escape rejected");
+
+        // Unrelated prompt lists metadata + path without inlining SKILL.md bodies.
+        let catalog_only = format_skills_prompt_from_list(&found, "hello world", 4096).unwrap();
+        assert!(catalog_only.contains("rust-audit"));
+        assert!(catalog_only.contains("SKILL.md"));
+        assert!(!catalog_only.contains("Run cargo clippy"));
+
+        // Explicit @skill:<id> loads the full SKILL.md body.
+        let loaded = format_skills_prompt_from_list(&found, "please use @skill:rust-audit", 4096).unwrap();
+        assert!(loaded.contains("### Loaded skill: rust-audit"));
+        assert!(loaded.contains("Run cargo clippy --all-targets."));
+
+        // Word-boundary match loads body; max_body_bytes truncates cleanly.
+        let trunc = format_skills_prompt_from_list(&found, "run deploy-check now", 32).unwrap();
+        assert!(trunc.contains("### Loaded skill: deploy-check"));
+        assert!(trunc.contains("[...truncated]"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

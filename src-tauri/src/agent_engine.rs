@@ -15,8 +15,8 @@ use crate::agent_store::{
     search_memories, AgentStoreState,
 };
 use crate::extensions::{
-    build_session_extensions_context, call_enabled_mcp_tool, discover_enabled_mcp_tools,
-    looks_like_raw_secret, MountedMcpTool,
+    build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
+    discover_enabled_mcp_tools, looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids, release_breaker_probe,
@@ -581,6 +581,7 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "mkdir", "create dir", "list dir", "ls ", "tree", "folder",
         "memory", "remember", "recall", "mcp", "connector", "extension",
         "plugin", "lsp", "diagnostic", "typecheck", "lint",
+        "load skill", "use skill", "my skills", "what skills", "list skills",
         "internet", "online", "web ", "browse", "fetch", "look up", "lookup",
         "latest", "changelog", "release", "news", "today", "current ",
         "http://", "https://", "website", "url", "docs ", "documentation",
@@ -4621,6 +4622,9 @@ pub(crate) fn start_engine_run_inner(
     if tool_tier == ToolTier::Full {
         if let Some(ext) = build_session_extensions_context(1536) {
             system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
+        }
+        if let Some(skills) = build_skills_prompt_context(&trusted_repo, &prompt, 4096) {
+            system_parts.push(wrap_untrusted_external_data("skills", &skills));
         }
     }
     if tool_tier != ToolTier::None {
