@@ -415,11 +415,12 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "edit_file",
-            "description": "Replace an exact target snippet inside an existing UTF-8 file in the trusted repository.",
+            "description": "Replace an exact target snippet inside an existing UTF-8 file in the trusted repository. Ambiguous matches are rejected unless replaceAll is true.",
             "parameters": { "type": "object", "required": ["path", "target", "replacement"], "properties": {
                 "path": { "type": "string" },
                 "target": { "type": "string" },
-                "replacement": { "type": "string" }
+                "replacement": { "type": "string" },
+                "replaceAll": { "type": "boolean", "description": "Replace every exact match (default false)." }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -2599,40 +2600,64 @@ pub(crate) fn execute_tool_with_runtime(
                 .join("\n");
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
-        "write_file" => (|| -> Result<String, String> {
-            let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
-            let content = call
+        "write_file" => {
+            (|| -> Result<String, String> {
+                let rel = call
+                    .args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "write_file requires a string 'path' argument".to_string())?;
+                if rel.trim().is_empty() {
+                    return Err("write_file requires a non-empty 'path' argument".into());
+                }
+                let content = call
                 .args
                 .get("content")
                 .and_then(Value::as_str)
-                .unwrap_or("");
-            if content.len() > MAX_WRITE_BYTES {
-                return Err(format!("Content exceeds {MAX_WRITE_BYTES} byte limit"));
-            }
-            let target = resolve_contained_path(repo_root, rel, true)?;
-            if let Ok(meta) = fs::symlink_metadata(&target) {
-                if meta.file_type().is_symlink() {
-                    return Err("Refusing to write through symlink".into());
+                .ok_or_else(|| "write_file requires a string 'content' argument (use \"\" for an empty file)".to_string())?;
+                if content.len() > MAX_WRITE_BYTES {
+                    return Err(format!("Content exceeds {MAX_WRITE_BYTES} byte limit"));
                 }
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
-            }
-            fs::write(&target, content.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
-            Ok(format!("Wrote {} bytes to {}", content.len(), rel))
-        })(),
+                let target = resolve_contained_path(repo_root, rel, true)?;
+                if let Ok(meta) = fs::symlink_metadata(&target) {
+                    if meta.file_type().is_symlink() {
+                        return Err("Refusing to write through symlink".into());
+                    }
+                }
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+                }
+                fs::write(&target, content.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
+                Ok(format!("Wrote {} bytes to {}", content.len(), rel))
+            })()
+        }
         "edit_file" => (|| -> Result<String, String> {
-            let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "edit_file requires a string 'path' argument".to_string())?;
+            if rel.trim().is_empty() {
+                return Err("edit_file requires a non-empty 'path' argument".into());
+            }
             let target_str = call
                 .args
                 .get("target")
                 .and_then(Value::as_str)
-                .unwrap_or("");
+                .ok_or_else(|| "edit_file requires a string 'target' argument".to_string())?;
             let replacement = call
                 .args
                 .get("replacement")
                 .and_then(Value::as_str)
-                .unwrap_or("");
+                .ok_or_else(|| {
+                    "edit_file requires a string 'replacement' argument (use \"\" to delete)"
+                        .to_string()
+                })?;
+            let replace_all = match call.args.get("replaceAll") {
+                None => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => return Err("edit_file 'replaceAll' must be a boolean".into()),
+            };
             if target_str.is_empty() {
                 return Err("edit_file requires non-empty target text".into());
             }
@@ -2658,7 +2683,16 @@ pub(crate) fn execute_tool_with_runtime(
             if count == 0 {
                 return Err(format!("Target text not found in {rel}"));
             }
-            let updated = text.replace(target_str, replacement);
+            if count > 1 && !replace_all {
+                return Err(format!(
+                    "Target text matches {count} locations in {rel}; provide more context or set replaceAll: true"
+                ));
+            }
+            let updated = if replace_all {
+                text.replace(target_str, replacement)
+            } else {
+                text.replacen(target_str, replacement, 1)
+            };
             if updated.len() > MAX_WRITE_BYTES {
                 return Err(format!("Edited file exceeds {MAX_WRITE_BYTES} byte limit"));
             }
@@ -6336,6 +6370,115 @@ mod tests {
             .ok
         );
         assert!(!repo.join("src/b.txt").exists());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn write_and_edit_reject_missing_or_typed_arguments_and_ambiguous_edits() {
+        let repo = temp_repo("fileargguard");
+        let file = repo.join("note.txt");
+        fs::write(&file, "alpha\nbeta\nalpha\n").unwrap();
+        let original = fs::read(&file).unwrap();
+
+        // Missing or non-string required write_file fields must not touch the file.
+        for args in [
+            json!({ "path": "note.txt" }),
+            json!({ "path": "note.txt", "content": 42 }),
+            json!({ "path": "note.txt", "content": null }),
+            json!({ "content": "replacement" }),
+            json!({ "path": 7, "content": "replacement" }),
+        ] {
+            let out = execute_tool(
+                &repo,
+                "company",
+                None,
+                &ToolCall {
+                    id: "w-bad".into(),
+                    name: "write_file".into(),
+                    args,
+                },
+            );
+            assert!(!out.ok, "write_file should reject malformed args");
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+
+        // Explicit empty content is valid and writes an empty file.
+        let empty = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "w-empty".into(),
+                name: "write_file".into(),
+                args: json!({ "path": "empty.txt", "content": "" }),
+            },
+        );
+        assert!(empty.ok);
+        assert_eq!(fs::read_to_string(repo.join("empty.txt")).unwrap(), "");
+
+        // Missing or non-string required edit_file fields must not touch the file.
+        for args in [
+            json!({ "path": "note.txt", "target": "beta" }),
+            json!({ "path": "note.txt", "target": "beta", "replacement": 5 }),
+            json!({ "path": "note.txt", "target": 5, "replacement": "x" }),
+            json!({ "path": "note.txt", "replacement": "x" }),
+            json!({ "path": "note.txt", "target": "beta", "replacement": "x", "replaceAll": "yes" }),
+        ] {
+            let out = execute_tool(
+                &repo,
+                "company",
+                None,
+                &ToolCall {
+                    id: "e-bad".into(),
+                    name: "edit_file".into(),
+                    args,
+                },
+            );
+            assert!(!out.ok, "edit_file should reject malformed args");
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+
+        // Ambiguous exact matches are rejected unless replaceAll is explicitly true.
+        let ambiguous = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "e-amb".into(),
+                name: "edit_file".into(),
+                args: json!({ "path": "note.txt", "target": "alpha", "replacement": "omega" }),
+            },
+        );
+        assert!(!ambiguous.ok);
+        assert!(ambiguous.output.contains("2 locations"));
+        assert_eq!(fs::read(&file).unwrap(), original);
+
+        let bulk = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "e-bulk".into(),
+                name: "edit_file".into(),
+                args: json!({ "path": "note.txt", "target": "alpha", "replacement": "omega", "replaceAll": true }),
+            },
+        );
+        assert!(bulk.ok);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "omega\nbeta\nomega\n");
+
+        // Explicit empty replacement deletes the matched text.
+        let delete = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "e-del".into(),
+                name: "edit_file".into(),
+                args: json!({ "path": "note.txt", "target": "beta\n", "replacement": "" }),
+            },
+        );
+        assert!(delete.ok);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "omega\nomega\n");
         let _ = fs::remove_dir_all(&repo);
     }
 
