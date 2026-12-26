@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
+import { formatExtensionPairing, parseExtensionBridgeStatus } from '../../extensionPairing';
+import type { ExtensionBridgeStatus } from '../../extensionPairing';
 
 export type SettingsPanelProps = {
   onNavigate: (page: string) => void;
@@ -127,6 +129,8 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
   const [daemon, setDaemon] = useState<DaemonStatus | null>(null);
   const [daemonToken, setDaemonToken] = useState('');
   const [daemonCopied, setDaemonCopied] = useState(false);
+  const [pairingCopied, setPairingCopied] = useState(false);
+  const [companion, setCompanion] = useState<ExtensionBridgeStatus | null>(null);
 
   const [relayError, setRelayError] = useState('');
   const [eventsError, setEventsError] = useState('');
@@ -151,11 +155,12 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
     if (isInitial) setLoading(true);
     else setRefreshing(true);
 
-    const [relayResult, eventsResult, webhookResult, daemonResult] = await Promise.allSettled([
+    const [relayResult, eventsResult, webhookResult, daemonResult, companionResult] = await Promise.allSettled([
       invoke<RelayStatus>('relay_status'),
       invoke<EventStreamStatus>('event_stream_status'),
       invoke<WebhookServerStatus>('webhook_server_status'),
       invoke<DaemonStatus>('daemon_status'),
+      invoke<unknown>('extension_bridge_status'),
     ]);
 
     if (!mountedRef.current || reqId !== requestIdRef.current) return;
@@ -188,6 +193,16 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
       setDaemonError(errorMessage(daemonResult.reason));
     }
 
+    if (companionResult.status === 'fulfilled') {
+      try {
+        setCompanion(parseExtensionBridgeStatus(companionResult.value));
+      } catch {
+        setCompanion(null);
+      }
+    } else {
+      setCompanion(null);
+    }
+
     setLoading(false);
     setRefreshing(false);
   }, [available]);
@@ -204,6 +219,26 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
       requestIdRef.current += 1;
     };
   }, [available, loadStatuses]);
+
+  // The Companion extension polls the daemon every ~900 ms; refresh only the
+  // lightweight bridge badge while this settings panel stays open.
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      invoke<unknown>('extension_bridge_status')
+        .then((raw) => {
+          if (active) setCompanion(parseExtensionBridgeStatus(raw));
+        })
+        .catch(() => {
+          if (active) setCompanion(null);
+        });
+    }, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [available]);
 
   async function handleRelayToggle() {
     if (!available || busyService) return;
@@ -346,6 +381,7 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
     setNotice('');
     setDaemonError('');
     setDaemonCopied(false);
+    setPairingCopied(false);
 
     if (daemon?.running) {
       setBusyService('daemon');
@@ -395,6 +431,23 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
     window.setTimeout(() => {
       if (mountedRef.current) setDaemonCopied(false);
     }, 1500);
+  }
+
+  function copyExtensionPairing() {
+    if (!daemonToken) return;
+    try {
+      const pairing = formatExtensionPairing(
+        daemon?.url || `http://127.0.0.1:${DEFAULT_DAEMON_PORT}`,
+        daemonToken,
+      );
+      void navigator.clipboard?.writeText(pairing);
+      setPairingCopied(true);
+      window.setTimeout(() => {
+        if (mountedRef.current) setPairingCopied(false);
+      }, 1800);
+    } catch (reason) {
+      setDaemonError(errorMessage(reason));
+    }
   }
 
   if (!available) {
@@ -767,6 +820,9 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
             <p>Authenticated loopback API for sessions, FTS5 memory, and Rust engine runs</p>
           </div>
           <div className="sp-control-inline">
+            <span className={companion?.connected ? 'sp-status-tag sp-status-tag--ok' : 'sp-status-tag sp-status-tag--off'} role="status">
+              {companion?.connected ? 'Companion connected' : 'Not connected'}
+            </span>
             <span className={serviceTagClass(daemon?.running, Boolean(daemonError))}>
               {serviceTagLabel(daemon?.running, Boolean(daemonError))}
             </span>
@@ -812,15 +868,18 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
                       <td>
                         {daemonToken ? (
                           <div className="sp-control-inline">
-                            <span className="sp-mono">{daemonToken.slice(0, 10)}…{daemonToken.slice(-6)}</span>
-                            <button type="button" className="sp-btn" onClick={copyDaemonToken}>
+                            <span className="sp-status-tag sp-status-tag--ok">In memory only</span>
+                            <button type="button" className="sp-btn" onClick={copyExtensionPairing}>
+                              {pairingCopied ? 'Copied pairing' : 'Copy extension pairing'}
+                            </button>
+                            <button type="button" className="sp-btn sp-btn--quiet" onClick={copyDaemonToken}>
                               {daemonCopied ? 'Copied' : 'Copy token'}
                             </button>
-                            <span className="sp-row-desc">In memory only — cleared on Stop</span>
+                            <span className="sp-row-desc">Never rendered in the page — cleared on Stop</span>
                           </div>
                         ) : (
                           <span className="sp-row-desc">
-                            {daemon.running ? 'Issued on start (hidden after refresh)' : 'Generated on start (256-bit CSPRNG)'}
+                            {daemon.running ? 'Issued on start (in memory only; hidden after refresh)' : 'Generated on start (256-bit CSPRNG)'}
                           </span>
                         )}
                       </td>

@@ -2,6 +2,8 @@
 
 .conn-screen {
   gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .conn-gateway {
@@ -22,12 +24,15 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .conn-chips {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 9px;

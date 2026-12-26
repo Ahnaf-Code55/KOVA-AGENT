@@ -289,14 +289,23 @@ export function createRequestGate(): RequestGate {
 export type RouteTier = 'fast' | 'balanced' | 'frontier';
 
 export type RouteConfig = {
+  id: string;
+  provider: string;
+  model: string;
   tier: RouteTier;
-  priority: number;
+  inputCostPerM: number;
+  outputCostPerM: number;
+  secretName: string | null;
   enabled: boolean;
-  secretName?: string;
+  priority: number;
+  maxContextTokens: number;
 };
 
 export type RouterConfig = {
-  routes: Record<string, RouteConfig>;
+  version: number;
+  defaultTier: RouteTier;
+  autoEscalateAfterFailures: number;
+  routes: RouteConfig[];
 };
 
 export function parseRouterVaultNames(value: unknown): string[] {
@@ -309,17 +318,17 @@ export function parseRouterVaultNames(value: unknown): string[] {
 }
 
 export type RouterSelectResult = {
-  selectedRoute: string;
+  selected: RouteConfig;
+  requestedTier: RouteTier;
   fallbackChain: string[];
   skippedProviders: string[];
+  estimatedCostUsd: number;
   escalated: boolean;
   reason: string;
 };
 
 export type RouterEstimateResult = {
-  model: string;
-  route: string;
-  tier: string;
+  routeId: string;
   inputTokens: number;
   outputTokens: number;
   estimatedCostUsd: number;
@@ -343,35 +352,45 @@ function isRouteTier(value: unknown): value is RouteTier {
   return value === 'fast' || value === 'balanced' || value === 'frontier';
 }
 
+function isFiniteNonNegative(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Validates one route entry as returned by the Rust Smart Model Router (`RouteEntry`). */
 export function isRouteConfig(value: unknown): value is RouteConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
-  return isRouteTier(r.tier) &&
-    typeof r.priority === 'number' &&
-    Number.isFinite(r.priority) &&
-    r.priority >= 0 &&
+  return typeof r.id === 'string' && r.id.trim().length > 0 &&
+    typeof r.provider === 'string' && r.provider.trim().length > 0 &&
+    typeof r.model === 'string' && r.model.trim().length > 0 &&
+    isRouteTier(r.tier) &&
+    isFiniteNonNegative(r.inputCostPerM) &&
+    isFiniteNonNegative(r.outputCostPerM) &&
+    (r.secretName === undefined || r.secretName === null || typeof r.secretName === 'string') &&
     typeof r.enabled === 'boolean' &&
-    (r.secretName === undefined || r.secretName === null || typeof r.secretName === 'string');
+    isFiniteNonNegative(r.priority) &&
+    typeof r.maxContextTokens === 'number' && Number.isFinite(r.maxContextTokens) && r.maxContextTokens > 0;
 }
 
 export function isRouterConfig(value: unknown): value is RouterConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
-  const routes = r.routes;
-  if (!routes || typeof routes !== 'object' || Array.isArray(routes)) return false;
-  const routeMap = routes as Record<string, unknown>;
-  for (const [, v] of Object.entries(routeMap)) {
-    if (!isRouteConfig(v)) return false;
-  }
-  return true;
+  return typeof r.version === 'number' && Number.isFinite(r.version) &&
+    isRouteTier(r.defaultTier) &&
+    typeof r.autoEscalateAfterFailures === 'number' &&
+    Number.isFinite(r.autoEscalateAfterFailures) &&
+    Array.isArray(r.routes) &&
+    r.routes.every(isRouteConfig);
 }
 
 export function isRouterSelectResult(value: unknown): value is RouterSelectResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
-  return typeof r.selectedRoute === 'string' &&
+  return isRouteConfig(r.selected) &&
+    isRouteTier(r.requestedTier) &&
     Array.isArray(r.fallbackChain) && r.fallbackChain.every((x: unknown) => typeof x === 'string') &&
     Array.isArray(r.skippedProviders) && r.skippedProviders.every((x: unknown) => typeof x === 'string') &&
+    isFiniteNonNegative(r.estimatedCostUsd) &&
     typeof r.escalated === 'boolean' &&
     typeof r.reason === 'string';
 }
@@ -379,12 +398,10 @@ export function isRouterSelectResult(value: unknown): value is RouterSelectResul
 export function isRouterEstimateResult(value: unknown): value is RouterEstimateResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
-  return typeof r.model === 'string' &&
-    typeof r.route === 'string' &&
-    typeof r.tier === 'string' &&
-    typeof r.inputTokens === 'number' && Number.isFinite(r.inputTokens) && r.inputTokens >= 0 &&
-    typeof r.outputTokens === 'number' && Number.isFinite(r.outputTokens) && r.outputTokens >= 0 &&
-    typeof r.estimatedCostUsd === 'number' && Number.isFinite(r.estimatedCostUsd) && r.estimatedCostUsd >= 0;
+  return typeof r.routeId === 'string' && r.routeId.trim().length > 0 &&
+    isFiniteNonNegative(r.inputTokens) &&
+    isFiniteNonNegative(r.outputTokens) &&
+    isFiniteNonNegative(r.estimatedCostUsd);
 }
 
 export function isAgentCard(value: unknown): value is AgentCard {

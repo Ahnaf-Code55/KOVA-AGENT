@@ -230,6 +230,7 @@ pub fn run() {
             daemon::daemon_status,
             daemon::daemon_start,
             daemon::daemon_stop,
+            daemon::extension_bridge_status,
             agent_store::engine_session_list,
             agent_store::engine_session_events,
             agent_store::engine_session_verify,

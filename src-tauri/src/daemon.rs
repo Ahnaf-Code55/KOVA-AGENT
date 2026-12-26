@@ -42,6 +42,9 @@ struct ExtBridge {
 
 static EXT_BRIDGE: OnceLock<Mutex<ExtBridge>> = OnceLock::new();
 static EXT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+/// The Companion extension polls every 900 ms; treat the bridge as connected
+/// while a poll landed within this window.
+const EXTENSION_CONNECTED_WINDOW_MS: u64 = 12_000;
 
 fn ext_bridge() -> &'static Mutex<ExtBridge> {
     EXT_BRIDGE.get_or_init(|| Mutex::new(ExtBridge::default()))
@@ -86,7 +89,7 @@ pub(crate) fn run_extension_action(
     {
         let mut g = ext_bridge().lock().map_err(|_| "extension bridge lock poisoned")?;
         let last = g.last_poll_ms;
-        if last == 0 || now_epoch_ms().saturating_sub(last) > 12_000 {
+        if last == 0 || now_epoch_ms().saturating_sub(last) > EXTENSION_CONNECTED_WINDOW_MS {
             return Err("Chromium extension is not connected. Open KOVA WORK Companion in Chrome/Chromium, enable Live control, and paste the daemon token (port 48129).".into());
         }
         if g.pending.len() >= 16 {
@@ -125,6 +128,27 @@ pub struct DaemonStatus {
     pub running: bool,
     pub port: u16,
     pub url: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionBridgeStatus {
+    pub connected: bool,
+    pub last_poll_ms: Option<u64>,
+}
+
+/// True when the KOVA WORK Companion extension polled the daemon recently.
+/// Mirrors the liveness check used by `run_extension_action`.
+#[tauri::command]
+pub fn extension_bridge_status() -> ExtensionBridgeStatus {
+    match ext_bridge().lock() {
+        Ok(g) => ExtensionBridgeStatus {
+            connected: g.last_poll_ms != 0
+                && now_epoch_ms().saturating_sub(g.last_poll_ms) <= EXTENSION_CONNECTED_WINDOW_MS,
+            last_poll_ms: if g.last_poll_ms == 0 { None } else { Some(g.last_poll_ms) },
+        },
+        Err(_) => ExtensionBridgeStatus { connected: false, last_poll_ms: None },
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]

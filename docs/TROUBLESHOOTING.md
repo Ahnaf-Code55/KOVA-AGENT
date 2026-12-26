@@ -2,7 +2,7 @@
 
 Searchable by exact error message. Format per entry: **Symptom / Error** → **Cause** (one sentence) → **Fix** (exact command/steps).
 
-> Status: Saif's section is complete below (`@hsaif2208-a11y`). The other owners' sections are stubbed with their assigned topics from Issue #119 — each teammate should replace their stub with their top 2 real gotchas so the doc meets its done-when bar.
+> Status: all owner sections below are complete with real gotchas from the v0.9.0 cycle.
 
 ## @hsaif2208-a11y — Desktop automation, evals, QA matrix, Windows build/test
 
@@ -142,18 +142,9 @@ Searchable by exact error message. Format per entry: **Symptom / Error** → **C
   ```
   See `docs/DEPENDENCY-ADVISORIES.md` for the retirement history and baseline snapshot.
 
-## @rahat010122 — Frontend TypeScript casing, IPC keys, and Vite/storage gotchas
+## @rahat010122 — Frontend IPC keys and Vite/storage gotchas
 
-### 1. TypeScript build fails on Windows/macOS with `TS1149` / `TS1192` casing collision
-
-- **Symptom / Error:** `npm --prefix frontend-upgrade run build` (`tsc --noEmit && vite build`) fails with `TS1149` (file name differs only in casing) or `TS1192` between `activityCenter.ts` and `ActivityCenter.tsx` (passes on case-sensitive Linux CI, breaks on Windows/macOS).
-- **Cause:** TypeScript treats a lowercase helper module (`activityCenter.ts`) and a PascalCase React component (`ActivityCenter.tsx`) with the same basename as colliding paths on case-insensitive filesystems.
-- **Fix:** The helper module was renamed to `frontend-upgrade/src/activityCenterLogic.ts`, with imports updated in `frontend-upgrade/src/ActivityCenter.tsx` and `frontend-upgrade/test/activityCenter.test.mjs`. Give companion pure-logic modules a distinct stem (for example `*Logic.ts`) whenever a component shares the name, and verify before pushing:
-  ```bash
-  npm --prefix frontend-upgrade run build && npm --prefix frontend-upgrade test
-  ```
-
-### 2. Tauri v2 IPC rejects `snake_case` payload keys (`missing required key workspaceId`)
+### 1. Tauri v2 IPC rejects `snake_case` payload keys (`missing required key workspaceId`)
 
 - **Symptom / Error:** Calls such as `invoke('job_list', { workspace_id: id })` fail with `invalid args ... missing required key workspaceId`, or optional `snake_case` fields (such as `max_retries` or `dry_run`) silently deserialize to their default values instead of taking effect.
 - **Cause:** Tauri v2 maps Rust `#[tauri::command]` parameter names written in `snake_case` (for example `workspace_id`, `max_retries`, `bundle_json`, `dry_run` in `src-tauri/src/job_queue.rs` and `src-tauri/src/bundle.rs`) to `camelCase` JSON keys at the IPC boundary.
@@ -164,7 +155,7 @@ Searchable by exact error message. Format per entry: **Symptom / Error** → **C
   ```
   Run `npm --prefix frontend-upgrade test` to verify payload builder contracts and compare new calls against `docs/BACKEND-API.md`.
 
-### 3. Vite dev preview shows `Open the Tauri desktop app…` (`isTauri()` is `false`) and `localStorage` throws
+### 2. Vite dev preview shows `Open the Tauri desktop app…` (`isTauri()` is `false`) and `localStorage` throws
 
 - **Symptom / Error:** Opening `http://127.0.0.1:5173` directly in a browser renders notice banners such as `Open the Tauri desktop app to connect to the harness.` with no live data, or direct `localStorage.getItem`/`setItem` calls crash the UI with `SecurityError` / quota exceptions in restricted WebViews.
 - **Cause:** `@tauri-apps/api/core`'s `isTauri()` returns `false` outside the Tauri desktop WebView (there is no Rust IPC bridge in a plain browser tab), and accessing or writing `globalThis.localStorage` can throw or return non-string values in restricted or privacy-mode WebViews.

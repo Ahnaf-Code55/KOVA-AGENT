@@ -433,6 +433,25 @@ const PromptBar: React.FC<PromptBarProps> = ({
     setEffortOpen(false);
   }, []);
 
+  // Menus open upward from the bar. Without a measured bound, the tall model
+  // list could extend past the top of a short or zoomed viewport and clip its
+  // search field, so cap the CSS max-height to the space above the bar.
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const root = rootRef.current;
+    if (!root) return undefined;
+    const updateBounds = () => {
+      const rect = root.getBoundingClientRect();
+      root.style.setProperty('--pb-bounds', `${Math.max(0, Math.round(rect.bottom - 10))}px`);
+    };
+    updateBounds();
+    window.addEventListener('resize', updateBounds);
+    return () => {
+      window.removeEventListener('resize', updateBounds);
+      root.style.removeProperty('--pb-bounds');
+    };
+  }, [open]);
+
   useLayoutEffect(() => {
     if (open === 'effort') {
       rootRef.current?.querySelector<HTMLElement>('[role="slider"]')?.focus({ preventScroll: true });

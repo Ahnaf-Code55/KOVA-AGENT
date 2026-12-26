@@ -452,6 +452,7 @@ export default function Settings({
   sidebarHidden,
   onBotEnabledChange,
   onSidebarHiddenChange,
+  onRunSetupWizard,
   onNavigate,
   onBack,
 }: SettingsProps) {
@@ -1007,6 +1008,19 @@ export default function Settings({
                         {errors.defaultRelaySender && (
                           <p id="sp-err-sender" className="sp-field-error" role="alert">{errors.defaultRelaySender}</p>
                         )}
+                      </div>
+                    </li>
+
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <span className="sp-row-title">First-run setup wizard</span>
+                        <p className="sp-row-desc">Re-check local CLIs, initialize the harness home directory, and probe SSE health</p>
+                        <span className="sp-provenance">Desktop onboarding</span>
+                      </div>
+                      <div className="sp-row-control">
+                        <button type="button" className="sp-btn" disabled={!onRunSetupWizard} onClick={onRunSetupWizard}>
+                          Run setup wizard
+                        </button>
                       </div>
                     </li>
                   </ul>

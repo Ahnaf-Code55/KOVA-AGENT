@@ -330,6 +330,14 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     stickToBottom.current = true;
   }, [workspaceId, selectedRoom]);
 
+  // Peer safety-number state belongs to one peer/room. Never carry a digest or
+  // "verified" badge across a workspace or room switch.
+  useEffect(() => {
+    setPeerDigest('');
+    setPeerTrust('unverified');
+    setPairingOpen(false);
+  }, [workspaceId, selectedRoom]);
+
   useEffect(() => {
     const element = logRef.current;
     if (!element || !stickToBottom.current) return;
