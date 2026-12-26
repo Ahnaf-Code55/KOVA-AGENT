@@ -16,7 +16,7 @@ use crate::agent_store::{
 };
 use crate::extensions::{
     build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
-    discover_enabled_mcp_tools, looks_like_raw_secret, MountedMcpTool,
+    discover_enabled_mcp_tools, load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids, release_breaker_probe,
@@ -136,7 +136,7 @@ struct ApprovalGate {
 fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall" | "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot"
+        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall" | "load_skill" | "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot"
     )
 }
 
@@ -147,7 +147,7 @@ fn is_edit_tool(name: &str) -> bool {
 fn is_untrusted_external_tool(name: &str) -> bool {
     matches!(
         name,
-        "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot" | "mcp_call"
+        "load_skill" | "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot" | "mcp_call"
     ) || name.starts_with("mcp__")
 }
 
@@ -500,6 +500,13 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "url": { "type": "string" }
             }}
         }}),
+        json!({ "type": "function", "function": {
+            "name": "load_skill",
+            "description": "Load a specialized skill's SKILL.md instructions on demand by skill ID.",
+            "parameters": { "type": "object", "required": ["id"], "properties": {
+                "id": { "type": "string", "description": "Skill ID from the available skills list" }
+            }}
+        }}),
     ];
 
     for mcp in dynamic_mcp.iter().take(MAX_DYNAMIC_MCP_TOOLS) {
@@ -725,11 +732,12 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Keep replies concise and direct with exact file paths and concrete outcomes. Be honest about the underlying model you are running."
         }
         ToolTier::Full => {
-            "You are an autonomous coding and research agent inside Kova Work with local repo tools, live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and companion Chromium tools (browser_tabs, browser_snapshot, browser_action).\n\
+            "You are an autonomous coding and research agent inside Kova Work with local repo tools, on-demand skill loading (load_skill), live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and browser tools (browser_tabs, browser_snapshot, browser_action).\n\
+             - Harness: run independent tool calls in parallel. Prefer dedicated tools (read_file, write_file, edit_file, search_text, list_dir) over run_command; use write_file to create/replace files and edit_file for targeted changes.\n\
              - Live info: for weather, temperature, news, prices, sports, docs, changelogs, or URLs, call web_search or web_fetch proactively — never claim you lack internet, weather, or live access. Compute local times from Current UTC time below.\n\
-             - Code changes: read files before editing, keep edits minimal and idiomatic, avoid unrelated refactors or unrequested dependencies, and run relevant tests/checks before claiming done.\n\
-             - Honesty & stops: never invent file contents, URLs, search results, or tool outputs. If a tool is blocked or fails repeatedly, stop retrying and explain the exact error or what is needed (e.g., a Search API key in Connectors).\n\
-             - Style: concise, direct, grounded in tool output. Be honest about the underlying model you are running."
+             - Code & files: read files before editing, treat unfamiliar files as user work before overwriting or deleting, keep edits minimal and idiomatic, and run relevant tests/checks before claiming done.\n\
+             - Skills: when a listed skill matches the task, call load_skill(id) to load its instructions.\n\
+             - Honesty & stops: never invent file contents, URLs, search results, or tool outputs. If a tool is blocked or fails repeatedly, stop retrying and explain the exact error. Be concise, direct, and honest about the underlying model you are running."
         }
     }
 }
@@ -2109,18 +2117,35 @@ pub fn resolve_contained_path(
     if clean.contains('\0') {
         return Err("Path contains NUL byte".into());
     }
+    let canonical_root = fs::canonicalize(repo_root)
+        .map_err(|e| format!("Trusted repo root inaccessible: {e}"))?;
     let rel_path = Path::new(if clean.is_empty() { "." } else { clean });
-    if rel_path.is_absolute() {
-        return Err("Absolute paths are rejected; use a path relative to the repo root".into());
-    }
+    // Match OpenCode's path rule: accept absolute paths strictly inside repo_root,
+    // while continuing to block any path outside the trusted repository.
+    let rel_owned: PathBuf;
+    let rel_path = if rel_path.is_absolute() {
+        if let Ok(stripped) = rel_path.strip_prefix(&canonical_root) {
+            rel_owned = stripped.to_path_buf();
+            rel_owned.as_path()
+        } else if let Ok(canon_in) = fs::canonicalize(rel_path) {
+            if let Ok(stripped) = canon_in.strip_prefix(&canonical_root) {
+                rel_owned = stripped.to_path_buf();
+                rel_owned.as_path()
+            } else {
+                return Err("Absolute path outside the trusted repo root is rejected".into());
+            }
+        } else {
+            return Err("Absolute path outside the trusted repo root is rejected".into());
+        }
+    } else {
+        rel_path
+    };
     if rel_path
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
         return Err("Parent-directory traversal ('..') is blocked".into());
     }
-    let canonical_root = fs::canonicalize(repo_root)
-        .map_err(|e| format!("Trusted repo root inaccessible: {e}"))?;
     let joined = canonical_root.join(rel_path);
     if joined.exists() {
         let canonical = fs::canonicalize(&joined)
@@ -2396,6 +2421,9 @@ pub(crate) fn execute_tool_with_runtime(
         "list_dir" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or(".");
             let dir = resolve_contained_path(repo_root, rel, false)?;
+            if dir.is_file() {
+                return Err(format!("'{rel}' is a file, not a directory — use read_file to inspect it."));
+            }
             let mut items = Vec::new();
             for entry in fs::read_dir(&dir).map_err(|e| format!("read_dir failed: {e}"))?.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -2483,7 +2511,7 @@ pub(crate) fn execute_tool_with_runtime(
         })(),
         "run_command" => (|| -> Result<String, String> {
             let bin = call.args.get("bin").and_then(Value::as_str).unwrap_or("");
-            let args: Vec<String> = call
+            let mut args: Vec<String> = call
                 .args
                 .get("args")
                 .and_then(Value::as_array)
@@ -2494,6 +2522,15 @@ pub(crate) fn execute_tool_with_runtime(
                         .collect()
                 })
                 .unwrap_or_default();
+            // Avoid accidental duplicate leading binary name (e.g. bin="ls", args=["ls", "-la"]).
+            let bin_trimmed = bin.trim();
+            if matches!(
+                bin_trimmed,
+                "ls" | "pwd" | "cat" | "git" | "grep" | "find" | "cargo" | "npm" | "node" | "python3"
+            ) && args.first().is_some_and(|a| a.trim() == bin_trimmed)
+            {
+                args.remove(0);
+            }
             validate_allowed_command(bin, &args)?;
             let mut cmd = Command::new(bin.trim());
             cmd.args(&args).current_dir(repo_root);
@@ -2523,6 +2560,14 @@ pub(crate) fn execute_tool_with_runtime(
             } else {
                 Err(capped)
             }
+        })(),
+        "load_skill" => (|| -> Result<String, String> {
+            let id = call.args.get("id").and_then(Value::as_str).unwrap_or("");
+            let (skill_id, skill_path, body) = load_skill_by_id(repo_root, id, 12_288)?;
+            Ok(cap_utf8(
+                &format!("### Loaded skill: {skill_id} ({skill_path})\n{body}"),
+                MAX_TOOL_OUTPUT_BYTES,
+            ))
         })(),
         "memory_recall" => (|| -> Result<String, String> {
             let Some(st) = store else {
@@ -5526,9 +5571,9 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 19);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 20);
-        for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics", "web_search", "web_fetch"] {
+        assert_eq!(base_tools.as_array().unwrap().len(), 20);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 21);
+        for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics", "web_search", "web_fetch", "load_skill"] {
             assert!(
                 base_tools
                     .as_array()
@@ -5797,7 +5842,8 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 4);
-        assert_eq!(full_tools.as_array().unwrap().len(), 19);
+        assert_eq!(full_tools.as_array().unwrap().len(), 20);
+        assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(lean_est_tokens < 400, "expected lean tools under 400 tokens, got {lean_est_tokens}");
 

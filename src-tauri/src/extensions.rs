@@ -2030,6 +2030,34 @@ pub(crate) fn build_skills_prompt_context(
     format_skills_prompt_from_list(&skills, prompt, max_body_bytes)
 }
 
+/// Loads a single skill's `SKILL.md` instructions by ID (matching OpenCode's on-demand `skill` tool).
+pub(crate) fn load_skill_by_id(
+    repo_root: &Path,
+    raw_id: &str,
+    max_bytes: usize,
+) -> Result<(String, String, String), String> {
+    let wanted = raw_id.trim().to_ascii_lowercase();
+    if wanted.is_empty() || wanted.len() > 80 {
+        return Err("Skill ID must be 1..80 characters".into());
+    }
+    let skills = discover_available_skills(repo_root);
+    let skill = skills
+        .into_iter()
+        .find(|s| s.id.to_ascii_lowercase() == wanted || s.name.to_ascii_lowercase() == wanted)
+        .ok_or_else(|| format!("Skill '{raw_id}' not found. Check available skills in the prompt."))?;
+    let body = read_bounded_file(&skill.path)?;
+    let mut cut = body.len().min(max_bytes);
+    while cut > 0 && !body.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let truncated = if cut < body.len() { "\n[...truncated]" } else { "" };
+    Ok((
+        skill.id,
+        skill.path.to_string_lossy().to_string(),
+        format!("{}{}", &body[..cut], truncated),
+    ))
+}
+
 #[cfg(test)]
 mod skill_loader_tests {
     use super::*;
