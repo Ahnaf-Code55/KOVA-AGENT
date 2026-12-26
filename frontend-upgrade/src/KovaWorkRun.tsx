@@ -172,6 +172,7 @@ function MessageActions({
   onRevert,
   onEdit,
   onRegen,
+  meta,
 }: {
   targetKey: string;
   copiedKey: string | null;
@@ -180,6 +181,7 @@ function MessageActions({
   onRevert: () => void;
   onEdit?: () => void;
   onRegen?: () => void;
+  meta?: React.ReactNode;
 }) {
   const copied = copiedKey === targetKey;
   return (
@@ -203,6 +205,7 @@ function MessageActions({
       <button type="button" className="kova-msg-act" aria-label="Revert to here" title="Revert and edit prompt" onClick={onRevert}>
         <ActionGlyph kind="revert" />
       </button>
+      {meta}
     </div>
   );
 }
@@ -1107,23 +1110,9 @@ export default function KovaWorkRun({
                   )}
                 </div>
 
-                {(() => {
-                  const tps = formatTokensPerSecond(turn);
-                  if (!tps && !turn.fallbackFrom) return null;
-                  const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
-                  const tipParts: string[] = [];
-                  if (turn.usage && turn.usage.totalTokens > 0) {
-                    tipParts.push(`${formatTokenCount(turn.usage.outputTokens)} out · ${formatTokenCount(turn.usage.totalTokens)} / ${formatTokenCount(budget)} tok`);
-                  }
-                  if (turn.durationMs) tipParts.push(`${(turn.durationMs / 1000).toFixed(1)}s`);
-                  return (
-                    <p className="kova-run-tps" title={tipParts.join(' · ') || undefined}>
-                      {tps ?? ''}
-                      {tps && turn.fallbackFrom ? ' · ' : ''}
-                      {turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : ''}
-                    </p>
-                  );
-                })()}
+                {!parsed.body && turn.fallbackFrom && (
+                  <p className="kova-run-tps">switched from {turn.fallbackFrom}</p>
+                )}
 
                 {turn.error && (() => {
                   const targetSection = settingsSectionForError(turn.error);
@@ -1249,16 +1238,33 @@ export default function KovaWorkRun({
                             </div>
                           );
                         })()}
-                        {parsed.body && (
-                          <MessageActions
-                            targetKey={`${turn.id}-a`}
-                            copiedKey={copiedKey}
-                            onCopy={() => copyText(`${turn.id}-a`, parsed.body)}
-                            onRegen={() => rerunFromIndex(idx, turn.prompt)}
-                            onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
-                            onRevert={() => revertTo(idx)}
-                          />
-                        )}
+                        {parsed.body && (() => {
+                          const tps = formatTokensPerSecond(turn);
+                          const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
+                          const tipParts: string[] = [];
+                          if (turn.usage && turn.usage.totalTokens > 0) {
+                            tipParts.push(`${formatTokenCount(turn.usage.outputTokens)} out · ${formatTokenCount(turn.usage.totalTokens)} / ${formatTokenCount(budget)} tok`);
+                          }
+                          if (turn.durationMs) tipParts.push(`${(turn.durationMs / 1000).toFixed(1)}s`);
+                          const metaNode = tps || turn.fallbackFrom ? (
+                            <span className="kova-run-tps" title={tipParts.join(' · ') || undefined}>
+                              {tps ?? ''}
+                              {tps && turn.fallbackFrom ? ' · ' : ''}
+                              {turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : ''}
+                            </span>
+                          ) : null;
+                          return (
+                            <MessageActions
+                              targetKey={`${turn.id}-a`}
+                              copiedKey={copiedKey}
+                              onCopy={() => copyText(`${turn.id}-a`, parsed.body)}
+                              onRegen={() => rerunFromIndex(idx, turn.prompt)}
+                              onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
+                              onRevert={() => revertTo(idx)}
+                              meta={metaNode}
+                            />
+                          );
+                        })()}
                         {followUps.length > 0 && (
                           <div className="kova-followups" aria-label="Follow-up suggestions">
                             {followUps.map(label => (

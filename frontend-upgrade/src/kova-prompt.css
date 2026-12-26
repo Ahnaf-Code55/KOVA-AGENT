@@ -1061,12 +1061,14 @@
   background: var(--hover);
 }
 
-/* Quiet ChatGPT-style generation speed line (no pill clutter) */
+/* Quiet ChatGPT-style generation speed readout inline right of message actions */
 .kova-run-tps {
-  margin: -2px 2px 0;
+  margin: 0 0 0 6px;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
+  white-space: nowrap;
 }
