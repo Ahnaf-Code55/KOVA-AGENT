@@ -275,6 +275,7 @@ Status: ✅ shipped (contract below) · ⛔ intentionally unsupported (rationale
   - **Fails closed:** `invalid checkpoint id`, `checkpoint not found: <id>` (id is `[A-Za-z0-9-_]` ≤ 80, then `rev-parse --verify` on `refs/kova-checkpoints/<id>`).
 
 ### 21.5 Closed-loop harness orchestration ✅ shipped
+- `runner_retry_step` persists attempts and the highest reported cumulative turn, minute and USD counters per `taskId` in the agent store. Its `retryAfterMs` gives the remaining backoff when a retry is pending. Use a new task ID for a new task. Interrupted attempts retain a five-minute reservation before retrying. The read-only `runner_retry_plan` does not reserve attempts.
 - Runner: `runner_start_task({ task_id, agent_id, repo_cwd, … })`, `runner_finish_task({ task_id, agent_id, to_agent, … })`, `runner_retry_plan(…)`, `runner_retry_step(…)`.
 - Leases: `harness_lease_claim` · `harness_lease_list` · `harness_lease_check` · `harness_lease_release`.
 - Handoffs: `harness_handoff_write` · `harness_handoff_list`.

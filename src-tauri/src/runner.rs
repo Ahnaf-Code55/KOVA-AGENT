@@ -3,6 +3,7 @@ use crate::harness::{
     harness_handoff_write, harness_lease_claim, harness_verify, harness_worktree_create,
     HandoffPacket, HarnessLock, VerifyReport, WorktreeInfo,
 };
+use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::json;
 use tauri::State;
@@ -210,6 +211,65 @@ pub fn runner_retry_plan(
     })
 }
 
+struct RetryState {
+    attempt: u32,
+    turns: i64,
+    minutes: f64,
+    cost: f64,
+    next_at: i64,
+    done: bool,
+}
+
+fn retry_state(
+    conn: &Connection,
+    task: &str,
+    turns: i64,
+    minutes: f64,
+    cost: f64,
+) -> Result<RetryState, String> {
+    if task.trim().is_empty() || task.len() > 200 || turns < 0
+        || !minutes.is_finite() || minutes < 0.0 || !cost.is_finite() || cost < 0.0
+    {
+        return Err("Invalid retry task or budget".into());
+    }
+    conn.execute(
+        "INSERT INTO runner_retries (task_id, used_turns, used_minutes, used_cost_usd)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(task_id) DO UPDATE SET
+         used_turns = MAX(used_turns, excluded.used_turns),
+         used_minutes = MAX(used_minutes, excluded.used_minutes),
+         used_cost_usd = MAX(used_cost_usd, excluded.used_cost_usd)",
+        params![task, turns, minutes, cost],
+    ).map_err(|e| format!("Save retry budget: {e}"))?;
+    conn.query_row(
+        "SELECT attempt, used_turns, used_minutes, used_cost_usd, next_at_ms, done
+         FROM runner_retries WHERE task_id = ?1",
+        [task],
+        |r| Ok(RetryState {
+            attempt: r.get(0)?, turns: r.get(1)?, minutes: r.get(2)?,
+            cost: r.get(3)?, next_at: r.get(4)?, done: r.get(5)?,
+        }),
+    ).map_err(|e| format!("Read retry state: {e}"))
+}
+
+fn reserve_retry(conn: &Connection, task: &str, attempt: u32, now: i64, state: &RetryState) -> Result<bool, String> {
+    // A crashed attempt can be retried after the reservation expires.
+    conn.execute(
+        "UPDATE runner_retries SET attempt = ?2, next_at_ms = ?3
+         WHERE task_id = ?1 AND attempt < ?2 AND next_at_ms <= ?4 AND done = 0
+         AND used_turns = ?5 AND used_minutes = ?6 AND used_cost_usd = ?7",
+        params![task, attempt, now.saturating_add(300_000), now, state.turns, state.minutes, state.cost],
+    ).map(|n| n == 1).map_err(|e| format!("Reserve retry: {e}"))
+}
+
+fn finish_retry(conn: &Connection, task: &str, attempt: u32, done: bool, now: i64) -> Result<u64, String> {
+    let delay = if done { 0 } else { 1_000u64 << attempt.saturating_sub(1).min(5) };
+    conn.execute(
+        "UPDATE runner_retries SET next_at_ms = ?3, done = ?4 WHERE task_id = ?1 AND attempt = ?2",
+        params![task, attempt, now.saturating_add(delay as i64), done],
+    ).map_err(|e| format!("Finish retry: {e}"))?;
+    Ok(delay)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerRetryStepResult {
@@ -221,6 +281,7 @@ pub struct RunnerRetryStepResult {
     pub verify_report: Option<VerifyReport>,
     pub reflections_used: usize,
     pub reason: String,
+    pub retry_after_ms: u64,
     pub handoff_packet: RetryHandoffPacket,
 }
 
@@ -232,6 +293,7 @@ pub struct RunnerRetryStepResult {
 #[tauri::command]
 pub fn runner_retry_step(
     lock: State<'_, HarnessLock>,
+    store: State<'_, crate::agent_store::AgentStoreState>,
     task_id: String,
     agent_id: String,
     prompt: String,
@@ -244,15 +306,34 @@ pub fn runner_retry_step(
     used_cost_usd: f64,
     last_error: Option<String>,
 ) -> Result<RunnerRetryStepResult, String> {
+    let state = {
+        let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+        retry_state(&conn, &task_id, used_turns, used_minutes, used_cost_usd)?
+    };
+    let now = crate::util::now_epoch_ms_i64();
+    let attempt = attempt.max(state.attempt);
+    if state.done || state.next_at > now {
+        let delay = state.next_at.saturating_sub(now).max(0) as u64;
+        let reason = if state.done { "Task already completed".to_string() }
+            else { format!("Retry pending for {delay} ms") };
+        let cap = max_attempts.unwrap_or(3).clamp(1, 5);
+        return Ok(RunnerRetryStepResult {
+            task_id, status: if state.done { "stopped" } else { "retry" }.into(),
+            attempt, max_attempts: cap, checkpoint: None, verify_report: None,
+            reflections_used: 0, retry_after_ms: delay,
+            handoff_packet: build_retry_handoff_packet(attempt, cap, &reason, None, &[], vec![]),
+            reason,
+        });
+    }
     let plan = runner_retry_plan(
         prompt.clone(),
         domain.clone(),
         agent_id.clone(),
         attempt,
         max_attempts,
-        used_turns,
-        used_minutes,
-        used_cost_usd,
+        state.turns,
+        state.minutes,
+        state.cost,
         last_error.clone(),
         repo_cwd.clone(),
         Some(false),
@@ -278,8 +359,16 @@ pub fn runner_retry_step(
             verify_report: None,
             reflections_used: plan.reflections.len(),
             reason: plan.reason,
+            retry_after_ms: 0,
             handoff_packet: plan.handoff_packet,
         });
+    }
+
+    {
+        let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+        if !reserve_retry(&conn, &task_id, plan.attempt, crate::util::now_epoch_ms_i64(), &state)? {
+            return Err("Retry already reserved or waiting for backoff".into());
+        }
     }
 
     let checkpoint = if let Some(ref cwd) = repo_cwd {
@@ -365,6 +454,15 @@ pub fn runner_retry_step(
         }),
     );
 
+    let retry_after_ms = {
+        let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+        finish_retry(&conn, &task_id, plan.attempt, status != "retry", crate::util::now_epoch_ms_i64())?
+    };
+    let reason = if retry_after_ms > 0 {
+        format!("{reason}; retry after {retry_after_ms} ms")
+    } else {
+        reason
+    };
     Ok(RunnerRetryStepResult {
         task_id,
         status,
@@ -374,6 +472,7 @@ pub fn runner_retry_step(
         verify_report,
         reflections_used: plan.reflections.len(),
         reason,
+        retry_after_ms,
         handoff_packet: plan.handoff_packet,
     })
 }
@@ -551,12 +650,40 @@ mod tests {
             verify_report: None,
             reflections_used: 2,
             reason: "waiting for retry".to_string(),
+            retry_after_ms: 1000,
             handoff_packet: pkt,
         };
         let v = serde_json::to_value(&step).expect("serialize step");
         assert_eq!(v["taskId"], "t-9");
         assert_eq!(v["reflectionsUsed"], 2);
         assert_eq!(v["maxAttempts"], 3);
+    }
+
+    #[test]
+    fn retry_state_survives_reopen_and_enforces_backoff() {
+        let path = std::env::temp_dir().join(format!("kova-retry-{}.sqlite", std::process::id()));
+        let store = crate::agent_store::AgentStoreState::open(&path).unwrap();
+        {
+            let conn = store.0.lock().unwrap();
+            let state = retry_state(&conn, "task", 3, 2.0, 1.5).unwrap();
+            assert!(reserve_retry(&conn, "task", 1, 1000, &state).unwrap());
+            assert!(!reserve_retry(&conn, "task", 2, 1001, &state).unwrap());
+            assert_eq!(finish_retry(&conn, "task", 1, false, 2000).unwrap(), 1000);
+        }
+        drop(store);
+        let store = crate::agent_store::AgentStoreState::open(&path).unwrap();
+        {
+            let conn = store.0.lock().unwrap();
+            let state = retry_state(&conn, "task", 1, 1.0, 0.5).unwrap();
+            assert_eq!((state.attempt, state.turns, state.minutes, state.cost, state.next_at),
+                (1, 3, 2.0, 1.5, 3000));
+            assert!(!reserve_retry(&conn, "task", 2, 2999, &state).unwrap());
+            assert!(reserve_retry(&conn, "task", 2, 3000, &state).unwrap());
+            assert_eq!(finish_retry(&conn, "task", 2, false, 4000).unwrap(), 2000);
+            assert!(retry_state(&conn, "other", 0, f64::NAN, 0.0).is_err());
+        }
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

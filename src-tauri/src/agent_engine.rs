@@ -3914,6 +3914,7 @@ fn load_prior_conversation_messages(
     let filtered: Vec<_> = events
         .iter()
         .filter(|ev| max_seq.is_none_or(|cap| ev.seq <= cap))
+        .filter(|ev| matches!(ev.event_type.as_str(), "user_prompt" | "assistant_message"))
         .collect();
     let mut out = Vec::new();
     for ev in filtered.iter().rev().take(24).rev() {
@@ -4484,6 +4485,7 @@ where
 pub(crate) fn start_engine_run_inner(
     engine_state: &AgentEngineState,
     store_state: &AgentStoreState,
+    harness_lock: Option<&HarnessLock>,
     workspace_id: String,
     provider: String,
     model: String,
@@ -4499,8 +4501,13 @@ pub(crate) fn start_engine_run_inner(
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
     }
-    let trusted = read_trusted_repos()?;
-    let trusted_repo = resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?;
+    let trusted_repo = {
+        let _guard = harness_lock
+            .map(|lock| lock.0.lock().map_err(|_| "harness lock poisoned"))
+            .transpose()?;
+        let trusted = read_trusted_repos()?;
+        resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?
+    };
     let (protocol, base_url) = resolve_engine_provider(&provider)?;
     let budget = harness_budget_check(1, 0.0, 0.05)
         .map_err(|e| format!("Budget check failed (failing closed): {e}"))?;
@@ -5063,10 +5070,10 @@ pub fn engine_run_start(
     system_prompt: Option<String>,
     tool_access: Option<String>,
 ) -> Result<EngineRunHandle, String> {
-    let _g = harness_lock.0.lock().map_err(|_| "harness lock poisoned")?;
     start_engine_run_inner(
         engine_state.inner(),
         store_state.inner(),
+        Some(harness_lock.inner()),
         workspace_id,
         provider,
         model,
@@ -5118,6 +5125,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kova-eng-test-{tag}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn prior_history_limits_messages_after_filtering_tool_events() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sid = {
+            let conn = store.0.lock().unwrap();
+            let sid = create_session(&conn, "company", "History", "/repo", "openai", "model").unwrap().id;
+            append_event(&conn, &sid, "user_prompt", r#"{"text":"hello"}"#).unwrap();
+            for _ in 0..30 {
+                append_event(&conn, &sid, "tool_result", "{}").unwrap();
+            }
+            append_event(&conn, &sid, "assistant_message", r#"{"text":"done"}"#).unwrap();
+            sid
+        };
+        let history = load_prior_conversation_messages(ApiProtocol::OpenAiCompat, &store, &sid, None);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["content"], "hello");
+        assert_eq!(history[1]["content"], "done");
     }
 
     #[test]
