@@ -32,6 +32,16 @@ PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS runner_retries (
+    task_id TEXT PRIMARY KEY,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    used_turns INTEGER NOT NULL DEFAULT 0,
+    used_minutes REAL NOT NULL DEFAULT 0,
+    used_cost_usd REAL NOT NULL DEFAULT 0,
+    next_at_ms INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS agent_sessions (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
