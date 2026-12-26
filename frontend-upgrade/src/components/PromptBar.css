@@ -453,7 +453,29 @@
 }
 
 .prompt-bar__pick--model {
-  max-width: 190px;
+  max-width: 280px;
+}
+
+.prompt-bar__pick-mode {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: color-mix(in srgb, var(--pb-ink) 62%, transparent);
+  background: color-mix(in srgb, var(--pb-ink) 8%, transparent);
+}
+
+.prompt-bar__pick-mode[data-mode='direct'],
+.prompt-bar__row-mode[data-mode='direct'] {
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+}
+
+[data-theme="light"] .prompt-bar__pick-mode[data-mode='direct'],
+[data-theme="light"] .prompt-bar__row-mode[data-mode='direct'] {
+  color: #92400e;
 }
 
 .prompt-bar__pick--effort {
@@ -984,6 +1006,17 @@
   font-weight: 450;
   color: color-mix(in srgb, var(--pb-ink) 48%, transparent);
   white-space: nowrap;
+}
+
+.prompt-bar__row-mode {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--pb-ink) 62%, transparent);
+  background: color-mix(in srgb, var(--pb-ink) 8%, transparent);
 }
 
 .prompt-bar__row-free {
