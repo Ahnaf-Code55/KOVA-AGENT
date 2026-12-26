@@ -55,8 +55,8 @@ const MAX_SEARCH_MATCHES: usize = 50;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
 const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
 const HTTP_TURN_TIMEOUT_SECS: u64 = 90;
-const MAX_IDENTICAL_TOOL_CALLS: usize = 3;
-const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 3;
+const MAX_IDENTICAL_TOOL_CALLS: usize = 5;
+const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 6;
 const MAX_TOOL_CALLS_PER_TURN: usize = 16;
 const MAX_RUN_TOTAL_TOKENS: u64 = 250_000;
 const MAX_MESSAGES_CONTEXT_BYTES: usize = 256 * 1024;
@@ -5991,7 +5991,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(err.contains("repeated identical tool call"), "{protocol:?}: {err}");
-            assert_eq!(turn, 3, "{protocol:?} should stop on 3rd repeat");
+            assert_eq!(turn, MAX_IDENTICAL_TOOL_CALLS, "{protocol:?} should stop on max repeats");
         }
 
         // Consecutive failures on distinct args stop after 3 failures
@@ -6021,7 +6021,7 @@ mod tests {
             |_, _, _, _, _| {},
         )
         .unwrap_err();
-        assert!(fail_err.contains("failed 3 consecutive times"), "got: {fail_err}");
+        assert!(fail_err.contains(&format!("failed {MAX_CONSECUTIVE_TOOL_FAILURES} consecutive times")), "got: {fail_err}");
 
         // Tool calls per turn capped at 16
         let many_calls: Vec<ToolCall> = (0..17)
