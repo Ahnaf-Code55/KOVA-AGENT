@@ -9,7 +9,7 @@ Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║  KOVA AGENT / KOVA WORK v0.9.0 — Autonomous Engine, Browser & Ecosystem     ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
-║  • TESTS & RELIABILITY: 167 → 227 Rust tests (+60), 193 → 291 UI tests      ║
+║  • TESTS & RELIABILITY: 167 → 228 Rust tests (+61), 193 → 291 UI tests      ║
 ║    (+98). TypeScript + Vite build clean across 616 modules.                  ║
 ║                                                                              ║
 ║  • NATIVE RUST ENGINE: 26 providers, SHA-256 event log & FTS5 memory         ║
@@ -46,7 +46,7 @@ Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 
 | Metric | v0.8.15 | v0.9.0 | What Improved |
 | --- | ---: | ---: | --- |
-| Rust unit tests (lib + `ox-ctx`) | 167 (`164 + 3`) | **227 (`224 + 3`)** | **+60 tests** covering engine, daemon bridge, web tools, browser tools & breaker guards |
+| Rust unit tests (lib + `ox-ctx`) | 167 (`164 + 3`) | **228 (`225 + 3`)** | **+61 tests** covering engine, daemon bridge, web/browser tools, breaker guards & 500-file diff cap |
 | Frontend tests (`node --test`) | 193 | **291** | **+98 tests** covering connectors, prompt tokens, session turns, system prompt, capabilities, toasts & snow toy |
 | Curated MCP connectors | — | **43 + Live Registry** | Offline SVG brand logos, live MCP Registry search, AnythingMCP Cloud & Local gateways |
 | Chromium MV3 extension | — | **v0.2.0** | Side Panel + live loopback bridge (`127.0.0.1:48129`) + 3 AI browser tools |
@@ -59,7 +59,7 @@ Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 - **Reliability & Security:** config/auth errors (`Missing Vault API key`, HTTP `400`/`401`/`403`/`404`) and `reached max turns` no longer trip provider circuit breakers; inline **Reset breaker & retry** and **Open Settings** actions; `frame-src 'none'` and `capabilities/default.json` limited to `["main"]`; zero bundled AGPL code.
 
 ## Verification
-- Rust unit tests: `cargo test --manifest-path src-tauri/Cargo.toml --lib -- --quiet` → **224 passed; 0 failed** + **`ox-ctx` 3/3** (**227/227**).
+- Rust unit tests: `cargo test --manifest-path src-tauri/Cargo.toml --lib -- --quiet` → **225 passed; 0 failed** + **`ox-ctx` 3/3** (**228/228**).
 - Frontend unit tests: `npm --prefix frontend-upgrade test` → **291/291 passed**.
 - Frontend production build: `npm --prefix frontend-upgrade run build` → **passed (`616` modules, `dist/index.html` intact)**.
 - Native binary build: `cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol` → **passed**.

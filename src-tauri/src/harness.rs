@@ -173,6 +173,7 @@ fn validate_external_url(raw: &str) -> Result<String, String> {
 /// selected directory (or `None` when the user cancels).
 #[tauri::command]
 pub fn harness_pick_folder(initial: Option<String>) -> Result<Option<String>, String> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let start_dir = initial
         .as_deref()
         .map(str::trim)

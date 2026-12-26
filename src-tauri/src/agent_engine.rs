@@ -1964,7 +1964,7 @@ fn is_local_endpoint(url: &str) -> bool {
 /// so misconfiguration never locks a provider behind a tripped circuit breaker.
 fn should_trip_circuit_breaker(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
-    if lower.contains("missing vault api key")
+    !(lower.contains("missing vault api key")
         || lower.contains("authentication failed")
         || lower.contains("http 400")
         || lower.contains("http 401")
@@ -1975,11 +1975,7 @@ fn should_trip_circuit_breaker(err: &str) -> bool {
         || lower.contains("circuit breaker is open")
         || lower.contains("budget exceeded")
         || lower.contains("not trusted")
-        || lower.contains("reached max turns")
-    {
-        return false;
-    }
-    true
+        || lower.contains("reached max turns"))
 }
 
 fn friendly_http_error(code: i32, stderr: &str) -> String {

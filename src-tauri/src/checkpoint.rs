@@ -895,6 +895,24 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_diff_caps_at_500_files_and_sets_truncated() {
+        let dir = init_temp_repo("kova-cp-diff-cap");
+        fs::write(dir.join("base.txt"), "init\n").expect("write base");
+        git_run(&dir, &["add", "-A"]);
+        git_run(&dir, &["commit", "-q", "-m", "init"]);
+        let cp = checkpoint_save(Some("base".into()), Some(dir.to_string_lossy().to_string()))
+            .expect("save");
+        for i in 0..505 {
+            fs::write(dir.join(format!("f_{i:03}.txt")), "x\n").expect("write");
+        }
+        git_run(&dir, &["add", "-A"]);
+        let d = checkpoint_diff(cp.id, Some(dir.to_string_lossy().to_string())).expect("diff");
+        assert_eq!(d.files.len(), MAX_DIFF_FILES);
+        assert_eq!(d.file_count, 505);
+        assert!(d.truncated);
+    }
+
+    #[test]
     fn checkpoint_restore_does_not_panic_on_read_only_tracked_file() {
         let dir = init_temp_repo("kova-cp-read-only");
         let ro = dir.join("ro.txt");
