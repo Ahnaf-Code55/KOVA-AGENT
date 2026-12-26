@@ -13,7 +13,7 @@
 
 use crate::providers::validate_base_url;
 use crate::secrets::read_secret_internal;
-use crate::util::{hive_root, read_json_capped, write_json_atomic, PrivateTempBody};
+use crate::util::{hive_root, no_window, read_json_capped, write_json_atomic, PrivateTempBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs::{self, File};
@@ -824,7 +824,7 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
     let body_file = PrivateTempBody::write(payload.as_bytes())?;
     let body_arg = body_file.curl_arg();
 
-    let mut child = Command::new("curl")
+    let mut child = no_window(Command::new("curl"))
         .args(["--config", "-", "--data-binary", &body_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -903,7 +903,7 @@ pub(crate) fn call_enabled_mcp_tool(
         McpTransport::Stdio => {
             let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
             let args = validate_mcp_args(server.args.clone())?;
-            let mut command = Command::new(&cmd);
+            let mut command = no_window(Command::new(&cmd));
             command
                 .args(&args)
                 .stdin(Stdio::piped())
@@ -1000,7 +1000,7 @@ pub(crate) fn call_enabled_mcp_tool(
             .to_string();
             let body_file = PrivateTempBody::write(payload.as_bytes())?;
             let body_arg = body_file.curl_arg();
-            let mut child = Command::new("curl")
+            let mut child = no_window(Command::new("curl"))
                 .args(["--config", "-", "--data-binary", &body_arg])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

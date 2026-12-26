@@ -18,6 +18,21 @@ pub fn now_epoch_ms_i64() -> i64 {
     now_epoch_ms() as i64
 }
 
+/// Passes `CREATE_NO_WINDOW` (0x0800_0000) on Windows so GUI-subsystem
+/// parents spawning console-subsystem children (curl, git, CLI providers)
+/// never flash a visible console window. No-op on other platforms.
+#[cfg(not(windows))]
+pub fn no_window(command: std::process::Command) -> std::process::Command {
+    command
+}
+
+#[cfg(windows)]
+pub fn no_window(command: std::process::Command) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000);
+    command
+}
+
 pub fn expand_tilde(input: &str) -> PathBuf {
     if let Some(rest) = input.strip_prefix("~/") {
         if let Some(home) = dirs::home_dir() {
@@ -243,6 +258,18 @@ mod tests {
     #[test]
     fn strip_ansi_removes_escape_sequences() {
         assert_eq!(strip_ansi("\x1b[32mok\x1b[0m"), "ok");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn no_window_sets_create_no_window_flag() {
+        use std::os::windows::process::CommandExt;
+        let command = no_window(std::process::Command::new("cmd.exe"));
+        assert_eq!(
+            command.get_creation_flags() & 0x0800_0000,
+            0x0800_0000,
+            "no_window must set CREATE_NO_WINDOW"
+        );
     }
 
     #[test]

@@ -29,7 +29,7 @@ use crate::providers::{
 };
 use crate::secrets::read_secret_internal;
 use crate::skills_auto::suggest_skills_internal;
-use crate::util::PrivateTempBody;
+use crate::util::{PrivateTempBody, no_window};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -758,7 +758,7 @@ fn run_web_fetch(raw_url: &str, render_js: bool) -> Result<String, String> {
     }
 
     let raw = if render_js {
-        let output = Command::new("chromium")
+        let output = no_window(Command::new("chromium"))
             .args(["--headless=new", "--disable-gpu", "--virtual-time-budget=5000", "--dump-dom", &url])
             .output()
             .map_err(|e| format!("Could not launch headless Chromium: {e}"))?;
@@ -768,7 +768,7 @@ fn run_web_fetch(raw_url: &str, render_js: bool) -> Result<String, String> {
         }
         String::from_utf8_lossy(&output.stdout).to_string()
     } else {
-        let output = Command::new("curl")
+        let output = no_window(Command::new("curl"))
             .args([
                 "-fsSL",
                 "--proto",
@@ -846,7 +846,7 @@ fn run_web_search(query: &str, limit: usize) -> Result<String, String> {
         return Err("Search query must be 1..300 characters".into());
     }
     let url = format!("https://html.duckduckgo.com/html/?q={}", percent_encode(query));
-    let output = Command::new("curl")
+    let output = no_window(Command::new("curl"))
         .args([
             "-sSL",
             "--proto",
@@ -1203,12 +1203,12 @@ pub(crate) fn execute_tool_with_mcp(
             })
         })(),
         "git_status_diff" => (|| -> Result<String, String> {
-            let status = Command::new("git")
+            let status = no_window(Command::new("git"))
                 .args(["status", "--short"])
                 .current_dir(repo_root)
                 .output()
                 .map_err(|e| format!("git status failed: {e}"))?;
-            let diff = Command::new("git")
+            let diff = no_window(Command::new("git"))
                 .args(["diff", "--no-color"])
                 .current_dir(repo_root)
                 .output()
@@ -1234,7 +1234,7 @@ pub(crate) fn execute_tool_with_mcp(
                 })
                 .unwrap_or_default();
             validate_allowed_command(bin, &args)?;
-            let out = Command::new(bin.trim())
+            let out = no_window(Command::new(bin.trim()))
                 .args(&args)
                 .current_dir(repo_root)
                 .stdin(Stdio::null())
@@ -1862,7 +1862,7 @@ fn dispatch_turn_http(
     let cfg = build_curl_config(&plan, HTTP_TURN_TIMEOUT_SECS)?;
     let body_file = PrivateTempBody::write(plan.body.as_bytes())?;
     let body_arg = body_file.curl_arg();
-    let mut child = Command::new("curl")
+    let mut child = no_window(Command::new("curl"))
         .args(["--config", "-", "--data-binary", &body_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
