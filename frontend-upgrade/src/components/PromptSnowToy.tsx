@@ -10,7 +10,6 @@ import {
   stackDepthOf,
   type SnowBall,
 } from './snowToyLogic.ts';
-import './PromptSnowToy.css';
 
 interface Puff {
   x: number;
@@ -176,7 +175,7 @@ export function PromptSnowToy() {
       if (draggingBallId !== null) {
         const ball = balls.find(b => b.id === draggingBallId);
         if (ball) {
-          ball.x = Math.max(ball.r + 4, Math.min(width - ball.r - 4, x + dragOffsetX));
+          ball.x = Math.max(ball.r * 1.65 + 4, Math.min(width - ball.r * 1.65 - 4, x + dragOffsetX));
           ball.y = Math.max(ball.r + 4, Math.min(CANVAS_H - ball.r, y + dragOffsetY));
           ball.vy = 0;
           canvas.style.cursor = 'grabbing';
@@ -222,7 +221,7 @@ export function PromptSnowToy() {
       if (draggingBallId !== null) {
         const dragged = balls.find(b => b.id === draggingBallId);
         if (dragged) {
-          const target = findStackTarget(dragged, balls, CANVAS_H);
+          const target = findStackTarget(dragged, balls, CANVAS_H, width);
           if (target) {
             dragged.parentId = target.id;
             dragged.x = target.x;
