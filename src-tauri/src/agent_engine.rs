@@ -3373,7 +3373,7 @@ fn dispatch_turn_http(
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
             let mut payload = json!({
                 "model": model,
-                "max_tokens": 4096,
+                "max_tokens": 16384,
                 "stream": true,
                 "system": system_prompt,
                 "messages": messages
@@ -3396,7 +3396,7 @@ fn dispatch_turn_http(
             full_msgs.extend_from_slice(messages);
             let mut payload = json!({
                 "model": model,
-                "max_tokens": 4096,
+                "max_tokens": 16384,
                 "stream": true,
                 "messages": full_msgs
             });
@@ -4392,7 +4392,7 @@ where
                     name: tc.name.clone(),
                     ok: false,
                     output: format!(
-                        "Invalid JSON arguments for tool '{}': {parse_err}. Re-emit valid JSON object arguments.",
+                        "Invalid JSON arguments for tool '{}': {parse_err}. If the output was truncated mid-file, write a smaller scaffold first and append sections with edit_file or run_command.",
                         tc.name
                     ),
                 };
