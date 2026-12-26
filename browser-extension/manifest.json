@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "KOVA WORK Companion",
+  "version": "0.1.0",
+  "description": "Connect your Chromium browser to local KOVA WORK over authenticated loopback (127.0.0.1).",
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "scripting",
+    "storage",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "KOVA WORK Companion",
+    "default_icon": {
+      "48": "icon.png",
+      "128": "icon.png"
+    }
+  },
+  "icons": {
+    "48": "icon.png",
+    "128": "icon.png"
+  }
+}

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>KOVA WORK Companion</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="head">
+    <div class="brand">
+      <img src="icon.png" width="20" height="20" alt="" />
+      <strong>KOVA WORK</strong>
+    </div>
+    <span id="status" class="badge">Checking…</span>
+  </header>
+
+  <section class="card">
+    <label class="field">
+      <span>Loopback daemon URL</span>
+      <input id="daemonUrl" type="text" placeholder="http://127.0.0.1:48125" />
+    </label>
+    <label class="field">
+      <span>Session bearer token (memory only)</span>
+      <input id="token" type="password" placeholder="Paste token from Settings → Daemon" />
+    </label>
+    <label class="field">
+      <span>Trusted repo path (optional)</span>
+      <input id="repoCwd" type="text" placeholder="/home/you/project" />
+    </label>
+    <div class="row">
+      <button id="saveBtn" type="button" class="btn">Save</button>
+      <button id="testBtn" type="button" class="btn">Check</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <label class="field">
+      <span>Ask KOVA about this tab</span>
+      <textarea id="prompt" rows="3" placeholder="Summarize this page, find issues, or extract key points…"></textarea>
+    </label>
+    <div class="row">
+      <button id="sendBtn" type="button" class="btn primary">Send page</button>
+      <button id="copyBtn" type="button" class="btn">Copy text</button>
+    </div>
+  </section>
+
+  <p id="notice" class="notice" role="status"></p>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>
