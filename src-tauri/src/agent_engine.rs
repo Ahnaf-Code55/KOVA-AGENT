@@ -4590,6 +4590,33 @@ where
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
+fn default_cap_true() -> bool {
+    true
+}
+
+/// Optional runtime capability toggles forwarded from Settings → Capabilities.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCapabilities {
+    #[serde(default = "default_cap_true")]
+    pub auto_memory: bool,
+    #[serde(default = "default_cap_true")]
+    pub mcp_binding: bool,
+    #[serde(default = "default_cap_true")]
+    pub plugins_skills: bool,
+}
+
+impl Default for EngineCapabilities {
+    fn default() -> Self {
+        Self {
+            auto_memory: true,
+            mcp_binding: true,
+            plugins_skills: true,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_engine_run_inner(
     engine_state: &AgentEngineState,
     store_state: &AgentStoreState,
@@ -4605,6 +4632,7 @@ pub(crate) fn start_engine_run_inner(
     system_prompt_override: Option<String>,
     tool_access: Option<String>,
     harness_lock: Option<&HarnessLock>,
+    capabilities: Option<EngineCapabilities>,
 ) -> Result<EngineRunHandle, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
@@ -4677,6 +4705,7 @@ pub(crate) fn start_engine_run_inner(
         }
     };
 
+    let caps = capabilities.unwrap_or_default();
     let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
     let default_base_prompt = default_system_prompt_for_tier(tool_tier);
     let custom_base = system_prompt_override
@@ -4693,11 +4722,15 @@ pub(crate) fn start_engine_run_inner(
         UNTRUSTED_DATA_SECURITY_RULE.to_string(),
     ];
     if tool_tier == ToolTier::Full {
-        if let Some(ext) = build_session_extensions_context(1536) {
-            system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
+        if caps.mcp_binding {
+            if let Some(ext) = build_session_extensions_context(1536) {
+                system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
+            }
         }
-        if let Some(skills) = build_skills_prompt_context(&trusted_repo, &prompt, 4096) {
-            system_parts.push(wrap_untrusted_external_data("skills", &skills));
+        if caps.plugins_skills {
+            if let Some(skills) = build_skills_prompt_context(&trusted_repo, &prompt, 4096) {
+                system_parts.push(wrap_untrusted_external_data("skills", &skills));
+            }
         }
     }
     if tool_tier != ToolTier::None {
@@ -4710,9 +4743,11 @@ pub(crate) fn start_engine_run_inner(
         if let Some(p) = project_md {
             system_parts.push(wrap_untrusted_external_data("project_instructions", &p));
         }
-        if let Ok(conn) = store_state.0.lock() {
-            if let Some(mem) = recall_memories_context(&conn, &workspace_id, &prompt, 5, 1024) {
-                system_parts.push(mem);
+        if caps.auto_memory {
+            if let Ok(conn) = store_state.0.lock() {
+                if let Some(mem) = recall_memories_context(&conn, &workspace_id, &prompt, 5, 1024) {
+                    system_parts.push(mem);
+                }
             }
         }
     }
@@ -4814,7 +4849,7 @@ pub(crate) fn start_engine_run_inner(
 
         // DSH-class reversible per-run dynamic MCP tool mount: only pay MCP
         // startup cost when the prompt actually routes to Full tier.
-        let dynamic_mcp = if tool_tier == ToolTier::Full {
+        let dynamic_mcp = if tool_tier == ToolTier::Full && caps.mcp_binding {
             discover_enabled_mcp_tools(MAX_DYNAMIC_MCP_TOOLS)
         } else {
             Vec::new()
@@ -5194,6 +5229,7 @@ pub fn engine_run_start(
     permission_mode: Option<PermissionMode>,
     system_prompt: Option<String>,
     tool_access: Option<String>,
+    capabilities: Option<EngineCapabilities>,
 ) -> Result<EngineRunHandle, String> {
     start_engine_run_inner(
         engine_state.inner(),
@@ -5210,6 +5246,7 @@ pub fn engine_run_start(
         system_prompt,
         tool_access,
         Some(&harness_lock),
+        capabilities,
     )
 }
 

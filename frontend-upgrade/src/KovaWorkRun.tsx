@@ -614,6 +614,7 @@ export default function KovaWorkRun({
       startingTurnIdRef.current = id;
       setStartingTurnId(id);
       setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now() }]);
+      const caps = loadCapabilities();
       invoke<EngineHandle>('engine_run_start', {
         workspaceId: workspaceId || 'company',
         provider: engineProviderId,
@@ -624,7 +625,12 @@ export default function KovaWorkRun({
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
         systemPrompt: composeSystemPrompt(loadSystemPromptConfig()),
-        toolAccess: loadCapabilities().toolAccess,
+        toolAccess: caps.toolAccess,
+        capabilities: {
+          autoMemory: caps.autoMemory,
+          mcpBinding: caps.mcpBinding,
+          pluginsSkills: caps.pluginsSkills,
+        },
       }).then(
         handle => {
           if (seq !== startSeqRef.current) {
