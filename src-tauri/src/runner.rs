@@ -4,6 +4,8 @@ use crate::harness::{
     HandoffPacket, HarnessLock, VerifyReport, WorktreeInfo,
 };
 use crate::util::{hive_root, read_json_capped, require_json_object, write_json_atomic};
+#[cfg(test)]
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -319,15 +321,18 @@ pub fn runner_retry_plan(
     })
 }
 
+#[cfg(test)]
 struct RetryState {
     attempt: u32,
     turns: i64,
     minutes: f64,
     cost: f64,
     next_at: i64,
+    #[allow(dead_code)]
     done: bool,
 }
 
+#[cfg(test)]
 fn retry_state(
     conn: &Connection,
     task: &str,
@@ -372,6 +377,7 @@ fn retry_state(
     .map_err(|e| format!("Read retry state: {e}"))
 }
 
+#[cfg(test)]
 fn reserve_retry(
     conn: &Connection,
     task: &str,
@@ -398,6 +404,7 @@ fn reserve_retry(
     .map_err(|e| format!("Reserve retry: {e}"))
 }
 
+#[cfg(test)]
 fn finish_retry(
     conn: &Connection,
     task: &str,
@@ -432,7 +439,6 @@ pub struct RunnerRetryStepResult {
     pub verify_report: Option<VerifyReport>,
     pub reflections_used: usize,
     pub reason: String,
-    pub retry_after_ms: u64,
     pub handoff_packet: RetryHandoffPacket,
 }
 
@@ -444,7 +450,7 @@ pub struct RunnerRetryStepResult {
 #[tauri::command]
 pub fn runner_retry_step(
     lock: State<'_, HarnessLock>,
-    store: State<'_, crate::agent_store::AgentStoreState>,
+    _store: State<'_, crate::agent_store::AgentStoreState>,
     task_id: String,
     agent_id: String,
     prompt: String,
@@ -849,7 +855,6 @@ mod tests {
             verify_report: None,
             reflections_used: 2,
             reason: "waiting for retry".to_string(),
-            retry_after_ms: 1000,
             handoff_packet: pkt,
         };
         let v = serde_json::to_value(&step).expect("serialize step");
