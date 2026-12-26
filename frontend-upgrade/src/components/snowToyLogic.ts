@@ -139,8 +139,19 @@ export function findStackTarget(
     if (dx <= snapX && dy <= candidate.r * 0.8 && dy >= -(candidate.r + dragged.r + 36)) {
       // Simulate the landing and reject it if the full stack (arms + hat)
       // would spill outside the canvas.
-      const probe: SnowBall[] = [...all, { ...dragged, parentId: candidate.id }];
-      if (width !== Infinity && !stackFits(candidate.id, probe, width, canvasHeight)) continue;
+      const probe = all.filter(b => b.id !== dragged.id).concat({
+        ...dragged, parentId: candidate.id, x: candidate.x,
+        y: candidate.y - candidate.r - dragged.r * 0.72,
+      });
+      let root = candidate;
+      const seen = new Set<number>();
+      while (root.parentId !== null && !seen.has(root.id)) {
+        seen.add(root.id);
+        const parent = all.find(b => b.id === root.parentId);
+        if (!parent) break;
+        root = parent;
+      }
+      if (width !== Infinity && !stackFits(root.id, probe, width, canvasHeight)) continue;
       const dist = dx + Math.abs(dragged.y - (candidate.y - candidate.r - dragged.r * 0.72));
       if (dist < bestDist) {
         bestDist = dist;

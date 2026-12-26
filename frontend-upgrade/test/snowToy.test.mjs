@@ -75,3 +75,11 @@ test('findStackTarget refuses a target whose stack would overflow', () => {
   // Landing on base at y=108 would put the hat above the canvas.
   assert.equal(findStackTarget(dragged, [base], 116, 600), null);
 });
+
+test('stack target checks the snapped position and the entire stack', () => {
+  const base = { id: 1, x: 300, y: 96, r: 20, vy: 0, parentId: null };
+  const middle = { id: 2, x: 300, y: 64.48, r: 16, vy: 0, parentId: 1 };
+  const top = { id: 3, x: 300, y: 39.84, r: 12, vy: 0, parentId: 2 };
+  const dragged = { id: 4, x: 310, y: 30, r: 9, vy: 0, parentId: null };
+  assert.equal(findStackTarget(dragged, [base, middle, top, dragged], 116, 600)?.id, 3);
+});

@@ -10,7 +10,6 @@ import {
   stackDepthOf,
   type SnowBall,
 } from './snowToyLogic.ts';
-import './PromptSnowToy.css';
 
 interface Puff {
   x: number;
