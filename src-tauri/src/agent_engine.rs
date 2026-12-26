@@ -518,6 +518,7 @@ pub fn tool_definitions_openai() -> Value {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) enum ToolTier {
     /// Zero tool schemas — pure chat / greetings (~27 base tokens total).
     None,
@@ -529,6 +530,7 @@ pub(crate) enum ToolTier {
 
 const LEAN_CORE_TOOLS: &[&str] = &["read_file", "write_file", "edit_file", "run_command"];
 
+#[allow(dead_code)]
 fn contains_word(haystack: &str, word: &str) -> bool {
     haystack
         .split(|c: char| !c.is_alphanumeric())
@@ -568,6 +570,7 @@ fn current_utc_timestamp() -> String {
 }
 
 /// Zero-cost deterministic tool tier router wired to Settings → Capabilities → Tool access.
+#[allow(dead_code)]
 pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolTier {
     let mode = tool_access.unwrap_or("auto").trim().to_ascii_lowercase();
     if mode == "always" {
@@ -4706,13 +4709,8 @@ pub(crate) fn start_engine_run_inner(
     };
 
     let caps = capabilities.unwrap_or_default();
-    let routed_tier = select_tool_tier(&prompt, tool_access.as_deref());
-    // Never strip tools (including web_search/web_fetch) mid-conversation on follow-up turns.
-    let tool_tier = if routed_tier != ToolTier::Full && !initial_history.is_empty() {
-        ToolTier::Full
-    } else {
-        routed_tier
-    };
+    let _ = tool_access;
+    let tool_tier = ToolTier::Full;
     let default_base_prompt = default_system_prompt_for_tier(tool_tier);
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
