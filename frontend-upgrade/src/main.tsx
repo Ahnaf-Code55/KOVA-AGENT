@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
+import { SplashFeather } from './components/SplashFeather';
+import { HomeSnow } from './components/HomeSnow';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -476,6 +478,7 @@ function App() {
     );
   }
   return <div className="app" data-sidebar-hidden={sidebarHidden || inSettings} data-in-settings={inSettings} data-workbench={section === 'KOVA Agent' && workbenchOpen ? workbenchWidth : undefined}>
+    <SplashFeather />
     <a className="skip-link" href="#kova-main-content">Skip to content</a>
     <nav className="app-rail" aria-label="KOVA navigation" hidden={!sidebarHidden && !inSettings}>
       {sidebarHidden && !inSettings && <button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>}
@@ -713,6 +716,7 @@ function App() {
       <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => navigateSection('Tasks')} /></div>
     </div>
     {section==='KOVA Agent' && <main className="agent-home chat-home">
+      <HomeSnow dimmed={homeHasTurns} />
       <KovaStatusPanel
         workspace={workspace}
         draft={homeDraft}

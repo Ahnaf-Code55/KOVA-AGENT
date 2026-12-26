@@ -1,0 +1,154 @@
+/* Minimal feather-light startup splash — flat monochrome, compositor-only exit */
+
+.kova-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  color: var(--text);
+  opacity: 1;
+  transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: all;
+}
+
+.kova-splash[data-exiting="true"] {
+  opacity: 0;
+  transform: scale(1.015);
+  pointer-events: none;
+}
+
+.kova-splash-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.kova-feather-stage {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  animation: kova-feather-drift 1.05s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kova-feather-svg {
+  color: var(--text);
+}
+
+.kova-feather-path {
+  stroke-dasharray: 140;
+  stroke-dashoffset: 140;
+  animation: kova-feather-draw 780ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.kova-feather-spine {
+  stroke-dasharray: 64;
+  stroke-dashoffset: 64;
+  animation-delay: 80ms;
+  animation-duration: 620ms;
+}
+
+.kova-feather-barb-1,
+.kova-feather-barb-2,
+.kova-feather-barb-3 {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation-duration: 420ms;
+  opacity: 0.72;
+}
+
+.kova-feather-barb-1 { animation-delay: 240ms; }
+.kova-feather-barb-2 { animation-delay: 300ms; }
+.kova-feather-barb-3 { animation-delay: 350ms; }
+
+@keyframes kova-feather-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes kova-feather-drift {
+  0% {
+    opacity: 0;
+    transform: translate3d(8px, -10px, 0) rotate(8deg);
+  }
+  55% {
+    opacity: 1;
+    transform: translate3d(-2px, 1px, 0) rotate(-3deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+.kova-splash-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  animation: kova-splash-fade 420ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+}
+
+.kova-splash-logo {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  object-fit: contain;
+  display: block;
+}
+
+@keyframes kova-splash-fade {
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.kova-splash-track {
+  width: 96px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  animation: kova-splash-fade 360ms ease 140ms both;
+}
+
+.kova-splash-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text);
+  transform-origin: left center;
+  transform: scaleX(0);
+  animation: kova-splash-bar 960ms cubic-bezier(0.22, 1, 0.36, 1) 40ms forwards;
+}
+
+@keyframes kova-splash-bar {
+  to { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kova-splash {
+    transition-duration: 120ms;
+  }
+  .kova-feather-stage,
+  .kova-splash-brand,
+  .kova-splash-track {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .kova-feather-path {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+  .kova-splash-fill {
+    animation: none;
+    transform: scaleX(1);
+  }
+}
