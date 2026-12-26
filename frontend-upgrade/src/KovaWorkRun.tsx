@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { detectRunTarget } from './engineRouting';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
-import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
+import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
 import { emitToast } from './toastLogic';
 import { MarkdownOutput } from './components/MarkdownOutput';
@@ -553,11 +553,21 @@ export default function KovaWorkRun({
   useEffect(() => {
     if (!available) return;
     let alive = true;
-    const refresh = () => {
+    const refresh = (ev?: Event) => {
+      const selected = (ev as CustomEvent<{ selected?: string }> | undefined)?.detail?.selected;
+      if (selected) {
+        setRepoCwd(selected);
+        return;
+      }
       invoke<string[]>('harness_trusted_repos_list').then(list => {
         if (!alive) return;
         if (Array.isArray(list) && list.length > 0) {
-          setRepoCwd(prev => (prev && list.includes(prev) ? prev : list[0]));
+          const saved = loadLastFolder();
+          setRepoCwd(prev => {
+            if (prev && list.includes(prev)) return prev;
+            if (saved && list.includes(saved)) return saved;
+            return list[0];
+          });
         } else {
           setRepoCwd('');
         }
@@ -609,6 +619,7 @@ export default function KovaWorkRun({
       startingTurnIdRef.current = id;
       setStartingTurnId(id);
       setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now() }]);
+      const caps = loadCapabilities();
       invoke<EngineHandle>('engine_run_start', {
         workspaceId: workspaceId || 'company',
         provider: engineProviderId,
@@ -619,7 +630,12 @@ export default function KovaWorkRun({
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
         systemPrompt: composeSystemPrompt(loadSystemPromptConfig()),
-        toolAccess: loadCapabilities().toolAccess,
+        toolAccess: caps.toolAccess,
+        capabilities: {
+          autoMemory: caps.autoMemory,
+          mcpBinding: caps.mcpBinding,
+          pluginsSkills: caps.pluginsSkills,
+        },
       }).then(
         handle => {
           if (seq !== startSeqRef.current) {
@@ -1240,17 +1256,23 @@ export default function KovaWorkRun({
                         })()}
                         {parsed.body && (() => {
                           const tps = formatTokensPerSecond(turn);
+                          const tokTotal = turn.usage && turn.usage.totalTokens > 0
+                            ? `${formatTokenCount(turn.usage.totalTokens)} tok`
+                            : null;
                           const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
                           const tipParts: string[] = [];
                           if (turn.usage && turn.usage.totalTokens > 0) {
                             tipParts.push(`${formatTokenCount(turn.usage.outputTokens)} out · ${formatTokenCount(turn.usage.totalTokens)} / ${formatTokenCount(budget)} tok`);
                           }
                           if (turn.durationMs) tipParts.push(`${(turn.durationMs / 1000).toFixed(1)}s`);
-                          const metaNode = tps || turn.fallbackFrom ? (
+                          const metaText = [
+                            tps,
+                            tokTotal,
+                            turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : null,
+                          ].filter(Boolean).join(' · ');
+                          const metaNode = metaText ? (
                             <span className="kova-run-tps" title={tipParts.join(' · ') || undefined}>
-                              {tps ?? ''}
-                              {tps && turn.fallbackFrom ? ' · ' : ''}
-                              {turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : ''}
+                              {metaText}
                             </span>
                           ) : null;
                           return (

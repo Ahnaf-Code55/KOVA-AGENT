@@ -1,7 +1,13 @@
-# KOVA AGENT v0.9.0
+# KOVA AGENT v0.9.1
 
-Current release: **`v0.9.0`**
+Current release: **`v0.9.1`**
 Repository: https://github.com/Ahnaf-Code55/KOVA-WORK
+
+## What Improved in v0.9.1 (Linux & Windows)
+
+- **Always-Full Tool Engine & Reliability:** every turn mounts full tool access (`web_search`, `web_fetch`, browser, git, repo tools); `max_tokens` raised to `32768` for reasoning models and large `write_file` calls; safe JSON repair fallback for malformed tool arguments.
+- **Native Instruction & Skill Loading:** auto-discovers `SKILL.md` with progressive disclosure (`@skill:<id>` or word match), auto-loads global `~/.kova/{SOUL,USER,MEMORY,TOOLS}.md` and repo `{KOVA,AGENTS,CLAUDE,GEMINI}.md` (symlink-safe, untrusted-data framed), and injects `Environment:` (`Working directory`, `Platform`, `Current UTC time`).
+- **Built-in Browser, Persistence & CPU:** wired `kova-browser` to agent browser tools, persisted last model & last selected folder across restarts, enforced `autoMemory`/`mcpBinding`/`pluginsSkills` capability toggles in Rust, removed Home snow/snowman & idle WebGL2 loop, reused active chat sessions on follow-ups, borderless/arrowless `Steps` label, and inline `t/s · tok` readout.
 
 ## What Improved from v0.8.15 → v0.9.0 (Numbers + Words)
 

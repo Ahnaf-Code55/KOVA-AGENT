@@ -376,7 +376,6 @@
   z-index: 20;
   padding: 6px 8px 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  animation: kova-screen-enter 180ms var(--ease-enter) both;
 }
 
 #kova-sidebar .sidebar-workspaces[hidden] {
@@ -530,7 +529,6 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  animation: kova-screen-enter 180ms var(--ease-enter) both;
 }
 
 #kova-sidebar .flat-nav-item {
@@ -662,7 +660,6 @@
   flex-direction: column;
   gap: 3px;
   min-width: 0;
-  animation: kova-screen-enter 180ms var(--ease-enter) both;
 }
 
 #kova-sidebar .sidebar-sessions-head {

@@ -20,7 +20,7 @@ import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSo
 import { expandAtMentions, splitSlashCommand } from './promptTokens';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
-import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
+import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
 import type { CapabilitiesState } from './capabilities';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
@@ -277,11 +277,22 @@ export default function HomeComposer({
   useEffect(() => {
     if (!available) return;
     let alive = true;
-    const refreshFolder = () => {
+    const refreshFolder = (ev?: Event) => {
+      const selected = (ev as CustomEvent<{ selected?: string }> | undefined)?.detail?.selected;
+      if (selected) {
+        setActiveFolder(selected);
+        setFolderTrusted(true);
+        return;
+      }
       invoke<string[]>('harness_trusted_repos_list').then(list => {
         if (!alive) return;
         if (Array.isArray(list) && list.length > 0) {
-          setActiveFolder(prev => (prev && list.includes(prev) ? prev : list[0]));
+          const saved = loadLastFolder();
+          setActiveFolder(prev => {
+            if (prev && list.includes(prev)) return prev;
+            if (saved && list.includes(saved)) return saved;
+            return list[0];
+          });
           setFolderTrusted(true);
         } else {
           setActiveFolder('');

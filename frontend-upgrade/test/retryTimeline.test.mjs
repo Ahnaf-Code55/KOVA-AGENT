@@ -8,6 +8,7 @@ import {
 
 test('retry step validator accepts exact Rust runner_retry_step shape with LspDiagnostic array', () => {
   const step = {
+    retryAfterMs: 0,
     taskId: 't-104',
     status: 'retry',
     attempt: 1,
@@ -44,4 +45,15 @@ test('summarizeReflectionLift computes exact pass-rate delta', () => {
     reflectedPct: 80,
     liftPct: 40,
   });
+});
+
+test('retry step accepts backoff only with a valid delay', () => {
+  const step = {
+    taskId: 't', status: 'backoff', attempt: 1, maxAttempts: 3, retryAfterMs: 750,
+    checkpoint: null, verifyReport: null, reflectionsUsed: 0, reason: 'wait',
+    handoffPacket: { attempt: 1, maxAttempts: 3, recommendedModel: null, reflectionLessons: [], diagnostics: [], summary: 'wait' },
+  };
+  assert.equal(isRetryStepResult(step), true);
+  assert.equal(isRetryStepResult({ ...step, retryAfterMs: -1 }), false);
+  assert.equal(isRetryStepResult({ ...step, retryAfterMs: undefined }), false);
 });

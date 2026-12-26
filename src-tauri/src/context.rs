@@ -1779,7 +1779,7 @@ pub fn ox_expand_refs(text: String, repo_cwd: Option<String>) -> Result<Vec<Expa
             break;
         }
         if cleaned == "diff" {
-            let out = std::process::Command::new("git")
+            let out = crate::util::no_window(std::process::Command::new("git"))
                 .args(["diff", "--stat", "-p"])
                 .current_dir(&root)
                 .output();

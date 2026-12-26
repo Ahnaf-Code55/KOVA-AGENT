@@ -1,4 +1,4 @@
-use crate::util::now_epoch_ms;
+use crate::util::{now_epoch_ms, no_window};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -48,7 +48,7 @@ fn resolve_git_dir(repo_cwd: Option<String>) -> Result<PathBuf, String> {
 }
 
 fn git_stdout(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("git")
+    let out = no_window(Command::new("git"))
         .args(args)
         .current_dir(dir)
         .output()
@@ -227,7 +227,7 @@ pub fn checkpoint_save(label: Option<String>, repo_cwd: Option<String>) -> Resul
     // `git stash create` captures staged + unstaged tracked edits as a dangling commit
     // without modifying the working tree or stash list. Only fall back to HEAD when
     // the command succeeds with empty stdout (clean tracked working tree).
-    let stash_out = Command::new("git")
+    let stash_out = no_window(Command::new("git"))
         .args(["stash", "create", &clean_label])
         .current_dir(&root)
         .output()
@@ -509,7 +509,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         let run = |args: &[&str]| {
-            let status = Command::new("git")
+            let status = no_window(Command::new("git"))
                 .args(args)
                 .current_dir(&dir)
                 .status()
@@ -526,7 +526,7 @@ mod tests {
     }
 
     fn git_run(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = no_window(Command::new("git"))
             .args(args)
             .current_dir(dir)
             .status()
@@ -1028,7 +1028,7 @@ mod tests {
     #[test]
     fn checkpoint_save_errors_when_git_stash_create_fails() {
         // Non-zero git exit with empty stdout MUST error instead of falling back to HEAD.
-        let fake_fail = Command::new("git")
+        let fake_fail = no_window(Command::new("git"))
             .args(["rev-parse", "--verify", "refs/kova/no-such-ref"])
             .output()
             .expect("git spawn");

@@ -1,5 +1,6 @@
 use crate::util::{
-    hive_root, json_shape_name, read_json_capped, require_json_object, write_json_atomic,
+    hive_root, json_shape_name, no_window, read_json_capped, require_json_object,
+    write_json_atomic,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -38,7 +39,7 @@ pub fn git_diff_summary(cwd: Option<String>) -> Result<GitDiffSummary, String> {
         std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?
     };
 
-    let status_out = Command::new("git")
+    let status_out = no_window(Command::new("git"))
         .args(["status", "--short"])
         .current_dir(&dir)
         .output();
@@ -59,7 +60,7 @@ pub fn git_diff_summary(cwd: Option<String>) -> Result<GitDiffSummary, String> {
         Err(e) => return Err(format!("git not available: {e}")),
     };
 
-    let diff_out = Command::new("git")
+    let diff_out = no_window(Command::new("git"))
         .args(["diff", "--no-color"])
         .current_dir(&dir)
         .output()

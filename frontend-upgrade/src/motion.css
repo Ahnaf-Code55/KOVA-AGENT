@@ -248,7 +248,6 @@
 
 /* ── Home screen choreography (original mark + composer layout preserved) ──── */
 .chat-home-brand .agent-home-mark {
-  animation: kova-mark-enter 460ms var(--ease-spring) both;
   transition:
     transform 260ms var(--ease-spring),
     box-shadow 260ms var(--ease-enter),
@@ -260,22 +259,8 @@
   box-shadow: var(--shadow-md);
 }
 
-.chat-home-brand h1 {
-  animation: kova-breadcrumb-swap 420ms var(--ease-enter) 60ms both;
-}
-
-.chat-home-inner > .kova-prompt {
-  animation: kova-composer-enter 480ms var(--ease-enter) 70ms both;
-}
-
-.chat-home-inner > .kova-prompt .kova-prompt-hint {
-  animation: kova-fade-in 360ms var(--ease-enter) 200ms both;
-}
-
-/* ── Screen transitions across all views without unmounting hidden tabs ────── */
-.screen-container > :not([hidden]) {
-  animation: kova-screen-enter var(--duration-enter) var(--ease-enter) both;
-}
+/* Hidden chat stays mounted while a run continues. */
+main.agent-home[hidden] { display: none; }
 
 /* Staggered card & panel entrances on visible screens */
 .report-section,

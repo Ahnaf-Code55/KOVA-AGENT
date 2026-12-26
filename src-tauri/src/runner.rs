@@ -3,9 +3,11 @@ use crate::harness::{
     harness_handoff_write, harness_lease_claim, harness_verify, harness_worktree_create,
     HandoffPacket, HarnessLock, VerifyReport, WorktreeInfo,
 };
-use rusqlite::{params, Connection};
-use serde::Serialize;
+use crate::util::{hive_root, read_json_capped, require_json_object, write_json_atomic};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 #[derive(Serialize)]
@@ -49,6 +51,114 @@ pub struct RunnerRetryPlan {
     pub handoff_packet: RetryHandoffPacket,
 }
 
+static RETRY_STEP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const RETRY_STATE_BYTES: u64 = 256 * 1024;
+const RETRY_BACKOFF_BASE_MS: u64 = 1_000;
+const RETRY_BACKOFF_MAX_MS: u64 = 60_000;
+
+/// Per-task retry bookkeeping persisted between `runner_retry_step` calls so a
+/// client cannot reset the attempt counter or under-report budget usage.
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRetryState {
+    /// Highest attempt number reported as completed (0 = none yet).
+    #[serde(default)]
+    pub attempts: u32,
+    /// Unix ms timestamp of the last failed attempt (backoff anchor).
+    #[serde(default)]
+    pub last_attempt_at: i64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// High-water marks merged with caller-supplied usage each step.
+    #[serde(default)]
+    pub used_turns: i64,
+    #[serde(default)]
+    pub used_minutes: f64,
+    #[serde(default)]
+    pub used_cost_usd: f64,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryStateFile {
+    #[serde(default)]
+    pub tasks: BTreeMap<String, TaskRetryState>,
+}
+
+/// Exponential backoff after `attempt` failed: 1s, 2s, 4s, ... capped at
+/// `RETRY_BACKOFF_MAX_MS`; attempt 0 has no delay.
+pub fn backoff_delay_ms(attempt: u32) -> u64 {
+    if attempt == 0 {
+        return 0;
+    }
+    let exp = (attempt - 1).min(16);
+    RETRY_BACKOFF_BASE_MS
+        .saturating_mul(1u64 << exp)
+        .min(RETRY_BACKOFF_MAX_MS)
+}
+
+/// Milliseconds still owed before the next attempt may run (0 = ready).
+pub fn remaining_backoff_ms(attempts: u32, last_attempt_at: i64, now_ms: i64) -> u64 {
+    if attempts == 0 {
+        return 0;
+    }
+    let delay = backoff_delay_ms(attempts);
+    let elapsed = (now_ms - last_attempt_at).max(0) as u64;
+    delay.saturating_sub(elapsed)
+}
+
+/// Apply the persisted attempt floor and backoff gate. Returns the effective
+/// attempt to plan and the remaining backoff delay (0 = proceed). The floor
+/// stops a caller from resetting the counter; the backoff spaces retries
+/// exponentially instead of hot-looping.
+pub fn gate_retry(
+    caller_attempt: u32,
+    persisted_attempts: u32,
+    last_attempt_at: i64,
+    now_ms: i64,
+) -> (u32, u64) {
+    let current = caller_attempt.max(persisted_attempts);
+    let remaining = if persisted_attempts > 0 {
+        remaining_backoff_ms(persisted_attempts, last_attempt_at, now_ms)
+    } else {
+        0
+    };
+    (current, remaining)
+}
+
+pub fn load_retry_state(path: &Path) -> Result<RetryStateFile, String> {
+    let val = read_json_capped(path, RETRY_STATE_BYTES, json!({}))?;
+    let obj = require_json_object(&val, path)?;
+    let raw = obj.get("tasks").cloned().unwrap_or_else(|| json!({}));
+    let tasks = serde_json::from_value::<BTreeMap<String, TaskRetryState>>(raw).map_err(|e| {
+        format!(
+            "Invalid JSON in {}: \"tasks\" must be an object of task states ({e})",
+            path.display()
+        )
+    })?;
+    Ok(RetryStateFile { tasks })
+}
+
+pub fn save_retry_state(path: &Path, state: &RetryStateFile) -> Result<(), String> {
+    write_json_atomic(path, &json!({ "tasks": state.tasks }), RETRY_STATE_BYTES)
+}
+
+fn retry_state_path() -> Result<PathBuf, String> {
+    Ok(hive_root()?.join("runner_retry.json"))
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn cap_error_text(err: Option<&str>) -> Option<String> {
+    err.map(|e| e.chars().take(4_000).collect::<String>())
+}
+
 fn build_retry_handoff_packet(
     attempt: u32,
     max_attempts: u32,
@@ -65,9 +175,7 @@ fn build_retry_handoff_packet(
         .take(5)
         .map(|r| format!("[{}] {}", r.domain, r.lesson))
         .collect();
-    let mut lines = vec![format!(
-        "Retry attempt {attempt}/{max_attempts}: {reason}"
-    )];
+    let mut lines = vec![format!("Retry attempt {attempt}/{max_attempts}: {reason}")];
     if let Some(ref model) = recommended_model {
         lines.push(format!("Recommended model: {model}"));
     }
@@ -227,8 +335,13 @@ fn retry_state(
     minutes: f64,
     cost: f64,
 ) -> Result<RetryState, String> {
-    if task.trim().is_empty() || task.len() > 200 || turns < 0
-        || !minutes.is_finite() || minutes < 0.0 || !cost.is_finite() || cost < 0.0
+    if task.trim().is_empty()
+        || task.len() > 200
+        || turns < 0
+        || !minutes.is_finite()
+        || minutes < 0.0
+        || !cost.is_finite()
+        || cost < 0.0
     {
         return Err("Invalid retry task or budget".into());
     }
@@ -239,34 +352,69 @@ fn retry_state(
          used_minutes = MAX(used_minutes, excluded.used_minutes),
          used_cost_usd = MAX(used_cost_usd, excluded.used_cost_usd)",
         params![task, turns, minutes, cost],
-    ).map_err(|e| format!("Save retry budget: {e}"))?;
+    )
+    .map_err(|e| format!("Save retry budget: {e}"))?;
     conn.query_row(
         "SELECT attempt, used_turns, used_minutes, used_cost_usd, next_at_ms, done
          FROM runner_retries WHERE task_id = ?1",
         [task],
-        |r| Ok(RetryState {
-            attempt: r.get(0)?, turns: r.get(1)?, minutes: r.get(2)?,
-            cost: r.get(3)?, next_at: r.get(4)?, done: r.get(5)?,
-        }),
-    ).map_err(|e| format!("Read retry state: {e}"))
+        |r| {
+            Ok(RetryState {
+                attempt: r.get(0)?,
+                turns: r.get(1)?,
+                minutes: r.get(2)?,
+                cost: r.get(3)?,
+                next_at: r.get(4)?,
+                done: r.get(5)?,
+            })
+        },
+    )
+    .map_err(|e| format!("Read retry state: {e}"))
 }
 
-fn reserve_retry(conn: &Connection, task: &str, attempt: u32, now: i64, state: &RetryState) -> Result<bool, String> {
+fn reserve_retry(
+    conn: &Connection,
+    task: &str,
+    attempt: u32,
+    now: i64,
+    state: &RetryState,
+) -> Result<bool, String> {
     // A crashed attempt can be retried after the reservation expires.
     conn.execute(
         "UPDATE runner_retries SET attempt = ?2, next_at_ms = ?3
          WHERE task_id = ?1 AND attempt < ?2 AND next_at_ms <= ?4 AND done = 0
          AND used_turns = ?5 AND used_minutes = ?6 AND used_cost_usd = ?7",
-        params![task, attempt, now.saturating_add(300_000), now, state.turns, state.minutes, state.cost],
-    ).map(|n| n == 1).map_err(|e| format!("Reserve retry: {e}"))
+        params![
+            task,
+            attempt,
+            now.saturating_add(300_000),
+            now,
+            state.turns,
+            state.minutes,
+            state.cost
+        ],
+    )
+    .map(|n| n == 1)
+    .map_err(|e| format!("Reserve retry: {e}"))
 }
 
-fn finish_retry(conn: &Connection, task: &str, attempt: u32, done: bool, now: i64) -> Result<u64, String> {
-    let delay = if done { 0 } else { 1_000u64 << attempt.saturating_sub(1).min(5) };
+fn finish_retry(
+    conn: &Connection,
+    task: &str,
+    attempt: u32,
+    done: bool,
+    now: i64,
+) -> Result<u64, String> {
+    let delay = if done {
+        0
+    } else {
+        1_000u64 << attempt.saturating_sub(1).min(5)
+    };
     conn.execute(
         "UPDATE runner_retries SET next_at_ms = ?3, done = ?4 WHERE task_id = ?1 AND attempt = ?2",
         params![task, attempt, now.saturating_add(delay as i64), done],
-    ).map_err(|e| format!("Finish retry: {e}"))?;
+    )
+    .map_err(|e| format!("Finish retry: {e}"))?;
     Ok(delay)
 }
 
@@ -274,9 +422,12 @@ fn finish_retry(conn: &Connection, task: &str, attempt: u32, done: bool, now: i6
 #[serde(rename_all = "camelCase")]
 pub struct RunnerRetryStepResult {
     pub task_id: String,
-    pub status: String, // passed | retry | stopped
+    pub status: String, // passed | retry | stopped | backoff
     pub attempt: u32,
     pub max_attempts: u32,
+    /// Milliseconds the caller should wait before retrying when status is
+    /// "backoff" (0 otherwise).
+    pub retry_after_ms: u64,
     pub checkpoint: Option<CheckpointInfo>,
     pub verify_report: Option<VerifyReport>,
     pub reflections_used: usize,
@@ -306,34 +457,67 @@ pub fn runner_retry_step(
     used_cost_usd: f64,
     last_error: Option<String>,
 ) -> Result<RunnerRetryStepResult, String> {
-    let state = {
-        let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
-        retry_state(&conn, &task_id, used_turns, used_minutes, used_cost_usd)?
-    };
-    let now = crate::util::now_epoch_ms_i64();
-    let attempt = attempt.max(state.attempt);
-    if state.done || state.next_at > now {
-        let delay = state.next_at.saturating_sub(now).max(0) as u64;
-        let reason = if state.done { "Task already completed".to_string() }
-            else { format!("Retry pending for {delay} ms") };
-        let cap = max_attempts.unwrap_or(3).clamp(1, 5);
+    let _guard = RETRY_STEP_LOCK
+        .lock()
+        .map_err(|_| "Retry state lock poisoned")?;
+    let cap = max_attempts.unwrap_or(3).clamp(1, 5);
+    let state_path = retry_state_path()?;
+    let mut state_file = load_retry_state(&state_path)?;
+    let now_ms = now_unix_ms();
+    {
+        let task_state = state_file.tasks.entry(task_id.clone()).or_default();
+        // Budget high-water marks: a caller cannot under-report usage.
+        task_state.used_turns = task_state.used_turns.max(used_turns);
+        task_state.used_minutes = task_state.used_minutes.max(used_minutes);
+        task_state.used_cost_usd = task_state.used_cost_usd.max(used_cost_usd);
+    }
+    let prior_attempts = state_file
+        .tasks
+        .get(&task_id)
+        .map(|t| t.attempts)
+        .unwrap_or(0);
+    let last_attempt_at = state_file
+        .tasks
+        .get(&task_id)
+        .map(|t| t.last_attempt_at)
+        .unwrap_or(0);
+    let (current, remaining_ms) = gate_retry(attempt, prior_attempts, last_attempt_at, now_ms);
+    if remaining_ms > 0 {
+        // Still inside the exponential-backoff window; do not prepare an attempt.
+        let reason = format!(
+            "exponential backoff: retry in {}s",
+            remaining_ms.div_ceil(1000)
+        );
+        let handoff_packet =
+            build_retry_handoff_packet(current, cap, &reason, None, &[], Vec::new());
+        save_retry_state(&state_path, &state_file)?;
         return Ok(RunnerRetryStepResult {
-            task_id, status: if state.done { "stopped" } else { "retry" }.into(),
-            attempt, max_attempts: cap, checkpoint: None, verify_report: None,
-            reflections_used: 0, retry_after_ms: delay,
-            handoff_packet: build_retry_handoff_packet(attempt, cap, &reason, None, &[], vec![]),
+            task_id,
+            status: "backoff".to_string(),
+            attempt: current,
+            max_attempts: cap,
+            retry_after_ms: remaining_ms,
+            checkpoint: None,
+            verify_report: None,
+            reflections_used: 0,
             reason,
+            handoff_packet,
         });
     }
+    let (used_turns_hi, used_minutes_hi, used_cost_hi) = state_file
+        .tasks
+        .get(&task_id)
+        .map(|t| (t.used_turns, t.used_minutes, t.used_cost_usd))
+        .unwrap_or((0, 0.0, 0.0));
     let plan = runner_retry_plan(
         prompt.clone(),
         domain.clone(),
         agent_id.clone(),
-        attempt,
+        current,
         max_attempts,
-        state.turns,
-        state.minutes,
-        state.cost,
+        used_turns_hi,
+        used_minutes_hi,
+        used_cost_hi,
         last_error.clone(),
         repo_cwd.clone(),
         Some(false),
@@ -350,25 +534,22 @@ pub fn runner_retry_step(
                 "reason": plan.reason,
             }),
         );
+        if let Some(t) = state_file.tasks.get_mut(&task_id) {
+            t.attempts = t.attempts.max(current);
+        }
+        save_retry_state(&state_path, &state_file)?;
         return Ok(RunnerRetryStepResult {
             task_id,
             status: "stopped".to_string(),
             attempt: plan.attempt,
             max_attempts: plan.max_attempts,
+            retry_after_ms: 0,
             checkpoint: None,
             verify_report: None,
             reflections_used: plan.reflections.len(),
             reason: plan.reason,
-            retry_after_ms: 0,
             handoff_packet: plan.handoff_packet,
         });
-    }
-
-    {
-        let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
-        if !reserve_retry(&conn, &task_id, plan.attempt, crate::util::now_epoch_ms_i64(), &state)? {
-            return Err("Retry already reserved or waiting for backoff".into());
-        }
     }
 
     let checkpoint = if let Some(ref cwd) = repo_cwd {
@@ -414,18 +595,28 @@ pub fn runner_retry_step(
     let _ = crate::governor::record_breaker_internal(&agent_id, passed, None, None);
 
     let (status, severity, reason) = if passed {
-        ("passed".to_string(), "info", "verification passed on retry".to_string())
+        (
+            "passed".to_string(),
+            "info",
+            "verification passed on retry".to_string(),
+        )
     } else if plan.attempt >= plan.max_attempts {
         (
             "stopped".to_string(),
             "critical",
-            format!("verification failed on final attempt ({}/{})", plan.attempt, plan.max_attempts),
+            format!(
+                "verification failed on final attempt ({}/{})",
+                plan.attempt, plan.max_attempts
+            ),
         )
     } else {
         (
             "retry".to_string(),
             "warn",
-            format!("verification failed; prepared retry packet with {} reflection(s)", plan.reflections.len()),
+            format!(
+                "verification failed; prepared retry packet with {} reflection(s)",
+                plan.reflections.len()
+            ),
         )
     };
 
@@ -454,25 +645,29 @@ pub fn runner_retry_step(
         }),
     );
 
-    let retry_after_ms = {
-        let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
-        finish_retry(&conn, &task_id, plan.attempt, status != "retry", crate::util::now_epoch_ms_i64())?
-    };
-    let reason = if retry_after_ms > 0 {
-        format!("{reason}; retry after {retry_after_ms} ms")
-    } else {
-        reason
-    };
+    if passed {
+        if let Some(t) = state_file.tasks.get_mut(&task_id) {
+            t.attempts = 0;
+            t.last_error = None;
+            t.last_attempt_at = 0;
+        }
+    } else if let Some(t) = state_file.tasks.get_mut(&task_id) {
+        t.attempts = plan.attempt.max(current);
+        t.last_error =
+            Some(cap_error_text(last_error.as_deref()).unwrap_or_else(|| plan.reason.clone()));
+        t.last_attempt_at = now_unix_ms();
+    }
+    save_retry_state(&state_path, &state_file)?;
     Ok(RunnerRetryStepResult {
         task_id,
         status,
         attempt: plan.attempt,
         max_attempts: plan.max_attempts,
+        retry_after_ms: 0,
         checkpoint,
         verify_report,
         reflections_used: plan.reflections.len(),
         reason,
-        retry_after_ms,
         handoff_packet: plan.handoff_packet,
     })
 }
@@ -488,7 +683,10 @@ pub fn runner_start_task(
     patterns: Vec<String>,
     label: Option<String>,
 ) -> Result<RunnerStartResult, String> {
-    let checkpoint = checkpoint_save(label.or_else(|| Some(format!("pre-{task_id}"))), Some(repo_cwd.clone()))?;
+    let checkpoint = checkpoint_save(
+        label.or_else(|| Some(format!("pre-{task_id}"))),
+        Some(repo_cwd.clone()),
+    )?;
     let worktree = harness_worktree_create(task_id.clone(), Some(repo_cwd))?;
     let leases = harness_lease_claim(lock, task_id.clone(), agent_id.clone(), patterns)?;
     crate::audit::record_event(
@@ -646,6 +844,7 @@ mod tests {
             status: "retry".to_string(),
             attempt: 1,
             max_attempts: 3,
+            retry_after_ms: 0,
             checkpoint: None,
             verify_report: None,
             reflections_used: 2,
@@ -657,6 +856,7 @@ mod tests {
         assert_eq!(v["taskId"], "t-9");
         assert_eq!(v["reflectionsUsed"], 2);
         assert_eq!(v["maxAttempts"], 3);
+        assert_eq!(v["retryAfterMs"], 0);
     }
 
     #[test]
@@ -675,8 +875,16 @@ mod tests {
         {
             let conn = store.0.lock().unwrap();
             let state = retry_state(&conn, "task", 1, 1.0, 0.5).unwrap();
-            assert_eq!((state.attempt, state.turns, state.minutes, state.cost, state.next_at),
-                (1, 3, 2.0, 1.5, 3000));
+            assert_eq!(
+                (
+                    state.attempt,
+                    state.turns,
+                    state.minutes,
+                    state.cost,
+                    state.next_at
+                ),
+                (1, 3, 2.0, 1.5, 3000)
+            );
             assert!(!reserve_retry(&conn, "task", 2, 2999, &state).unwrap());
             assert!(reserve_retry(&conn, "task", 2, 3000, &state).unwrap());
             assert_eq!(finish_retry(&conn, "task", 2, false, 4000).unwrap(), 2000);
@@ -703,5 +911,74 @@ mod tests {
             evaluate_retry_stop("ok-agent", 1, 3, true, "ok", &open),
             None
         );
+    }
+
+    #[test]
+    fn backoff_delay_is_exponential_and_capped() {
+        assert_eq!(backoff_delay_ms(0), 0);
+        assert_eq!(backoff_delay_ms(1), 1_000);
+        assert_eq!(backoff_delay_ms(2), 2_000);
+        assert_eq!(backoff_delay_ms(3), 4_000);
+        assert_eq!(backoff_delay_ms(4), 8_000);
+        assert_eq!(backoff_delay_ms(10), 60_000);
+        assert_eq!(backoff_delay_ms(1_000), 60_000);
+    }
+
+    #[test]
+    fn remaining_backoff_counts_down_with_elapsed_time() {
+        let now = 10_000_000;
+        assert_eq!(remaining_backoff_ms(0, now, now), 0);
+        assert_eq!(remaining_backoff_ms(1, now - 100, now), 900);
+        assert_eq!(remaining_backoff_ms(1, now - 5_000, now), 0);
+        assert_eq!(remaining_backoff_ms(3, now - 1_000, now), 3_000);
+    }
+
+    #[test]
+    fn gate_retry_uses_persisted_floor_and_backoff() {
+        let now = 10_000_000;
+        assert_eq!(gate_retry(0, 0, 0, now), (0, 0));
+        // Caller resets to 0 but the floor is 3: never plan below 3.
+        assert_eq!(gate_retry(0, 3, now - 10_000, now), (3, 0));
+        // Inside the 1s backoff window for attempt 1.
+        assert_eq!(gate_retry(1, 1, now - 100, now), (1, 900));
+        // Window elapsed.
+        assert_eq!(gate_retry(1, 1, now - 5_000, now), (1, 0));
+        // Caller ahead of the floor still waits for the saved failure.
+        assert_eq!(gate_retry(5, 2, now, now), (5, 2_000));
+    }
+
+    #[test]
+    fn retry_state_roundtrips_and_rejects_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!("kova-runner-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("runner_retry.json");
+
+        let mut file = RetryStateFile::default();
+        file.tasks.insert(
+            "t1".to_string(),
+            TaskRetryState {
+                attempts: 2,
+                last_attempt_at: 5,
+                last_error: Some("boom".to_string()),
+                used_turns: 7,
+                used_minutes: 1.5,
+                used_cost_usd: 0.25,
+            },
+        );
+        save_retry_state(&path, &file).unwrap();
+        let loaded = load_retry_state(&path).unwrap();
+        assert_eq!(loaded.tasks["t1"].attempts, 2);
+        assert_eq!(loaded.tasks["t1"].used_cost_usd, 0.25);
+        assert_eq!(loaded.tasks["t1"].last_error.as_deref(), Some("boom"));
+
+        // Missing file loads empty rather than failing.
+        let missing = dir.join("missing.json");
+        assert!(load_retry_state(&missing).unwrap().tasks.is_empty());
+
+        // Corrupt state fails closed instead of silently resetting the counter.
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(load_retry_state(&path).is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

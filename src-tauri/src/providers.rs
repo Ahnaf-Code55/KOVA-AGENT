@@ -11,7 +11,7 @@
 //! - CLI binary names disallow paths and shell metacharacters.
 
 use crate::secrets::{present_secret_names, read_secret_internal, write_secret_internal, SecretVaultLock};
-use crate::util::{hive_root, read_json_capped, write_json_atomic};
+use crate::util::{hive_root, read_json_capped, write_json_atomic, no_window};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1213,7 +1213,7 @@ fn fetch_models_for_provider(cfg: &ProviderConfig, secret: Option<&str>) -> Resu
     }
     cfg_txt.push_str(&format!("url = \"{}\"\n", escape_curl_cfg_val(&url)?));
 
-    let mut child = Command::new("curl")
+    let mut child = no_window(Command::new("curl"))
         .args(["--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -45,6 +45,77 @@ export function childrenOf(id: number, all: readonly SnowBall[]): SnowBall[] {
   return all.filter(b => b.parentId === id);
 }
 
+export interface Bounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+const ARM_FACTOR = 1.65;
+const HAT_PAD = 6;
+
+/** Every ball that descends (directly or transitively) from `rootId`. */
+export function stackMembers(rootId: number, all: readonly SnowBall[]): SnowBall[] {
+  const members = new Set<number>([rootId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const b of all) {
+      if (b.parentId !== null && members.has(b.parentId) && !members.has(b.id)) {
+        members.add(b.id);
+        changed = true;
+      }
+    }
+  }
+  return all.filter(b => members.has(b.id));
+}
+
+/**
+ * Visual bounds of a full stack: every ball plus its twig arms, and the
+ * top-hat crown above the head. The head is the deepest ball (no children
+ * inside the stack). Used so a finished snowman never spills past the canvas.
+ */
+export function stackBounds(
+  rootId: number,
+  all: readonly SnowBall[],
+  width: number,
+  canvasHeight: number,
+): Bounds {
+  const members = stackMembers(rootId, all);
+  const childIds = new Set(members.filter(b => b.parentId !== null).map(b => b.parentId));
+  const head = members.find(b => !childIds.has(b.id)) ?? members[0];
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const b of members) {
+    const horiz = b.r * ARM_FACTOR;
+    minX = Math.min(minX, b.x - horiz);
+    maxX = Math.max(maxX, b.x + horiz);
+    minY = Math.min(minY, b.y - b.r);
+    maxY = Math.max(maxY, b.y + b.r);
+  }
+  if (head) {
+    const crownH = Math.max(7, head.r * 0.72);
+    const brimY = head.y - head.r * 0.86;
+    minY = Math.min(minY, brimY - crownH - HAT_PAD);
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+/** True when the finished stack (balls + arms + hat) fits the canvas. */
+export function stackFits(
+  rootId: number,
+  all: readonly SnowBall[],
+  width: number,
+  canvasHeight: number,
+): boolean {
+  const b = stackBounds(rootId, all, width, canvasHeight);
+  return b.minX >= 0 && b.maxX <= width && b.minY >= 0 && b.maxY <= canvasHeight;
+}
+
 /**
  * Returns the top-most stack target ball that `dragged` can snap onto, if close enough.
  */
@@ -52,6 +123,7 @@ export function findStackTarget(
   dragged: SnowBall,
   all: readonly SnowBall[],
   canvasHeight: number,
+  width = Infinity,
 ): SnowBall | null {
   let best: SnowBall | null = null;
   let bestDist = Infinity;
@@ -65,8 +137,23 @@ export function findStackTarget(
     const snapX = (candidate.r + dragged.r) * 0.78;
     const dy = dragged.y - candidate.y;
     if (dx <= snapX && dy <= candidate.r * 0.8 && dy >= -(candidate.r + dragged.r + 36)) {
+      // Simulate the landing and reject it if the full stack (arms + hat)
+      // would spill outside the canvas.
+      const probe = all.filter(b => b.id !== dragged.id).concat({
+        ...dragged, parentId: candidate.id, x: candidate.x,
+        y: candidate.y - candidate.r - dragged.r * 0.72,
+      });
+      let root = candidate;
+      const seen = new Set<number>();
+      while (root.parentId !== null && !seen.has(root.id)) {
+        seen.add(root.id);
+        const parent = all.find(b => b.id === root.parentId);
+        if (!parent) break;
+        root = parent;
+      }
+      if (width !== Infinity && !stackFits(root.id, probe, width, canvasHeight)) continue;
       const dist = dx + Math.abs(dragged.y - (candidate.y - candidate.r - dragged.r * 0.72));
-      if (dist < bestDist && candidate.y - candidate.r - dragged.r * 1.4 > -canvasHeight) {
+      if (dist < bestDist) {
         bestDist = dist;
         best = candidate;
       }

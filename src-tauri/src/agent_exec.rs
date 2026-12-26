@@ -22,7 +22,7 @@ use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, Harness
 use crate::providers::{default_providers, lookup_provider_base_url, validate_base_url};
 use crate::router::{estimate_cost_usd, load_router_config_internal, record_route_outcome_internal, RouteEntry};
 use crate::secrets::read_secret_internal;
-use crate::util::PrivateTempBody;
+use crate::util::{PrivateTempBody, no_window};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -767,7 +767,7 @@ fn start_direct_api_run(
     let body_file = PrivateTempBody::write(plan.body.as_bytes())?;
     let body_arg = body_file.curl_arg();
 
-    let mut child = Command::new("curl")
+    let mut child = no_window(Command::new("curl"))
         .args(["--config", "-", "--data-binary", &body_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -965,7 +965,7 @@ fn start_cli_run(
         resolve_trusted_repo_with_list(Some(repo_cwd.clone()), &trusted)?
     };
 
-    let mut child = Command::new(bin)
+    let mut child = no_window(Command::new(bin))
         .args(&args)
         .current_dir(&trusted_repo)
         .stdin(Stdio::null())

@@ -79,7 +79,7 @@ fn is_extension_connected(last_ext_poll_ms: Option<u64>, now_ms: u64) -> bool {
     matches!(last_ext_poll_ms, Some(last) if last > 0 && now_ms.saturating_sub(last) <= EXT_CONNECTED_TTL_MS)
 }
 
-fn extension_connected() -> bool {
+pub(crate) fn extension_connected() -> bool {
     let (mtx, _) = ext_bridge();
     let Ok(g) = mtx.lock() else {
         return false;
@@ -679,6 +679,8 @@ fn handle_request(
                 payload.secret_name,
                 payload.max_turns,
                 Some(permission_mode),
+                None,
+                None,
                 None,
                 None,
             ) {

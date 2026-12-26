@@ -1,10 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
 import { SplashFeather } from './components/SplashFeather';
-import { HomeSnow } from './components/HomeSnow';
-import { PromptSnowToy } from './components/PromptSnowToy';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -19,6 +17,7 @@ import Settings from './screens/Settings';
 import ContextExplorer from './screens/ContextExplorer';
 import Terminal from './screens/Terminal';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import './tokens.css';
 import './style.css';
@@ -53,6 +52,10 @@ import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
 import Extensions from './screens/Extensions';
 import Connectors from './screens/Connectors';
+
+const MeetingRoomView = React.memo(MeetingRoom);
+const TasksView = React.memo(Tasks);
+const AiTeamView = React.memo(AiTeam);
 
 type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
@@ -142,6 +145,11 @@ function App() {
     }
     setSection(next);
   }
+  const openTasksFromTeam = useCallback(() => {
+    setSidebarMode('workspace');
+    setLastWorkspaceSection('Tasks');
+    setSection('Tasks');
+  }, []);
   function switchSidebarMode(nextMode: SidebarMode) {
     setSidebarMode(nextMode);
     if (modeForSection(section) === nextMode) return;
@@ -391,6 +399,23 @@ function App() {
       mq.removeEventListener('change', onSchemeChange);
     };
   }, []);
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    let unsub: (() => void) | null = null;
+    void listen<{ url?: string }>('kova:browser-open', () => {
+      setWorkbenchOpen(true);
+      setWorkbenchView('browser');
+      setSection('KOVA Agent');
+    }).then(fn => {
+      if (!alive) fn();
+      else unsub = fn;
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [available]);
   useEffect(() => {
     if (section !== 'Workspace settings' && parseSettingsSectionFromHash(window.location.hash)) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -732,13 +757,13 @@ function App() {
       <div hidden={section !== 'Report'}>
         {section === 'Report' && <Report workspaceId={workspaceId} previewTasks={previewTasks} onNavigate={navigateSection} />}
       </div>
-      <div hidden={section !== 'Meetings'}><MeetingRoom key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
-      <div hidden={section !== 'Tasks'}><Tasks key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onPreviewTasksChange={setPreviewTasks} /></div>
-      <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => navigateSection('Tasks')} /></div>
+      <div hidden={section !== 'Meetings'}><MeetingRoomView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
+      <div hidden={section !== 'Tasks'}><TasksView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onPreviewTasksChange={setPreviewTasks} /></div>
+      <div hidden={section !== 'AI Team'}><AiTeamView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={openTasksFromTeam} /></div>
     </div>
-    {section==='KOVA Agent' && <main className="agent-home chat-home">
-      {capabilities.homeSnow && <HomeSnow dimmed={homeHasTurns} />}
-      <KovaStatusPanel
+    {/* Keep the chat runner mounted when switching views so active runs continue. */}
+    <main className="agent-home chat-home" hidden={section !== 'KOVA Agent'}>
+      {section === 'KOVA Agent' && <KovaStatusPanel
         workspace={workspace}
         draft={homeDraft}
         modelName={homeModel}
@@ -757,9 +782,9 @@ function App() {
         onToggleWorkbench={() => setWorkbenchOpen(prev => !prev)}
         onOpenSettings={() => navigateSection('Workspace settings')}
         onOpenExtensions={() => openSettingsSection('extensions')}
-      />
-      <KovaWorkbench
-        open={workbenchOpen}
+      />}
+      {section === 'KOVA Agent' && <KovaWorkbench
+        open={workbenchOpen && section === 'KOVA Agent'}
         widthMode={workbenchWidth}
         activeView={workbenchView}
         onSelectView={setWorkbenchView}
@@ -775,7 +800,7 @@ function App() {
         onUpdateKit={updateKit}
         onDeleteKit={deleteKit}
         capabilities={capabilities}
-      />
+      />}
       <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
@@ -816,8 +841,7 @@ function App() {
           }}
           onRevertPrompt={prompt => setHomeDraft(prompt)}
         />
-        {!homeHasTurns && capabilities.homeSnow && <PromptSnowToy />}
-        <HomeComposer
+        {section === 'KOVA Agent' && <HomeComposer
           draft={homeDraft}
           setDraft={setHomeDraft}
           onNavigate={navigateSection}
@@ -853,9 +877,9 @@ function App() {
           onCompactSession={() => setHomeCompactSignal(s => s + 1)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
-        />
+        />}
       </div>
-    </main>}
+    </main>
     {botEnabled && <FloatingAgent draft={homeDraft} setDraft={setHomeDraft} onNavigate={navigateSection} onHideBot={()=>changeBot(false)} onStartSession={msg => { navigateSection('KOVA Agent'); startChatSession(msg); }} onOpenRepos={() => openSettingsSection('repos')} />}
 
     </div>
