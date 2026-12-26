@@ -633,6 +633,79 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
     }
 }
 
+const GLOBAL_INSTRUCTION_FILES: &[&str] = &["SOUL.md", "USER.md", "MEMORY.md", "TOOLS.md"];
+const PROJECT_INSTRUCTION_FILES: &[&str] = &["KOVA.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+const MAX_INSTRUCTION_FILE_BYTES: usize = 2048;
+
+fn read_confined_md_file(base_dir: &Path, filename: &str, max_bytes: usize) -> Option<String> {
+    let Ok(canon_base) = fs::canonicalize(base_dir) else {
+        return None;
+    };
+    let candidate = canon_base.join(filename);
+    if !candidate.exists() {
+        return None;
+    }
+    let Ok(canon_file) = fs::canonicalize(&candidate) else {
+        return None;
+    };
+    if !canon_file.starts_with(&canon_base) || !canon_file.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&canon_file).ok()?;
+    let cleaned = raw.replace('\0', "").trim().to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cap_utf8(&cleaned, max_bytes))
+}
+
+/// Auto-loads global user `.md` files (`~/.kova/{SOUL,USER,MEMORY,TOOLS}.md`) and
+/// repo-local project instruction files (`{KOVA,AGENTS,CLAUDE,GEMINI}.md`).
+/// Project files are wrapped as untrusted external data so cloned repos cannot hijack instructions.
+pub(crate) fn load_instruction_md_context(
+    repo_root: &Path,
+    global_dir: Option<&Path>,
+    max_total_bytes: usize,
+) -> (Option<String>, Option<String>) {
+    let mut global_parts = Vec::new();
+    let mut global_used = 0usize;
+    let half_cap = max_total_bytes / 2;
+
+    if let Some(dir) = global_dir {
+        for name in GLOBAL_INSTRUCTION_FILES {
+            if global_used >= half_cap {
+                break;
+            }
+            let remaining = (half_cap - global_used).min(MAX_INSTRUCTION_FILE_BYTES);
+            if let Some(text) = read_confined_md_file(dir, name, remaining) {
+                let block = format!("# User instructions ({name})\n{text}");
+                global_used = global_used.saturating_add(block.len());
+                global_parts.push(block);
+            }
+        }
+    }
+
+    let mut project_parts = Vec::new();
+    let mut project_used = 0usize;
+    for name in PROJECT_INSTRUCTION_FILES {
+        if project_used >= max_total_bytes.saturating_sub(global_used) {
+            break;
+        }
+        let remaining = max_total_bytes
+            .saturating_sub(global_used + project_used)
+            .min(MAX_INSTRUCTION_FILE_BYTES);
+        if let Some(text) = read_confined_md_file(repo_root, name, remaining) {
+            let block = format!("# Project instructions ({name})\n{text}");
+            project_used = project_used.saturating_add(block.len());
+            project_parts.push(block);
+        }
+    }
+
+    let global_out = (!global_parts.is_empty()).then(|| global_parts.join("\n\n"));
+    let project_out = (!project_parts.is_empty()).then(|| project_parts.join("\n\n"));
+    (global_out, project_out)
+}
+
 pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static str {
     match tool_tier {
         ToolTier::None => {
@@ -4628,6 +4701,15 @@ pub(crate) fn start_engine_run_inner(
         }
     }
     if tool_tier != ToolTier::None {
+        let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
+        let (user_md, project_md) =
+            load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
+        if let Some(u) = user_md {
+            system_parts.push(u);
+        }
+        if let Some(p) = project_md {
+            system_parts.push(wrap_untrusted_external_data("project_instructions", &p));
+        }
         if let Ok(conn) = store_state.0.lock() {
             if let Some(mem) = recall_memories_context(&conn, &workspace_id, &prompt, 5, 1024) {
                 system_parts.push(mem);
@@ -5618,6 +5700,32 @@ mod tests {
         assert!(p_full.len() < 1300);
         assert!(p_lean.contains("read files before editing") && !p_lean.contains("web_search"));
         assert!(p_full.contains("web_search") && p_full.contains("Current UTC time"));
+
+        // Verify global (~/.kova) + project (.md) auto-loading and symlink escape rejection.
+        let base = std::env::temp_dir().join(format!("kova-md-ctx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let global_dir = base.join("global");
+        let repo_dir = base.join("repo");
+        fs::create_dir_all(&global_dir).unwrap();
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::write(global_dir.join("SOUL.md"), "Be direct.").unwrap();
+        fs::write(global_dir.join("USER.md"), "Timezone UTC+8.").unwrap();
+        fs::write(repo_dir.join("KOVA.md"), "Use cargo clippy.").unwrap();
+        fs::write(repo_dir.join("AGENTS.md"), "Keep edits minimal.").unwrap();
+        #[cfg(unix)]
+        {
+            let secret = base.join("outside.md");
+            fs::write(&secret, "TOP_SECRET").unwrap();
+            let _ = std::os::unix::fs::symlink(&secret, repo_dir.join("CLAUDE.md"));
+        }
+        let (u_md, p_md) = load_instruction_md_context(&repo_dir, Some(&global_dir), 4096);
+        let u_md = u_md.unwrap();
+        let p_md = p_md.unwrap();
+        assert!(u_md.contains("SOUL.md") && u_md.contains("Be direct."));
+        assert!(u_md.contains("USER.md") && u_md.contains("Timezone UTC+8."));
+        assert!(p_md.contains("KOVA.md") && p_md.contains("AGENTS.md"));
+        assert!(!p_md.contains("TOP_SECRET"));
+        let _ = fs::remove_dir_all(&base);
 
         assert!(validate_public_web_url("https://oqviangroup.com/").is_ok());
         assert!(validate_public_web_url("http://127.0.0.1:5173").is_err());
