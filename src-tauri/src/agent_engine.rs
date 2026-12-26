@@ -2821,7 +2821,7 @@ fn check_finish_reason(
                 return Err("Model response truncated at token limit while emitting tool call arguments.".into());
             }
             if upper == "LENGTH" && !has_output {
-                return Err("Model response hit token limit before producing output.".into());
+                return Err("Model spent its entire output token limit (32768) thinking before replying. Try lowering Effort, switching models, or splitting the task into smaller steps.".into());
             }
         }
     }
@@ -3441,7 +3441,7 @@ fn dispatch_turn_http(
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
             let mut payload = json!({
                 "model": model,
-                "max_tokens": 16384,
+                "max_tokens": 32768,
                 "stream": true,
                 "system": system_prompt,
                 "messages": messages
@@ -3464,7 +3464,7 @@ fn dispatch_turn_http(
             full_msgs.extend_from_slice(messages);
             let mut payload = json!({
                 "model": model,
-                "max_tokens": 16384,
+                "max_tokens": 32768,
                 "stream": true,
                 "messages": full_msgs
             });
