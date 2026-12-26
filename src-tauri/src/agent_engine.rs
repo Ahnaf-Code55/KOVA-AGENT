@@ -55,10 +55,10 @@ const MAX_SEARCH_MATCHES: usize = 50;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
 const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
 const HTTP_TURN_TIMEOUT_SECS: u64 = 90;
-const MAX_IDENTICAL_TOOL_CALLS: usize = 5;
-const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 6;
-const MAX_TOOL_CALLS_PER_TURN: usize = 16;
-const MAX_RUN_TOTAL_TOKENS: u64 = 250_000;
+const MAX_IDENTICAL_TOOL_CALLS: usize = 10;
+const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 10;
+const MAX_TOOL_CALLS_PER_TURN: usize = 64;
+const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000;
 const MAX_MESSAGES_CONTEXT_BYTES: usize = 256 * 1024;
 const MAX_STREAM_TEXT_BYTES: usize = 512 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 64 * 1024;
@@ -6024,7 +6024,7 @@ mod tests {
         assert!(fail_err.contains(&format!("failed {MAX_CONSECUTIVE_TOOL_FAILURES} consecutive times")), "got: {fail_err}");
 
         // Tool calls per turn capped at 16
-        let many_calls: Vec<ToolCall> = (0..17)
+        let many_calls: Vec<ToolCall> = (0..(MAX_TOOL_CALLS_PER_TURN + 1))
             .map(|i| ToolCall { id: format!("m{i}"), name: "list_dir".into(), args: json!({ "path": "." }) })
             .collect();
         let cap_err = run_agent_loop(
@@ -6040,7 +6040,7 @@ mod tests {
             |_, _, _, _, _| {},
         )
         .unwrap_err();
-        assert!(cap_err.contains("17 tool calls"), "got: {cap_err}");
+        assert!(cap_err.contains(&format!("{} tool calls", MAX_TOOL_CALLS_PER_TURN + 1)), "got: {cap_err}");
 
         // Mid-turn cancel check skips remaining calls
         let cancel_mid = AtomicBool::new(false);
