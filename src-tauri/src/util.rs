@@ -27,7 +27,7 @@ pub fn no_window(command: std::process::Command) -> std::process::Command {
 }
 
 #[cfg(windows)]
-pub fn no_window(command: std::process::Command) -> std::process::Command {
+pub fn no_window(mut command: std::process::Command) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     command.creation_flags(0x0800_0000);
     command
