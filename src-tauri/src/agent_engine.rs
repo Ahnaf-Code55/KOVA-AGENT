@@ -429,6 +429,9 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "chrome", "chromium", "browser", "open tab", "active tab", "click ", "fill ", "scroll",
     ];
     let wants_full = FULL_KEYWORDS.iter().any(|kw| lower.contains(kw))
+        || ["@git", "@browser", "@web", "@docs", "@mcp", "@skill", "@plugin", "@terminal", "@computer", "@tasks", "@kits"]
+            .iter()
+            .any(|m| lower.contains(m))
         || (mode == "on_demand" && (lower.contains('@') || lower.contains('/')));
     if wants_full {
         return ToolTier::Full;
@@ -3314,6 +3317,11 @@ mod tests {
         assert_eq!(select_tool_tier("check git diff and run search", Some("auto")), ToolTier::Full);
         assert_eq!(select_tool_tier("pull the latest OpenCode changelog", Some("auto")), ToolTier::Full);
         assert_eq!(select_tool_tier("hi", Some("always")), ToolTier::Full);
+        assert_eq!(select_tool_tier("@git status", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("@browser summarize", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("@web rust news", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("@mcp:github list PRs", Some("auto")), ToolTier::Full);
+        assert_eq!(select_tool_tier("@docs check README", Some("auto")), ToolTier::Full);
 
         let none_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::None);
         let lean_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Lean);

@@ -17,6 +17,7 @@ import {
   UserGroupIcon,
 } from '@hugeicons/core-free-icons';
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
+import { expandAtMentions, splitSlashCommand } from './promptTokens';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
 import type { CapabilitiesState } from './capabilities';
@@ -581,29 +582,42 @@ export default function HomeComposer({
     });
   }
 
-  function send(text: string, attachments: string[], modelKey?: string, effort?: string) {
-    const target = SLASH_MAP.get(text.trim().toLowerCase());
-    if (target && !attachments.length) {
-      setDraft('');
-      setNotice('');
-      if (target.kind === 'nav') {
-        onNavigate(target.page);
-      } else if (target.kind === 'workbench') {
-        onOpenWorkbench?.(target.tab);
-      } else if (target.id === 'hidebot') {
-        onHideBot?.();
-      } else if (target.id === 'new') {
-        onNewSession?.();
-      } else if (target.id === 'clear') {
-        onClearSession?.();
-      } else if (target.id === 'help') {
-        onOpenShortcuts?.();
-      } else if (target.id === 'search') {
-        onOpenPalette?.();
-      }
-      return true;
+  function executeSlashCommand(cmdName: string): boolean {
+    const target = SLASH_MAP.get(cmdName.trim().toLowerCase());
+    if (!target) return false;
+    setNotice('');
+    if (target.kind === 'nav') {
+      onNavigate(target.page);
+    } else if (target.kind === 'workbench') {
+      onOpenWorkbench?.(target.tab);
+    } else if (target.id === 'hidebot') {
+      onHideBot?.();
+    } else if (target.id === 'new') {
+      onNewSession?.();
+    } else if (target.id === 'clear') {
+      onClearSession?.();
+    } else if (target.id === 'help') {
+      onOpenShortcuts?.();
+    } else if (target.id === 'search') {
+      onOpenPalette?.();
     }
-    const message = [text, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
+    return true;
+  }
+
+  function send(text: string, attachments: string[], modelKey?: string, effort?: string) {
+    const parsedSlash = splitSlashCommand(text);
+    if (parsedSlash && !attachments.length && SLASH_MAP.has(parsedSlash.cmd)) {
+      executeSlashCommand(parsedSlash.cmd);
+      if (!parsedSlash.rest) {
+        setDraft('');
+        return true;
+      }
+      // If user supplied follow-up text (e.g. `/browser check this site`), open the target
+      // and continue sending the remaining prompt cleanly.
+      text = parsedSlash.rest;
+    }
+    const expanded = expandAtMentions(text);
+    const message = [expanded, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
     const maxBytes = onStartSession ? MAX_AGENT_PROMPT_BYTES : RELAY_MAX_BODY;
     if (message.length > maxBytes) {
       setNotice(`The message and attachments exceed the ${Math.round(maxBytes / 1024)} KB limit. Remove a file or shorten the draft.`);
@@ -634,6 +648,7 @@ export default function HomeComposer({
       sources={sources} commands={visibleCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling || externalBusy}
       onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
+      onCommandSelect={cmd => executeSlashCommand(cmd.name)}
       onStop={() => {
         if (running || cancelling) void cancelRun();
         else onExternalStop?.();

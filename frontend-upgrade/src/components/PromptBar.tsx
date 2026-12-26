@@ -29,6 +29,7 @@ import {
   PlusSignIcon,
   Tick02Icon
 } from '@hugeicons/core-free-icons';
+import { parsePromptToken, type PromptToken } from '../promptTokens';
 import './PromptBar.css';
 
 export interface PromptBarSource {
@@ -77,6 +78,7 @@ export interface PromptBarProps {
   onEffortChange?: (effort: string) => void;
   busy?: boolean;
   onSend?: (text: string, detail: PromptBarSendDetail) => void | boolean;
+  onCommandSelect?: (command: PromptBarCommand) => boolean | void;
   onStop?: () => void;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
   onDictate?: () => string | void | Promise<string | void>;
@@ -106,8 +108,8 @@ type Row = {
   icon?: ReactNode | IconSvgElement;
   attach?: boolean;
 };
-type Token = { kind: 'at' | 'slash'; query: string; start: number };
-type Latest = Pick<PromptBarProps, 'onSend' | 'onStop' | 'onAttach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
+type Token = PromptToken;
+type Latest = Pick<PromptBarProps, 'onSend' | 'onCommandSelect' | 'onStop' | 'onAttach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
 
 interface SendGlyphProps {
   busy: boolean;
@@ -157,12 +159,6 @@ const pathAt = (a: number[], b: number[], t: number) => {
     d += `${i ? 'L' : 'M'}${mix(a[i], b[i], t).toFixed(2)} ${mix(a[i + 1], b[i + 1], t).toFixed(2)}`;
   }
   return `${d}Z`;
-};
-
-const parseToken = (draft: string): Token | null => {
-  const m = /(^|\s)([@/])([\w-]*)$/.exec(draft);
-  if (!m) return null;
-  return { kind: m[2] === '@' ? 'at' : 'slash', query: m[3].toLowerCase(), start: m.index + m[1].length };
 };
 
 const renderIcon = (icon: ReactNode | IconSvgElement, size: number) =>
@@ -271,6 +267,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onEffortChange,
   busy = false,
   onSend,
+  onCommandSelect,
   onStop,
   onAttach,
   onDictate,
@@ -298,7 +295,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const lastOpen = useRef<string | null>(null);
   const dictation = useRef(0);
   const latest = useRef<Latest>({});
-  latest.current = { onSend, onStop, onAttach, onDictate, onModelChange, onEffortChange };
+  latest.current = { onSend, onCommandSelect, onStop, onAttach, onDictate, onModelChange, onEffortChange };
 
   const [localDraft, setLocalDraft] = useState('');
   const draft = value ?? localDraft;
@@ -327,6 +324,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     return i >= 0 ? i : Math.max(0, Math.floor((efforts.length - 1) / 2));
   });
   const [dismissed, setDismissed] = useState(false);
+  const [caret, setCaret] = useState<number | null>(null);
   const [active, setActive] = useState(0);
   const [listening, setListening] = useState(false);
   const [pressed, setPressed] = useState(false);
@@ -356,7 +354,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   const model = models.find(m => m.key === modelKey) ?? models[0];
   const menuId = useId();
-  const token = dismissed || modelOpen || effortOpen ? null : parseToken(draft);
+  const token = dismissed || modelOpen || effortOpen ? null : parsePromptToken(draft, caret);
   const open = plusOpen
     ? 'at'
     : (token?.kind ?? (modelOpen ? 'model' : effortOpen && efforts.length ? 'effort' : null));
@@ -442,6 +440,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
     const glow = glowRef.current;
     if (!glow || !open) return;
+    rowRefs.current.length = list.length;
     const row = rowRefs.current[cursor];
     if (!row) {
       glow.style.opacity = '0';
@@ -613,7 +612,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
   };
 
-  const pick = (row: Row) => {
+  const pick = (row: Row, autocompleteOnly = false) => {
     if (open === 'model') {
       setModelKey(row.key);
       setModelOpen(false);
@@ -630,18 +629,34 @@ const PromptBar: React.FC<PromptBarProps> = ({
       return;
     }
     const head = token ? draft.slice(0, token.start) : draft;
+    const tail = token ? draft.slice(token.end) : '';
+    if (open === 'slash' && !autocompleteOnly && latest.current.onCommandSelect?.(row)) {
+      const cleaned = `${head}${tail}`.replace(/\s{2,}/g, ' ').trim();
+      setDraft(cleaned);
+      setCaret(null);
+      setPlusOpen(false);
+      setDismissed(true);
+      triggerPulse();
+      focusInput();
+      return;
+    }
     if (row.attach) {
-      setDraft(head);
+      setDraft(`${head}${tail}`);
+      setCaret(head.length);
       Promise.resolve(latest.current.onAttach?.()).then(files => {
         if (!files) return;
         setAttachments(a => [...a, ...(Array.isArray(files) ? files : [files])]);
         triggerPulse();
       });
     } else if (open === 'at') {
-      setDraft(`${head}@${row.name} `);
+      const inserted = `@${row.name} `;
+      setDraft(`${head}${inserted}${tail}`);
+      setCaret(head.length + inserted.length);
       triggerPulse();
     } else {
-      setDraft(`${head}${row.name} `);
+      const inserted = `${row.name} `;
+      setDraft(`${head}${inserted}${tail}`);
+      setCaret(head.length + inserted.length);
       triggerPulse();
     }
     setPlusOpen(false);
@@ -699,7 +714,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       }
       if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) {
         e.preventDefault();
-        pick(list[cursor]);
+        pick(list[cursor], e.key === 'Tab');
         return;
       }
     }
@@ -962,12 +977,15 @@ const PromptBar: React.FC<PromptBarProps> = ({
           aria-activedescendant={open && list.length ? `${menuId}-${cursor}` : undefined}
           onChange={e => {
             setDraft(e.target.value);
+            setCaret(e.target.selectionStart);
             if (maxed && !reduce && sparkBoost > 0) charge.current = Math.min(1, charge.current + 0.38 * sparkBoost);
             triggerPulse();
             setDismissed(false);
             closeMenus();
             setActive(0);
           }}
+          onClick={e => setCaret(e.currentTarget.selectionStart)}
+          onKeyUp={e => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
         />
 
