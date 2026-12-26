@@ -36,6 +36,7 @@ import FloatingAgent from './FloatingAgent';
 import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
+import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
 import { loadChatSessions, prependChatSession, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
 import { deleteSessionTurns, pruneOrphanedSessionTurns } from './sessionTurns';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
@@ -160,10 +161,15 @@ function App() {
   const [homeStopSignal,setHomeStopSignal] = useState(0);
   const [homeCompactSignal,setHomeCompactSignal] = useState(0);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
-  const [homeModel,setHomeModel] = useState('OpenRouter API · Claude Sonnet 4');
-  const [homeProviderId,setHomeProviderId] = useState('claude-sub');
-  const [homeEngineProviderId,setHomeEngineProviderId] = useState('openrouter-api');
-  const [homeEngineModel,setHomeEngineModel] = useState('anthropic/claude-sonnet-4');
+  const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? DEFAULT_LAST_MODEL);
+  const [homeModel,setHomeModel] = useState(() => savedModel.label);
+  const [homeProviderId,setHomeProviderId] = useState<string>(() => savedModel.cliProviderId ?? 'claude-sub');
+  const [homeEngineProviderId,setHomeEngineProviderId] = useState(() => savedModel.engineProviderId);
+  const [homeEngineModel,setHomeEngineModel] = useState(() => savedModel.engineModel);
+  function persistLastModel(next: LastModelSelection) {
+    setSavedModel(next);
+    saveLastModel(next);
+  }
   const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>('engine');
   const [homePermissionMode,setHomePermissionMode] = useState<'manual'|'ask'|'accept_edits'|'bypass'>('ask');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
@@ -269,12 +275,16 @@ function App() {
     return () => { active = false; };
   }, [available, workspaceId]);
   function startChatSession(message: string) {
-    const added = prependChatSession(chatSessions, message);
-    if (!added) return;
-    setChatSessions(added.sessions);
-    setActiveSessionId(added.created.id);
-    saveChatSessions(sessionScope, added.sessions);
-    pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
+    if (!message.trim()) return;
+    const hasActive = Boolean(activeSessionId && chatSessions.some(s => s.id === activeSessionId));
+    if (!hasActive) {
+      const added = prependChatSession(chatSessions, message);
+      if (!added) return;
+      setChatSessions(added.sessions);
+      setActiveSessionId(added.created.id);
+      saveChatSessions(sessionScope, added.sessions);
+      pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
+    }
     setHomeRunPrompt(message);
   }
   function openChatSession(item: ChatSessionItem) {
@@ -735,7 +745,12 @@ function App() {
         runMode={homeRunMode}
         cliProviderId={homeProviderId}
         onRunModeChange={setHomeRunMode}
-        onCliProviderChange={setHomeProviderId}
+        onCliProviderChange={id => {
+          setHomeProviderId(id);
+          if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(id)) {
+            persistLastModel({ ...savedModel, cliProviderId: id as CliProviderId });
+          }
+        }}
         tasks={previewTasks}
         workbenchOpen={workbenchOpen}
         workbenchWidth={workbenchWidth}
@@ -809,6 +824,9 @@ function App() {
           onHideBot={()=>changeBot(false)}
           onModelChange={setHomeModel}
           onProviderChange={setHomeProviderId}
+          defaultModelKey={savedModel.modelKey}
+          savedModel={savedModel}
+          onPersistModel={persistLastModel}
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
           onOpenRepos={() => openSettingsSection('repos')}

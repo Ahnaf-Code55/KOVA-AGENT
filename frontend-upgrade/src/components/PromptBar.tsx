@@ -309,6 +309,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
   };
   const [attachments, setAttachments] = useState<string[]>([]);
   const [modelKey, setModelKey] = useState(defaultModel);
+  useEffect(() => {
+    if (defaultModel) setModelKey(defaultModel);
+  }, [defaultModel]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');

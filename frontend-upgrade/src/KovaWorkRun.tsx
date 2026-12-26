@@ -1173,7 +1173,7 @@ export default function KovaWorkRun({
                               aria-expanded={stepsOpen}
                               onClick={() => setExpandedThinking(prev => ({ ...prev, [turn.id]: !prev[turn.id] }))}
                             >
-                              {stepsOpen ? '▾' : '▸'} {parsed.thinking ? 'Thought' : 'Steps'}
+                              {parsed.thinking ? 'Thought' : 'Steps'}
                               {turn.toolCalls && turn.toolCalls.length > 0 ? ` · ${turn.toolCalls.length} tool call${turn.toolCalls.length === 1 ? '' : 's'}` : ''}
                             </button>
                             {stepsOpen && (

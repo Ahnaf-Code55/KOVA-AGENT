@@ -19,6 +19,7 @@ import {
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, splitSlashCommand } from './promptTokens';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
+import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
 import type { CapabilitiesState } from './capabilities';
 import type { WorkbenchTab } from './workbenchLogic';
@@ -180,6 +181,9 @@ export default function HomeComposer({
   onModelChange,
   onProviderChange,
   onEngineSelect,
+  defaultModelKey,
+  savedModel,
+  onPersistModel,
   onEffortChange,
   permissionMode = 'ask',
   onPermissionModeChange,
@@ -203,6 +207,9 @@ export default function HomeComposer({
   onModelChange?: (name: string) => void;
   onProviderChange?: (id: string) => void;
   onEngineSelect?: (providerId: string, model: string, label: string) => void;
+  defaultModelKey?: string;
+  savedModel?: LastModelSelection;
+  onPersistModel?: (selection: LastModelSelection) => void;
   onEffortChange?: (effort: string) => void;
   permissionMode?: PermissionOptionId;
   onPermissionModeChange?: (mode: PermissionOptionId) => void;
@@ -230,6 +237,7 @@ export default function HomeComposer({
   draftRef.current = draft;
   const [notice, setNotice] = useState('');
   const [routes, setRoutes] = useState<AgentRunRoute[]>([]);
+  const [routesLoaded, setRoutesLoaded] = useState(!available);
   const [routeLoadError, setRouteLoadError] = useState('');
   const [run, setRun] = useState<AgentRunViewState | null>(null);
   const [runPrompt, setRunPrompt] = useState('');
@@ -328,13 +336,17 @@ export default function HomeComposer({
   const mergedCatalog = useMemo(() => {
     const out: PromptBarModel[] = [];
     const seen = new Set<string>();
-    for (const m of [...liveModels, ...ENGINE_CATALOG_MODELS]) {
+    const savedFallback: PromptBarModel[] =
+      savedModel && savedModel.modelKey.includes('::')
+        ? [{ key: savedModel.modelKey, name: savedModel.name, group: savedModel.group }]
+        : [];
+    for (const m of [...liveModels, ...ENGINE_CATALOG_MODELS, ...savedFallback]) {
       if (seen.has(m.key)) continue;
       seen.add(m.key);
       out.push(m);
     }
     return out;
-  }, [liveModels]);
+  }, [liveModels, savedModel]);
   const promptModels = [...mergedCatalog, ...directModels];
   const activeRunId = run && !run.done ? run.runId : null;
   const running = Boolean(run && !run.done);
@@ -445,12 +457,15 @@ export default function HomeComposer({
         } catch (reason) {
           setRoutes([]);
           setRouteLoadError(errorMessage(reason));
+        } finally {
+          setRoutesLoaded(true);
         }
       })
       .catch(reason => {
         if (!active) return;
         setRoutes([]);
         setRouteLoadError(errorMessage(reason));
+        setRoutesLoaded(true);
       });
     return () => { active = false; };
   }, [available]);
@@ -625,7 +640,28 @@ export default function HomeComposer({
     return true;
   }
 
-  function send(text: string, attachments: string[], modelKey?: string, effort?: string) {
+  function applyModelSelection(model: PromptBarModel) {
+    const fallback = savedModel ?? DEFAULT_LAST_MODEL;
+    const sep = model.key.indexOf('::');
+    const prov = sep > 0 ? PREVIEW_PROVIDERS.find(p => p.id === model.key.slice(0, sep)) : undefined;
+    const next = selectionFromPromptModel(model, fallback, prov?.label);
+    if (next) onPersistModel?.(next);
+    if (sep > 0) {
+      const provId = model.key.slice(0, sep);
+      const modelId = model.key.slice(sep + 2);
+      const label = next?.label ?? (prov ? `${prov.label} · ${model.name}` : model.name);
+      onEngineSelect?.(provId, modelId, label);
+      onModelChange?.(label);
+      return;
+    }
+    onModelChange?.(model.name);
+    if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(model.key)) {
+      onProviderChange?.(model.key);
+    }
+  }
+
+  function send(text: string, attachments: string[], model?: PromptBarModel, effort?: string) {
+    const modelKey = model?.key;
     const parsedSlash = splitSlashCommand(text);
     if (parsedSlash && !attachments.length && SLASH_MAP.has(parsedSlash.cmd)) {
       executeSlashCommand(parsedSlash.cmd);
@@ -643,6 +679,15 @@ export default function HomeComposer({
     if (new TextEncoder().encode(message).byteLength > maxBytes) {
       setNotice(`The message and attachments exceed the ${Math.round(maxBytes / 1024)} KB limit. Remove a file or shorten the draft.`);
       return false;
+    }
+    const savedKey = savedModel?.modelKey;
+    const routePending = Boolean(!routesLoaded && savedKey && !savedKey.includes('::'));
+    if (model && !(routePending && model.key !== savedKey)) {
+      const fallback = savedModel ?? DEFAULT_LAST_MODEL;
+      const sep = model.key.indexOf('::');
+      const prov = sep > 0 ? PREVIEW_PROVIDERS.find(p => p.id === model.key.slice(0, sep)) : undefined;
+      const next = selectionFromPromptModel(model, fallback, prov?.label);
+      if (next) onPersistModel?.(next);
     }
     const route = available ? enabledRoutes.find(candidate => candidate.id === modelKey) : undefined;
     if (route) {
@@ -668,9 +713,9 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     <PromptBar value={draft} onChange={setDraft} placeholder="How can I help you today?"
-      sources={sources} commands={visibleCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+      sources={sources} commands={visibleCommands} models={promptModels} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling || externalBusy}
-      onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
+      onSend={(text, detail) => send(text, detail.attachments, detail.model, detail.effort)}
       onCommandSelect={cmd => executeSlashCommand(cmd.name)}
       onStop={() => {
         if (running || cancelling) void cancelRun();
@@ -679,22 +724,7 @@ export default function HomeComposer({
       onAttach={attach}
       onDetach={name => { contents.current.delete(name); }}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
-      onModelChange={model => {
-        const sep = model.key.indexOf('::');
-        if (sep > 0) {
-          const provId = model.key.slice(0, sep);
-          const modelId = model.key.slice(sep + 2);
-          const prov = PREVIEW_PROVIDERS.find(p => p.id === provId);
-          const label = prov ? `${prov.label} · ${model.name}` : model.name;
-          onEngineSelect?.(provId, modelId, label);
-          onModelChange?.(label);
-          return;
-        }
-        onModelChange?.(model.name);
-        if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(model.key)) {
-          onProviderChange?.(model.key);
-        }
-      }}
+      onModelChange={applyModelSelection}
       onEffortChange={effort => onEffortChange?.(effort)}
       permissionControl={
         <div className="prompt-bar__perm-wrap" ref={permRef}>
