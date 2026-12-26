@@ -57,6 +57,7 @@ const MENTION_HINTS: ReadonlyArray<[RegExp, string]> = [
  * so both cloud and smaller/free models know which tools/sources to consult.
  */
 export function expandAtMentions(text: string): string {
+  if (text.includes('[Workspace context hints:')) return text;
   const hints: string[] = [];
   for (const [pattern, hint] of MENTION_HINTS) {
     if (pattern.test(text)) hints.push(hint);
@@ -74,4 +75,9 @@ export function expandAtMentions(text: string): string {
   if (hints.length === 0) return text;
   const unique = Array.from(new Set(hints));
   return `${text}\n\n[Workspace context hints: ${unique.join(' ')}]`;
+}
+
+/** Strips internal `[Workspace context hints: ...]` annotations before showing text in the chat bubble. */
+export function stripContextHints(text: string): string {
+  return text.replace(/(?:\r?\n){1,2}\[Workspace context hints:[\s\S]*?\]/g, '').trim();
 }

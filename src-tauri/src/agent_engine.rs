@@ -699,6 +699,49 @@ fn html_to_readable_text(raw: &str) -> String {
     lines.join("\n")
 }
 
+fn friendly_web_error(code: i32, stderr: &str) -> String {
+    if code == 28 {
+        return "Web request timed out.".into();
+    }
+    let trimmed = stderr.trim();
+    if code == 22 {
+        if let Some(status) = trimmed
+            .rsplit(':')
+            .next()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+        {
+            return match status {
+                401 | 403 => format!("Access denied by website (HTTP {status})."),
+                404 => "Page not found at that URL (HTTP 404).".into(),
+                429 => "Website rate-limited the request (HTTP 429).".into(),
+                500..=599 => format!("Website returned a server error (HTTP {status})."),
+                _ => format!("Website returned HTTP {status}."),
+            };
+        }
+    }
+    if trimmed.is_empty() {
+        format!("Web request failed (exit {code})")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn note_search_loop_brake(tool_name: &str, outcome: &mut ToolOutcome, consecutive_fails: &mut usize) {
+    if tool_name != "web_search" {
+        return;
+    }
+    if !outcome.ok || outcome.output.starts_with("No web results found") {
+        *consecutive_fails += 1;
+        if *consecutive_fails >= 2 {
+            outcome.output.push_str(
+                "\n[STOP: web_search returned no usable results repeatedly. Stop calling web_search now and tell the user clearly that live web search was blocked/empty unless Brave Search, Exa, or Tavily is connected in Connectors.]",
+            );
+        }
+    } else {
+        *consecutive_fails = 0;
+    }
+}
+
 fn run_web_fetch(raw_url: &str, render_js: bool) -> Result<String, String> {
     let url = validate_public_web_url(raw_url)?;
     if let Ok(parsed) = tauri::Url::parse(&url) {
@@ -747,7 +790,7 @@ fn run_web_fetch(raw_url: &str, render_js: bool) -> Result<String, String> {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let code = output.status.code().unwrap_or(-1);
-            return Err(friendly_http_error(code, stderr.trim()));
+            return Err(friendly_web_error(code, stderr.trim()));
         }
         String::from_utf8_lossy(&output.stdout).to_string()
     };
@@ -805,7 +848,7 @@ fn run_web_search(query: &str, limit: usize) -> Result<String, String> {
     let url = format!("https://html.duckduckgo.com/html/?q={}", percent_encode(query));
     let output = Command::new("curl")
         .args([
-            "-fsSL",
+            "-sSL",
             "--proto",
             "=https",
             "--max-time",
@@ -814,6 +857,8 @@ fn run_web_search(query: &str, limit: usize) -> Result<String, String> {
             "1048576",
             "-A",
             "Mozilla/5.0 (compatible; KovaWork/1.0)",
+            "-w",
+            "\n%{http_code}",
             &url,
         ])
         .output()
@@ -821,12 +866,23 @@ fn run_web_search(query: &str, limit: usize) -> Result<String, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let code = output.status.code().unwrap_or(-1);
-        return Err(friendly_http_error(code, stderr.trim()));
+        return Err(friendly_web_error(code, stderr.trim()));
     }
-    let html = String::from_utf8_lossy(&output.stdout);
-    let results = parse_ddg_results(&html, limit);
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let (html, http_code) = match raw.rfind('\n') {
+        Some(idx) => (&raw[..idx], raw[idx + 1..].trim().parse::<u16>().unwrap_or(0)),
+        None => (raw.as_ref(), 0),
+    };
+    if http_code != 200 {
+        return Err(format!(
+            "Live web search was rate-limited or challenged by the search provider (HTTP {http_code}). Stop retrying web_search; connect Brave Search, Exa, or Tavily in Connectors — or use web_fetch with a direct URL."
+        ));
+    }
+    let results = parse_ddg_results(html, limit);
     if results.is_empty() {
-        return Ok(format!("No web results found for \"{query}\"."));
+        return Ok(format!(
+            "No web results found for \"{query}\". If live search keeps returning no results, stop retrying and tell the user to connect Brave Search, Exa, or Tavily in Connectors."
+        ));
     }
     let mut lines = vec![format!("Web search results for \"{query}\":")];
     for (i, (title, link)) in results.iter().enumerate() {
@@ -1919,6 +1975,7 @@ fn should_trip_circuit_breaker(err: &str) -> bool {
         || lower.contains("circuit breaker is open")
         || lower.contains("budget exceeded")
         || lower.contains("not trusted")
+        || lower.contains("reached max turns")
     {
         return false;
     }
@@ -2255,6 +2312,7 @@ where
     let mut final_text = String::new();
     let mut total_in = 0u64;
     let mut total_out = 0u64;
+    let mut consecutive_search_fails: usize = 0;
 
     if let Some(st) = store {
         if let Ok(conn) = st.0.lock() {
@@ -2365,7 +2423,7 @@ where
                 messages.push(json!({ "role": "model", "parts": model_parts }));
                 let mut resp_parts = Vec::new();
                 for tc in &resp.tool_calls {
-                    let outcome = execute_gated_tool(
+                    let mut outcome = execute_gated_tool(
                         repo_root,
                         workspace_id,
                         session_id,
@@ -2375,6 +2433,7 @@ where
                         tc,
                         &mut approve,
                     );
+                    note_search_loop_brake(&tc.name, &mut outcome, &mut consecutive_search_fails);
                     resp_parts.push(json!({
                         "functionResponse": {
                             "name": tc.name,
@@ -2396,7 +2455,7 @@ where
                 messages.push(json!({ "role": "assistant", "content": blocks }));
                 let mut results = Vec::new();
                 for tc in &resp.tool_calls {
-                    let outcome = execute_gated_tool(
+                    let mut outcome = execute_gated_tool(
                         repo_root,
                         workspace_id,
                         session_id,
@@ -2406,6 +2465,7 @@ where
                         tc,
                         &mut approve,
                     );
+                    note_search_loop_brake(&tc.name, &mut outcome, &mut consecutive_search_fails);
                     results.push(json!({
                         "type": "tool_result",
                         "tool_use_id": tc.id,
@@ -2432,7 +2492,7 @@ where
                     "tool_calls": tc_json
                 }));
                 for tc in &resp.tool_calls {
-                    let outcome = execute_gated_tool(
+                    let mut outcome = execute_gated_tool(
                         repo_root,
                         workspace_id,
                         session_id,
@@ -2442,6 +2502,7 @@ where
                         tc,
                         &mut approve,
                     );
+                    note_search_loop_brake(&tc.name, &mut outcome, &mut consecutive_search_fails);
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": tc.id,
@@ -3350,6 +3411,9 @@ mod tests {
         assert!(!should_trip_circuit_breaker("Authentication failed (HTTP 401). Check your API key."));
         assert!(!should_trip_circuit_breaker("Authentication failed (HTTP 403). Check your API key."));
         assert!(!should_trip_circuit_breaker("Model or endpoint not found (HTTP 404)."));
+        assert!(!should_trip_circuit_breaker("Agent loop reached max turns (12) without final response"));
+        assert!(friendly_web_error(22, "curl: (22) The requested URL returned error: 404").contains("Page not found"));
+        assert!(!friendly_web_error(22, "curl: (22) The requested URL returned error: 404").contains("model"));
         assert!(should_trip_circuit_breaker("Rate limit reached (HTTP 429)."));
         assert!(should_trip_circuit_breaker("Provider is temporarily unavailable (HTTP 503)."));
         assert!(should_trip_circuit_breaker("Model turn timed out after 120s"));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { expandAtMentions, parsePromptToken, splitSlashCommand } from '../src/promptTokens.ts';
+import { expandAtMentions, parsePromptToken, splitSlashCommand, stripContextHints } from '../src/promptTokens.ts';
 
 test('parsePromptToken supports slash, @, colon IDs, and mid-string caret', () => {
   assert.deepEqual(parsePromptToken('/br'), { kind: 'slash', query: 'br', start: 0, end: 3 });
@@ -29,4 +29,6 @@ test('expandAtMentions adds concise routing hints for @ mentions without mutatin
   assert.match(mcp, /enabled MCP server 'github'/);
   const browser = expandAtMentions('@browser read this tab');
   assert.match(browser, /browser_tabs/);
+  assert.equal(expandAtMentions(browser), browser);
+  assert.equal(stripContextHints(`${browser}\n\n[Workspace context hints: dup]`), '@browser read this tab');
 });

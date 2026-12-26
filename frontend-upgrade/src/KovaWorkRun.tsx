@@ -9,6 +9,7 @@ import { MarkdownOutput } from './components/MarkdownOutput';
 import { KovaThinking } from './components/KovaThinking';
 import { extractThinkingAndText, suggestFollowUps } from './components/outputLogic';
 import { composeSystemPrompt, loadSystemPromptConfig } from './systemPrompt';
+import { stripContextHints } from './promptTokens';
 import { loadCapabilities } from './capabilities';
 import { loadSessionTurns, saveSessionTurns } from './sessionTurns';
 import kovaLogo from './assets/kova-logo.png';
@@ -876,11 +877,11 @@ export default function KovaWorkRun({
                     </div>
                   ) : (
                     <>
-                      <p className="kova-msg-bubble">{turn.prompt}</p>
+                      <p className="kova-msg-bubble">{stripContextHints(turn.prompt)}</p>
                       <MessageActions
                         targetKey={`${turn.id}-u`}
                         copiedKey={copiedKey}
-                        onCopy={() => copyText(`${turn.id}-u`, turn.prompt)}
+                        onCopy={() => copyText(`${turn.id}-u`, stripContextHints(turn.prompt))}
                         onEdit={() => { setEditingIdx(idx); setEditDraft(turn.prompt); }}
                         onFork={() => onForkPrompt(turn.prompt)}
                         onRevert={() => revertTo(idx)}
