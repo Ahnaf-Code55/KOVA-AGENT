@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
+import ToastCenter from './ToastCenter';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -33,6 +34,8 @@ import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { loadChatSessions, prependChatSession, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
+import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
+import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
 import { applyReducedMotion, applyTheme, formatSettingsHash, parseSettingsSectionFromHash, persistBrowserPreferences, readBrowserSettings } from './settingsLogic';
 import kovaLogo from './assets/kova-logo.png';
@@ -44,6 +47,7 @@ import MeetingRoom from './screens/MeetingRoom';
 import Tasks from './screens/Tasks';
 import AiTeam from './screens/AiTeam';
 import Extensions from './screens/Extensions';
+import Connectors from './screens/Connectors';
 
 type Workspace = 'company' | 'personal';
 const pageIcons: Record<string, WorkIconName> = {
@@ -53,7 +57,7 @@ const pageIcons: Record<string, WorkIconName> = {
   'Context explorer': 'folder', 'Terminal': 'code', 'Live dashboard': 'activity',
   'Harness tools': 'shield', 'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
-  'Extensions': 'cube',
+  'Extensions': 'cube', 'MCP': 'branch', 'Plugins': 'cube', 'Skills': 'sparkle', 'Connectors': 'activity',
 };
 type SidebarMode = 'chat' | 'workspace';
 type SidebarItem = { id: string; label: string; icon: WorkIconName };
@@ -67,7 +71,10 @@ const workspaceSidebarItems: SidebarItem[] = [
   { id: 'Meetings', label: 'Meetings', icon: 'calendar' },
   { id: 'Tasks', label: 'Tasks', icon: 'check-square' },
   { id: 'AI Team', label: 'AI Team', icon: 'layers' },
-  { id: 'Extensions', label: 'Extensions', icon: 'cube' },
+  { id: 'MCP', label: 'MCP', icon: 'branch' },
+  { id: 'Plugins', label: 'Plugins', icon: 'cube' },
+  { id: 'Skills', label: 'Skills', icon: 'sparkle' },
+  { id: 'Connectors', label: 'Connectors', icon: 'activity' },
   { id: 'Terminal', label: 'Terminal', icon: 'code' },
   { id: 'Report', label: 'Report', icon: 'file-text' },
   { id: 'Operations', label: 'Operations', icon: 'activity' },
@@ -107,6 +114,10 @@ function App() {
   const inOperations = section === 'Operations' || isOperationsTab(section);
   const visibleSidebarItems = sidebarMode === 'chat' ? chatSidebarItems : workspaceSidebarItems;
   function navigateSection(rawNext: string) {
+    if (rawNext === 'Appearance') {
+      openSettingsSection('appearance');
+      return;
+    }
     const next = rawNext === 'Relay chat' ? 'Recent' : rawNext === 'Swarm graph' ? 'Live dashboard' : rawNext;
     if (section !== 'Workspace settings' && next === 'Workspace settings') {
       setLastSection(section);
@@ -131,7 +142,7 @@ function App() {
     if (modeForSection(section) === nextMode) return;
     setSection(nextMode === 'chat' ? lastChatSection : lastWorkspaceSection);
   }
-  function openSettingsSection(settingsSection: 'vault' | 'services' | 'repos' | 'extensions') {
+  function openSettingsSection(settingsSection: 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
     if (section !== 'Workspace settings') setLastSection(section);
     window.history.replaceState(null, '', formatSettingsHash(settingsSection));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -154,13 +165,79 @@ function App() {
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
   const sessionScope = workspaceId ?? workspace;
   const [chatSessions,setChatSessions] = useState<ChatSessionItem[]>(() => loadChatSessions('company'));
+  const [pinnedIds,setPinnedIds] = useState<string[]>(() => {
+    try {
+      const raw = safeGetItem('kova-pinned-sessions:company');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch { return []; }
+  });
+  const [pinnedOpen,setPinnedOpen] = useState(true);
+  const [threadsOpen,setThreadsOpen] = useState(true);
+  const [threadFilter,setThreadFilter] = useState<'all' | 'chats' | 'rooms'>('all');
   const [activeSessionId,setActiveSessionId] = useState<string | null>(null);
   const [sessionResetTick,setSessionResetTick] = useState(0);
+  const [kits,setKits] = useState<KitItem[]>(() => loadKits('company'));
+  const [activeKitId,setActiveKitId] = useState<string | null>(null);
   const [relayRooms,setRelayRooms] = useState<string[]>([]);
   useEffect(() => {
     setChatSessions(loadChatSessions(sessionScope));
+    try {
+      const raw = safeGetItem(`kova-pinned-sessions:${sessionScope}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setPinnedIds(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+    } catch { setPinnedIds([]); }
     setActiveSessionId(null);
+    setKits(loadKits(sessionScope));
+    setActiveKitId(null);
   }, [sessionScope]);
+  function togglePinSession(id: string) {
+    setPinnedIds(prev => {
+      const next = prev.includes(id) ? prev.filter(x => x !== id) : [id, ...prev];
+      safeSetItem(`kova-pinned-sessions:${sessionScope}`, JSON.stringify(next));
+      return next;
+    });
+  }
+  function upsertKits(incoming: KitItem[]) {
+    setKits(prev => {
+      const next = mergeKits(prev, incoming);
+      saveKits(sessionScope, next);
+      return next;
+    });
+  }
+  function createBlankKit(kind: KitKind) {
+    const id = `kit-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const starter: Record<KitKind, { title: string; language: string; content: string }> = {
+      markdown: { title: 'Untitled Note', language: 'markdown', content: '# Untitled Note\n\nWrite docs, specs, or plans here.\n' },
+      code: { title: 'Snippet', language: 'ts', content: 'export function run() {\n  return true;\n}\n' },
+      svg: { title: 'Graphic', language: 'svg', content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">\n  <rect x="12" y="12" width="96" height="96" rx="18" fill="#18181b" stroke="#3f3f46" stroke-width="2"/>\n  <circle cx="60" cy="60" r="24" fill="#d97757"/>\n</svg>\n' },
+      html: { title: 'HTML Card', language: 'html', content: '<!doctype html>\n<html>\n<head><title>HTML Card</title></head>\n<body style="font-family:system-ui;padding:24px">\n  <h1>Hello from Kits</h1>\n  <p>Edit this snippet in Code mode.</p>\n</body>\n</html>\n' },
+      json: { title: 'Config JSON', language: 'json', content: '{\n  "name": "kova-kit",\n  "version": 1\n}\n' },
+      csv: { title: 'Table', language: 'csv', content: 'Name,Role,Status\nMaya,Engineering,Active\nRafi,QA,Ready\n' },
+      mermaid: { title: 'Flow', language: 'mermaid', content: 'flowchart LR\n  Prompt --> Engine --> Kit\n' },
+    };
+    const preset = starter[kind];
+    const item: KitItem = { id, title: preset.title, kind, language: preset.language, content: preset.content, createdAtMs: Date.now(), version: 1 };
+    upsertKits([item]);
+    setActiveKitId(id);
+    setWorkbenchOpen(true);
+    setWorkbenchView('kits');
+  }
+  function updateKit(id: string, patch: { title?: string; content?: string }) {
+    setKits(prev => {
+      const next = prev.map(k => (k.id === id ? { ...k, ...patch, version: patch.content !== undefined && patch.content !== k.content ? k.version + 1 : k.version } : k));
+      saveKits(sessionScope, next);
+      return next;
+    });
+  }
+  function deleteKit(id: string) {
+    setKits(prev => {
+      const next = prev.filter(k => k.id !== id);
+      saveKits(sessionScope, next);
+      return next;
+    });
+    setActiveKitId(cur => (cur === id ? null : cur));
+  }
   useEffect(() => {
     if (!available || !workspaceId) { setRelayRooms([]); return; }
     let active = true;
@@ -194,9 +271,23 @@ function App() {
     saveChatSessions(sessionScope, next);
   }
   const [botEnabled,setBotEnabled] = useState(() => safeGetItem('kova-bot-enabled') === 'true');
+  const [capabilities,setCapabilities] = useState<CapabilitiesState>(() => loadCapabilities());
+  useEffect(() => {
+    const sync = (ev: Event) => {
+      const next = (ev as CustomEvent<CapabilitiesState>).detail ?? loadCapabilities();
+      setCapabilities(next);
+      setBotEnabled(Boolean(next.floatingAssistant));
+      safeSetItem('kova-bot-enabled', String(Boolean(next.floatingAssistant)));
+    };
+    window.addEventListener(CAPABILITIES_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(CAPABILITIES_CHANGED_EVENT, sync);
+  }, []);
   function changeBot(enabled: boolean) {
     setBotEnabled(enabled);
     safeSetItem('kova-bot-enabled', String(enabled));
+    const nextCaps = { ...capabilities, floatingAssistant: enabled };
+    setCapabilities(nextCaps);
+    saveCapabilities(nextCaps);
   }
   const [sidebarHidden,setSidebarHidden] = useState(() => safeGetItem('kova-sidebar-hidden') === 'true');
   const [paletteOpen,setPaletteOpen] = useState(false);
@@ -276,6 +367,11 @@ function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isShortcutsHelpTrigger(e)) { e.preventDefault(); if (!e.repeat) setShortcutsOpen(true); return; }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',' && !e.isComposing) {
+        e.preventDefault();
+        if (!e.repeat) navigateSection('Workspace settings');
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !e.isComposing) {
         e.preventDefault();
         if (!e.repeat) setPaletteOpen(open => !open);
@@ -296,17 +392,86 @@ function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   function renderUtilities(inSidebar: boolean) {
+    if (!inSidebar) {
+      return (
+        <>
+          <button type="button" title="Search pages (Ctrl K)" aria-label="Search pages" onClick={() => setPaletteOpen(true)}><Icon name="search" /></button>
+          <div className="profile rail-profile">
+            <button type="button" title="Account & Settings" aria-label="Account & Settings" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              <span className="rail-avatar"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></svg></span>
+            </button>
+            {menu && (
+              <div className="menu kova-account-menu" role="menu">
+                <div className="kova-account-head">Local workspace</div>
+                <button type="button" role="menuitem" onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>
+                  <PageIcon name="gear" size={13.5} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { openSettingsSection('appearance'); setMenu(false); }}>
+                  <PageIcon name="laptop" size={13.5} strokeWidth={1.7} /><span>Appearance</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setShortcutsOpen(true); setMenu(false); }}>
+                  <PageIcon name="list" size={13.5} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
+                </button>
+                <div className="kova-menu-sep" role="separator" />
+                <button type="button" role="menuitem" onClick={() => { navigateSection('Connectors'); setMenu(false); }}>
+                  <PageIcon name="sparkle" size={13.5} strokeWidth={1.7} /><span>Connectors</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { openSettingsSection('vault'); setMenu(false); }}>
+                  <PageIcon name="database" size={13.5} strokeWidth={1.7} /><span>API keys &amp; Vault</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { navigateSection('Plugins'); setMenu(false); }}>
+                  <PageIcon name="cube" size={13.5} strokeWidth={1.7} /><span>Plugins &amp; MCP</span>
+                </button>
+                <div className="kova-menu-sep" role="separator" />
+                <button type="button" role="menuitem" onClick={() => { changeBot(!botEnabled); setMenu(false); }}>
+                  <PageIcon name="activity" size={13.5} strokeWidth={1.7} /><span>{botEnabled ? 'Hide assistant' : 'Show assistant'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+          <button type="button" title="Settings (Ctrl+,)" aria-label="Settings" aria-current={inSettings ? 'page' : undefined} aria-pressed={inSettings} onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}><PageIcon name="gear" size={14} strokeWidth={1.65} /></button>
+        </>
+      );
+    }
     return (
-      <>
-        <button type="button" title="Search pages (Ctrl K)" aria-label="Search pages" onClick={() => setPaletteOpen(true)}><Icon name="search" /></button>
-        <div className="profile rail-profile">
-          <button type="button" title="Profile" aria-label="Profile" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-            <span className="rail-avatar"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></svg></span>
-          </button>
-          {menu && <div className={inSidebar ? 'menu sidebar-profile-menu' : 'menu'}><strong>KOVA Agent</strong><button onClick={() => { changeBot(!botEnabled); setMenu(false); }}>{botEnabled ? 'Hide agent bot' : 'Show agent bot'}</button><button onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>Settings</button></div>}
-        </div>
-        <button type="button" title="Settings" aria-label="Settings" aria-current={inSettings ? 'page' : undefined} aria-pressed={inSettings} onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}><PageIcon name="gear" size={14} strokeWidth={1.65} /></button>
-      </>
+      <div className="profile kova-account-footer">
+        {menu && (
+          <div className="menu sidebar-profile-menu kova-account-menu" role="menu">
+            <div className="kova-account-head">{workspace === 'company' ? 'Company workspace' : 'Personal workspace'}</div>
+            <button type="button" role="menuitem" onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>
+              <PageIcon name="gear" size={13.5} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
+            </button>
+            <button type="button" role="menuitem" onClick={() => { openSettingsSection('appearance'); setMenu(false); }}>
+              <PageIcon name="laptop" size={13.5} strokeWidth={1.7} /><span>Appearance</span>
+            </button>
+            <button type="button" role="menuitem" onClick={() => { setShortcutsOpen(true); setMenu(false); }}>
+              <PageIcon name="list" size={13.5} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
+            </button>
+            <div className="kova-menu-sep" role="separator" />
+            <button type="button" role="menuitem" onClick={() => { openSettingsSection('capabilities'); setMenu(false); }}>
+              <PageIcon name="shield" size={13.5} strokeWidth={1.7} /><span>Capabilities</span>
+            </button>
+            <button type="button" role="menuitem" onClick={() => { navigateSection('Plugins'); setMenu(false); }}>
+              <PageIcon name="cube" size={13.5} strokeWidth={1.7} /><span>Plugins &amp; Skills</span>
+            </button>
+            <button type="button" role="menuitem" onClick={() => { openSettingsSection('vault'); setMenu(false); }}>
+              <PageIcon name="database" size={13.5} strokeWidth={1.7} /><span>API keys &amp; Vault</span><span className="kova-menu-arrow">↗</span>
+            </button>
+            <div className="kova-menu-sep" role="separator" />
+            <button type="button" role="menuitem" onClick={() => { changeBot(!botEnabled); setMenu(false); }}>
+              <PageIcon name="activity" size={13.5} strokeWidth={1.7} /><span>{botEnabled ? 'Hide assistant' : 'Show assistant'}</span>
+            </button>
+          </div>
+        )}
+        <button type="button" className="kova-account-trigger" aria-expanded={menu} aria-haspopup="menu" onClick={() => setMenu(v => !v)}>
+          <span className="kova-account-avatar" aria-hidden="true">K</span>
+          <span className="kova-account-label">
+            <strong>KOVA</strong>
+            <small>· {available ? 'Local' : 'Preview'}</small>
+          </span>
+          <PageIcon name="chevron-down" size={12} strokeWidth={1.9} className={menu ? 'kova-account-chev is-open' : 'kova-account-chev'} />
+        </button>
+      </div>
     );
   }
   return <div className="app" data-sidebar-hidden={sidebarHidden || inSettings} data-in-settings={inSettings} data-workbench={section === 'KOVA Agent' && workbenchOpen ? workbenchWidth : undefined}>
@@ -339,81 +504,163 @@ function App() {
         }} />
       </div>
       <div className="sidebar-scroll">
-        <nav className="flat-nav" key={sidebarMode} aria-label={sidebarMode === 'chat' ? 'Chat navigation' : 'Workspace navigation'}>
-          {visibleSidebarItems.map(item => {
-            const active = item.id === 'Operations' ? inOperations : section === item.id;
-            return (
+        {sidebarMode === 'chat' ? (
+          <nav className="flat-nav" aria-label="Primary navigation">
+            <button
+              type="button"
+              className="flat-nav-item"
+              aria-current={section === 'KOVA Agent' && !workbenchOpen ? 'page' : undefined}
+              onClick={() => { setActiveSessionId(null); setHomeDraft(''); setSessionResetTick(t => t + 1); navigateSection('KOVA Agent'); }}
+            >
+              <PageIcon name="plus" size={14} strokeWidth={1.85} />
+              <span>New</span>
+            </button>
+            <button type="button" className="flat-nav-item" onClick={() => setPaletteOpen(true)}>
+              <PageIcon name="search" size={14} strokeWidth={1.65} />
+              <span>Find</span>
+            </button>
+            <button type="button" className="flat-nav-item" aria-current={section === 'Tasks' ? 'page' : undefined} onClick={() => navigateSection('Tasks')}>
+              <PageIcon name="folder" size={14} strokeWidth={1.65} />
+              <span>Spaces</span>
+            </button>
+            {capabilities.kits && (
               <button
-                key={item.id}
                 type="button"
                 className="flat-nav-item"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  if (item.id === 'KOVA Agent') { setActiveSessionId(null); setHomeDraft(''); setSessionResetTick(t => t + 1); }
-                  navigateSection(item.id);
-                }}
+                aria-current={section === 'KOVA Agent' && workbenchOpen && workbenchView === 'kits' ? 'page' : undefined}
+                onClick={() => { navigateSection('KOVA Agent'); setWorkbenchOpen(true); setWorkbenchView('kits'); }}
               >
-                <PageIcon name={item.icon} size={14} strokeWidth={1.65} />
-                <span>{item.label}</span>
+                <PageIcon name="layers" size={14} strokeWidth={1.65} />
+                <span>Kits</span>
               </button>
-            );
-          })}
-        </nav>
-        {sidebarMode === 'chat' && (
-          <>
-            <div className="sidebar-premium-divider" role="separator" aria-hidden="true" />
-            <section className="sidebar-sessions" aria-label="Chat sessions">
-              <div className="sidebar-sessions-head">
-                <span>Sessions</span>
-                {(chatSessions.length + relayRooms.length) > 0 && (
-                  <small>{chatSessions.length + relayRooms.length}</small>
-                )}
-              </div>
-              {chatSessions.length === 0 && relayRooms.length === 0 ? (
-                <p className="sidebar-sessions-empty">No sessions yet</p>
-              ) : (
-                <ul className="sidebar-sessions-list">
-                  {chatSessions.map(item => (
-                    <li key={item.id} className="sidebar-session-row">
-                      <button
-                        type="button"
-                        className="sidebar-session-item"
-                        aria-current={activeSessionId === item.id ? 'true' : undefined}
-                        title={item.title}
-                        onClick={() => openChatSession(item)}
-                      >
-                        <PageIcon name="message" size={11.5} strokeWidth={1.6} />
-                        <span>{item.title}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="sidebar-session-remove"
-                        aria-label={`Remove session ${item.title}`}
-                        title="Remove session"
-                        onClick={() => deleteChatSession(item.id)}
-                      >
-                        <PageIcon name="close" size={10} strokeWidth={1.9} />
-                      </button>
-                    </li>
-                  ))}
-                  {relayRooms.map(room => (
-                    <li key={`room-${room}`} className="sidebar-session-row">
-                      <button
-                        type="button"
-                        className="sidebar-session-item"
-                        title={`#${room}`}
-                        onClick={() => { setRecentRelayTick(t => t + 1); navigateSection('Recent'); }}
-                      >
-                        <PageIcon name="branch" size={11.5} strokeWidth={1.6} />
-                        <span>#{room}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </>
+            )}
+            <button type="button" className="flat-nav-item" aria-current={section === 'Connectors' ? 'page' : undefined} onClick={() => navigateSection('Connectors')}>
+              <PageIcon name="sparkle" size={14} strokeWidth={1.65} />
+              <span>Connectors</span>
+              <em className="sidebar-nav-badge">New</em>
+            </button>
+            <button type="button" className="flat-nav-item" aria-current={section === 'Plugins' ? 'page' : undefined} onClick={() => navigateSection('Plugins')}>
+              <PageIcon name="cube" size={14} strokeWidth={1.65} />
+              <span>Plugins</span>
+            </button>
+            <button type="button" className="flat-nav-item" onClick={() => openSettingsSection('schedules')}>
+              <PageIcon name="calendar" size={14} strokeWidth={1.65} />
+              <span>Routines</span>
+            </button>
+            <button type="button" className="flat-nav-item" onClick={() => openSettingsSection('capabilities')}>
+              <PageIcon name="gear" size={14} strokeWidth={1.65} />
+              <span>Tune</span>
+            </button>
+          </nav>
+        ) : (
+          <nav className="flat-nav" key={sidebarMode} aria-label="Workspace navigation">
+            {visibleSidebarItems.map(item => {
+              const active = item.id === 'Operations' ? inOperations : section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="flat-nav-item"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => navigateSection(item.id)}
+                >
+                  <PageIcon name={item.icon} size={14} strokeWidth={1.65} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         )}
+        {sidebarMode === 'chat' && (() => {
+          const pinnedSet = new Set(pinnedIds);
+          const pinnedSessions = chatSessions.filter(s => pinnedSet.has(s.id));
+          const unpinnedSessions = threadFilter === 'rooms' ? [] : chatSessions.filter(s => !pinnedSet.has(s.id));
+          const visibleRooms = threadFilter === 'chats' ? [] : relayRooms;
+          const cycleFilter = () => setThreadFilter(f => (f === 'all' ? 'chats' : f === 'chats' ? 'rooms' : 'all'));
+          const renderSessionRow = (item: ChatSessionItem, isPinned: boolean) => (
+            <li key={item.id} className="sidebar-session-row">
+              <button
+                type="button"
+                className="sidebar-session-item"
+                aria-current={activeSessionId === item.id ? 'true' : undefined}
+                title={item.title}
+                onClick={() => openChatSession(item)}
+              >
+                <span className="sidebar-thread-dot" aria-hidden="true" />
+                <span>{item.title}</span>
+              </button>
+              <button
+                type="button"
+                className="sidebar-session-remove"
+                aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+                title={isPinned ? 'Unpin' : 'Pin'}
+                onClick={() => togglePinSession(item.id)}
+              >
+                <PageIcon name={isPinned ? 'check-circle' : 'plus'} size={10} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                className="sidebar-session-remove"
+                aria-label={`Remove session ${item.title}`}
+                title="Remove session"
+                onClick={() => deleteChatSession(item.id)}
+              >
+                <PageIcon name="close" size={10} strokeWidth={1.9} />
+              </button>
+            </li>
+          );
+          return (
+            <>
+              <div className="sidebar-premium-divider" role="separator" aria-hidden="true" />
+              <section className="sidebar-sessions" aria-label="Pinned threads">
+                <div className="sidebar-sessions-head">
+                  <button type="button" className="sidebar-section-toggle" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen(v => !v)}>
+                    <span>Pinned</span>
+                    <PageIcon name="chevron-down" size={11} strokeWidth={1.9} className={pinnedOpen ? '' : 'is-collapsed'} />
+                  </button>
+                </div>
+                {pinnedOpen && (
+                  pinnedSessions.length === 0
+                    ? <p className="sidebar-sessions-empty">Pin threads to keep them handy</p>
+                    : <ul className="sidebar-sessions-list">{pinnedSessions.map(item => renderSessionRow(item, true))}</ul>
+                )}
+              </section>
+              <section className="sidebar-sessions" aria-label="Threads and rooms">
+                <div className="sidebar-sessions-head">
+                  <button type="button" className="sidebar-section-toggle" aria-expanded={threadsOpen} onClick={() => setThreadsOpen(v => !v)}>
+                    <span>Threads{threadFilter !== 'all' ? ` · ${threadFilter}` : ''}</span>
+                    <PageIcon name="chevron-down" size={11} strokeWidth={1.9} className={threadsOpen ? '' : 'is-collapsed'} />
+                  </button>
+                  <button type="button" className="sidebar-filter-btn" title={`Filter: ${threadFilter} (click to cycle)`} aria-label="Filter threads" onClick={cycleFilter}>
+                    <PageIcon name="list" size={12} strokeWidth={1.8} />
+                  </button>
+                </div>
+                {threadsOpen && (
+                  unpinnedSessions.length === 0 && visibleRooms.length === 0 ? (
+                    <p className="sidebar-sessions-empty">No threads yet</p>
+                  ) : (
+                    <ul className="sidebar-sessions-list">
+                      {unpinnedSessions.map(item => renderSessionRow(item, false))}
+                      {visibleRooms.map(room => (
+                        <li key={`room-${room}`} className="sidebar-session-row">
+                          <button
+                            type="button"
+                            className="sidebar-session-item"
+                            title={`#${room}`}
+                            onClick={() => { setRecentRelayTick(t => t + 1); navigateSection('Recent'); }}
+                          >
+                            <span className="sidebar-thread-dot" aria-hidden="true" />
+                            <span>#{room}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )
+                )}
+              </section>
+            </>
+          );
+        })()}
       </div>
       <div className="sidebar-footer" aria-label="Quick actions">{renderUtilities(true)}</div>
     </aside>
@@ -451,6 +698,10 @@ function App() {
       {section === 'Context explorer' && <ContextExplorer />}
       {section === 'Terminal' && <Terminal />}
       {section === 'Extensions' && <Extensions onOpenVault={() => openSettingsSection('vault')} />}
+      {section === 'MCP' && <Extensions key="mcp" mode="mcp" onOpenVault={() => openSettingsSection('vault')} />}
+      {section === 'Plugins' && <Extensions key="plugins" mode="plugins" onOpenVault={() => openSettingsSection('vault')} />}
+      {section === 'Skills' && <Extensions key="skills" mode="skills" onOpenVault={() => openSettingsSection('vault')} />}
+      {section === 'Connectors' && <Connectors onNavigate={navigateSection} onOpenVault={() => openSettingsSection('vault')} />}
       {section === 'Jobs' && <Jobs workspaceId={workspaceId} />}
       {section === 'Vault' && <Vault />}
       <div hidden={section !== 'Report'}>
@@ -484,6 +735,13 @@ function App() {
         onToggleWidth={() => setWorkbenchWidth(prev => (prev === 'wide' ? 'dock' : 'wide'))}
         onClose={() => setWorkbenchOpen(false)}
         onOpenTrustedRepos={() => openSettingsSection('repos')}
+        kits={kits}
+        activeKitId={activeKitId}
+        onSelectKit={setActiveKitId}
+        onCreateKit={createBlankKit}
+        onUpdateKit={updateKit}
+        onDeleteKit={deleteKit}
+        capabilities={capabilities}
       />
       <div className="chat-home-inner">
         <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span><h1>Kova Work</h1></div>
@@ -501,6 +759,14 @@ function App() {
           onOpenSettings={() => openSettingsSection('repos')}
           onBusyChange={setHomeRunBusy}
           stopSignal={homeStopSignal}
+          onKitsExtracted={capabilities.kits ? upsertKits : undefined}
+          kitsEnabled={capabilities.kits}
+          onOpenKit={kit => {
+            upsertKits([kit]);
+            setActiveKitId(kit.id);
+            setWorkbenchOpen(true);
+            setWorkbenchView('kits');
+          }}
           onForkPrompt={prompt => {
             const added = prependChatSession(chatSessions, prompt);
             if (added) {
@@ -524,6 +790,7 @@ function App() {
           onOpenRepos={() => openSettingsSection('repos')}
           externalBusy={homeRunBusy}
           onExternalStop={() => setHomeStopSignal(s => s + 1)}
+          capabilities={capabilities}
           onEngineSelect={(id, model, label) => {
             setHomeEngineProviderId(id);
             if (model) setHomeEngineModel(model);
@@ -543,6 +810,7 @@ function App() {
 
     </div>
     <ShortcutsHelp open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)} />
+    <ToastCenter />
     <FirstRunWizard open={wizardOpen} onClose={()=>setWizardOpen(false)} onComplete={()=>setWizardOpen(false)} />
     <CommandPalette
       sections={sections}

@@ -1,0 +1,114 @@
+/* Toast notifications — flat matte Bento */
+
+.kova-toast-stack {
+  position: fixed;
+  top: 50px;
+  right: 16px;
+  z-index: 60;
+  width: min(340px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.kova-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.35);
+}
+
+.kova-toast-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.kova-toast[data-category="response_finished"] .kova-toast-dot {
+  background: var(--success, #22c55e);
+}
+
+.kova-toast[data-category="question_permission"] .kova-toast-dot {
+  background: var(--accent);
+}
+
+.kova-toast[data-category="research_complete"] .kova-toast-dot {
+  background: #d97757;
+}
+
+.kova-toast[data-category="product_updates"] .kova-toast-dot {
+  background: var(--text);
+}
+
+.kova-toast-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kova-toast-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kova-toast-body {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.kova-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.kova-toast-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.kova-toast-btn:hover {
+  background: var(--hover);
+}
+
+.kova-toast-close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.kova-toast-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}

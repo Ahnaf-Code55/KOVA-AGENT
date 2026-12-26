@@ -20,6 +20,7 @@ import {
 } from '../extensions';
 import { LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
+import { pickFolderOnly } from '../pickFolder';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -40,7 +41,16 @@ import './extensions.css';
  */
 
 type ExtensionsTab = 'mcp' | 'plugins';
+type ExtensionsMode = 'all' | 'mcp' | 'plugins' | 'skills';
 type PendingRemoval = { kind: 'mcp' | 'plugin'; id: string; label: string } | null;
+type SkillDraftSuggestion = {
+  slug: string;
+  domain: string;
+  winCount: number;
+  relativePath: string;
+  markdown: string;
+  provenance: string;
+};
 
 const INITIAL_MCP_FORM = {
   id: '',
@@ -70,12 +80,23 @@ function serverTransportSummary(server: McpServer): string {
   return server.url ?? '';
 }
 
-export default function Extensions({ onOpenVault }: { onOpenVault?: () => void } = {}) {
+export default function Extensions({
+  onOpenVault,
+  mode = 'all',
+}: {
+  onOpenVault?: () => void;
+  mode?: ExtensionsMode;
+} = {}) {
   const available = isTauri();
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
 
-  const [tab, setTab] = useState<ExtensionsTab>('mcp');
+  const [tab, setTab] = useState<ExtensionsTab>(mode === 'mcp' || mode === 'all' ? 'mcp' : 'plugins');
+  const [pluginFilter, setPluginFilter] = useState<'all' | 'connectors' | 'skills'>('all');
+  const [pluginQuery, setPluginQuery] = useState('');
+  const [showInstall, setShowInstall] = useState(mode !== 'plugins');
+  const [skillDrafts, setSkillDrafts] = useState<SkillDraftSuggestion[]>([]);
+  const [trustedRepo, setTrustedRepo] = useState('');
   const [loading, setLoading] = useState(available);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -138,13 +159,59 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
 
   useEffect(() => {
     mountedRef.current = true;
-    if (available) void loadAll(true);
-    else setLoading(false);
+    if (available) {
+      void loadAll(true);
+      if (mode === 'skills') {
+        invoke<SkillDraftSuggestion[]>('skills_suggest_from_reflections').then(
+          list => { if (mountedRef.current && Array.isArray(list)) setSkillDrafts(list); },
+          () => {},
+        );
+        invoke<string[]>('harness_trusted_repos_list').then(
+          list => { if (mountedRef.current && Array.isArray(list) && list[0]) setTrustedRepo(list[0]); },
+          () => {},
+        );
+      }
+    } else setLoading(false);
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
     };
-  }, [available, loadAll]);
+  }, [available, loadAll, mode]);
+
+  async function browseBundleFolder() {
+    if (!available) return;
+    setInspectError('');
+    try {
+      const picked = await pickFolderOnly(bundlePath);
+      if (picked) {
+        setBundlePath(picked);
+        setInspection(null);
+        setInspectedPath(null);
+      }
+    } catch (reason) {
+      setInspectError(errorMessage(reason));
+    }
+  }
+
+  async function installDraftSkill(draft: SkillDraftSuggestion) {
+    if (!available || !trustedRepo || busyKey) return;
+    setBusyKey(`draft:${draft.slug}`);
+    setError('');
+    setNotice('');
+    try {
+      const rel = await invoke<string>('skills_write_draft', {
+        repoCwd: trustedRepo,
+        slug: draft.slug,
+        markdown: draft.markdown,
+        overwrite: false,
+      });
+      setNotice(`Installed drafted skill to ${rel}.`);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusyKey(null);
+    }
+  }
 
   function openVault() {
     if (onOpenVault) onOpenVault();
@@ -395,18 +462,32 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
     }
   }
 
+  const activeTab: ExtensionsTab = mode === 'mcp' ? 'mcp' : mode === 'plugins' || mode === 'skills' ? 'plugins' : tab;
+  const visibleBundles = (bundles ?? []).filter(b => (mode === 'plugins' ? b.kind === 'plugin' : mode === 'skills' ? b.kind === 'skill' : true));
   const mcpCount = servers?.length ?? 0;
   const pluginCount = bundles?.length ?? 0;
+  const pageMeta = mode === 'mcp'
+    ? { eyebrow: 'Workspace · MCP', title: 'MCP Servers', desc: 'Connect stdio binaries or HTTPS Model Context Protocol endpoints using Vault key references.' }
+    : mode === 'plugins'
+      ? { eyebrow: 'Workspace · Plugins', title: 'Plugins', desc: 'Inspect plugin.json manifests and install local plugin bundles with zero install scripts executed.' }
+      : mode === 'skills'
+        ? { eyebrow: 'Workspace · Skills', title: 'Skills', desc: 'Install SKILL.md playbooks from a local folder or promote winning auto-reflections into reusable skills.' }
+        : { eyebrow: 'Work · Extensions', title: 'Extensions', desc: 'Register external MCP servers and local plugin or skill bundles without pasting raw secrets into project files.' };
 
   return (
     <main className="kova-diagnostics kova-ops ops-v1 extensions-screen">
       <header>
         <div>
-          <span className="ops-eyebrow">Work · Extensions</span>
-          <h1>Extensions</h1>
-          <p>Register external MCP servers and local plugin or skill bundles without pasting raw secrets into project files.</p>
+          <span className="ops-eyebrow">{pageMeta.eyebrow}</span>
+          <h1>{pageMeta.title}</h1>
+          <p>{pageMeta.desc}</p>
         </div>
         <div className="kova-ops-row">
+          {mode === 'plugins' && (
+            <button type="button" className="ops-btn" onClick={() => setShowInstall(v => !v)}>
+              {showInstall ? 'Hide installer' : '+ Install bundle'}
+            </button>
+          )}
           <button type="button" className="ops-btn" onClick={openVault}>
             <Icon name="database" size={15} />
             Open Secret vault
@@ -432,6 +513,7 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
         </section>
       ) : (
         <>
+          {mode === 'all' && (
           <div className="extensions-tabs" role="tablist" aria-label="Extension registry">
             <button
               type="button"
@@ -456,6 +538,7 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
               Plugins &amp; skills <span className="extensions-count">{pluginCount}</span>
             </button>
           </div>
+          )}
 
           {error && (
             <div className="ops-alert" role="alert">
@@ -485,7 +568,171 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
             <section className="kova-ops-panel" aria-label="Loading extensions">
               <LoadingSkeleton label="Loading extension registry" count={4} variant="row" />
             </section>
-          ) : tab === 'mcp' ? (
+          ) : mode === 'plugins' ? (() => {
+            const q = pluginQuery.trim().toLowerCase();
+            type UnifiedRow =
+              | { key: string; kind: 'connector'; title: string; subtitle: string; enabled: boolean; server: McpServer }
+              | { key: string; kind: 'plugin' | 'skill'; title: string; subtitle: string; enabled: boolean; bundle: PluginBundle };
+            const rows: UnifiedRow[] = [
+              ...(servers ?? []).map(server => ({
+                key: `mcp:${server.id}`,
+                kind: 'connector' as const,
+                title: server.name,
+                subtitle: `Connector · MCP (${server.transport})`,
+                enabled: server.enabled,
+                server,
+              })),
+              ...(bundles ?? []).map(bundle => ({
+                key: `${bundle.kind}:${bundle.id}`,
+                kind: bundle.kind,
+                title: bundle.name,
+                subtitle: `${extensionKindLabel(bundle.kind)}${bundle.version ? ` · v${bundle.version}` : ''} · ${bundle.manifestFile}`,
+                enabled: bundle.enabled,
+                bundle,
+              })),
+            ].filter(r => {
+              if (pluginFilter === 'connectors' && r.kind !== 'connector') return false;
+              if (pluginFilter === 'skills' && r.kind !== 'skill') return false;
+              if (q && !(`${r.title} ${r.subtitle}`).toLowerCase().includes(q)) return false;
+              return true;
+            });
+            const attention = rows.filter(r => !r.enabled);
+            const active = rows.filter(r => r.enabled);
+            const renderRow = (r: UnifiedRow) => {
+              const toggleBusy = r.kind === 'connector' ? busyKey === `mcp-toggle:${r.server.id}` : busyKey === `plugin-toggle:${r.bundle.id}`;
+              return (
+                <li key={r.key} className="plug-row">
+                  <div className="plug-row-left">
+                    <span className="plug-icon" aria-hidden="true">
+                      <Icon name={r.kind === 'connector' ? 'branch' : r.kind === 'skill' ? 'sparkle' : 'cube'} size={14} strokeWidth={1.7} />
+                    </span>
+                    <div className="plug-copy">
+                      <div className="plug-title-row">
+                        <strong>{r.title}</strong>
+                        {!r.enabled && <span className="plug-pill-warn">Disabled</span>}
+                      </div>
+                      <span className="plug-sub">{r.subtitle}</span>
+                    </div>
+                  </div>
+                  <div className="plug-row-actions">
+                    <button
+                      type="button"
+                      className="ops-btn ops-btn--sm"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => (r.kind === 'connector' ? void handleToggleMcp(r.server) : void handleToggleBundle(r.bundle))}
+                    >
+                      {toggleBusy ? 'Saving…' : r.enabled ? 'Disable' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ops-btn ops-btn--sm extensions-danger"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => setPendingRemoval(
+                        r.kind === 'connector'
+                          ? { kind: 'mcp', id: r.server.id, label: `MCP server ${r.server.name}` }
+                          : { kind: 'plugin', id: r.bundle.id, label: `${extensionKindLabel(r.bundle.kind)} ${r.bundle.name}` },
+                      )}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </li>
+              );
+            };
+            return (
+              <div className="extensions-tabpanel" aria-label="Plugins directory">
+                <div className="plug-bar">
+                  <input
+                    type="search"
+                    className="plug-search"
+                    aria-label="Filter your plugins"
+                    placeholder="Filter your plugins…"
+                    value={pluginQuery}
+                    onChange={e => setPluginQuery(e.target.value)}
+                  />
+                  <div className="plug-seg" role="group" aria-label="Filter plugin type">
+                    <button type="button" aria-pressed={pluginFilter === 'all'} onClick={() => setPluginFilter('all')}>All</button>
+                    <button type="button" aria-pressed={pluginFilter === 'connectors'} onClick={() => setPluginFilter('connectors')}>Connectors</button>
+                    <button type="button" aria-pressed={pluginFilter === 'skills'} onClick={() => setPluginFilter('skills')}>Skills</button>
+                  </div>
+                </div>
+
+                {attention.length > 0 && (
+                  <section className="plug-section" aria-label="Needs attention">
+                    <h2 className="plug-section-title">Needs attention</h2>
+                    <ul className="plug-list">{attention.map(renderRow)}</ul>
+                  </section>
+                )}
+
+                <section className="plug-section" aria-label="Active">
+                  <h2 className="plug-section-title">Active</h2>
+                  {active.length > 0 ? (
+                    <ul className="plug-list">{active.map(renderRow)}</ul>
+                  ) : (
+                    <p className="extensions-empty">
+                      {rows.length === 0
+                        ? 'No plugins, connectors, or skills match your filter yet. Click "+ Install bundle" above to add a local plugin or skill folder.'
+                        : 'No enabled items in this view.'}
+                    </p>
+                  )}
+                </section>
+
+                {showInstall && (
+                  <section className="kova-ops-panel" aria-labelledby="extensions-bundle-add-heading">
+                    <div className="kova-ops-head">
+                      <div>
+                        <h2 id="extensions-bundle-add-heading">Install local plugin or skill</h2>
+                        <p className="kova-ops-meta">Pick a folder containing <code>plugin.json</code> or <code>SKILL.md</code>. Zero scripts execute on install.</p>
+                      </div>
+                    </div>
+                    <form className="kova-ops-form" onSubmit={(event) => void handleInspectBundle(event)}>
+                      <div className="kova-ops-field">
+                        <label htmlFor="ext-bundle-path">Bundle folder path</label>
+                        <div className="kova-ops-row">
+                          <input
+                            id="ext-bundle-path"
+                            style={{ flex: 1 }}
+                            value={bundlePath}
+                            maxLength={1024}
+                            placeholder="/home/you/.kova/plugins/example"
+                            disabled={inspecting || Boolean(busyKey)}
+                            aria-invalid={Boolean(inspectError)}
+                            onChange={(event) => {
+                              setBundlePath(event.target.value);
+                              setInspection(null);
+                              setInspectedPath(null);
+                              setInspectError('');
+                            }}
+                          />
+                          <button type="button" className="ops-btn" disabled={inspecting || Boolean(busyKey)} onClick={() => void browseBundleFolder()}>
+                            Browse…
+                          </button>
+                        </div>
+                      </div>
+                      {inspectError && <p className="extensions-inline-error" role="alert">{inspectError}</p>}
+                      <div className="kova-ops-row">
+                        <button type="submit" className="ops-btn" disabled={inspecting || Boolean(busyKey) || !bundlePath.trim()}>
+                          {inspecting ? 'Inspecting…' : 'Inspect manifest'}
+                        </button>
+                        <button type="button" className="ops-btn kova-ops-primary" disabled={!inspection || !inspectedPath || Boolean(busyKey)} onClick={() => void handleAddBundle()}>
+                          {busyKey === 'plugin-add' ? 'Adding…' : 'Add inspected bundle'}
+                        </button>
+                      </div>
+                    </form>
+                    {inspection && (
+                      <div className="extensions-manifest">
+                        <div className="extensions-card-head">
+                          <h3>{inspection.kind === 'plugin' ? 'Plugin' : 'Skill'} manifest preview · {inspection.manifestFile}</h3>
+                          <span className="kova-ops-badge">{extensionKindLabel(inspection.kind)}</span>
+                        </div>
+                        <pre aria-label="Redacted manifest preview">{formatManifestForDisplay(inspection)}</pre>
+                      </div>
+                    )}
+                  </section>
+                )}
+              </div>
+            );
+          })() : activeTab === 'mcp' ? (
             <div id="extensions-panel-mcp" role="tabpanel" aria-labelledby="extensions-tab-mcp" className="extensions-tabpanel">
               <section className="kova-ops-panel" aria-labelledby="extensions-mcp-list-heading">
                 <div className="kova-ops-head">
@@ -628,13 +875,13 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
               <section className="kova-ops-panel" aria-labelledby="extensions-bundles-heading">
                 <div className="kova-ops-head">
                   <div>
-                    <h2 id="extensions-bundles-heading">Plugins &amp; skills</h2>
+                    <h2 id="extensions-bundles-heading">{mode === 'skills' ? 'Installed skills' : 'Plugins & skills'}</h2>
                     <p className="kova-ops-meta">Local bundles whose manifests have been inspected. Adding a bundle never executes project scripts.</p>
                   </div>
                 </div>
-                {bundles && bundles.length > 0 ? (
+                {visibleBundles.length > 0 ? (
                   <ul className="kova-ops-list extensions-list">
-                    {bundles.map((bundle) => {
+                    {visibleBundles.map((bundle) => {
                       const toggleBusy = busyKey === `plugin-toggle:${bundle.id}`;
                       return (
                         <li key={bundle.id}>
@@ -687,21 +934,27 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
                 </div>
                 <form className="kova-ops-form" onSubmit={(event) => void handleInspectBundle(event)}>
                   <div className="kova-ops-field">
-                    <label htmlFor="ext-bundle-path">Bundle directory path</label>
-                    <input
-                      id="ext-bundle-path"
-                      value={bundlePath}
-                      maxLength={1024}
-                      placeholder="/home/you/.kova/plugins/example"
-                      disabled={inspecting || Boolean(busyKey)}
-                      aria-invalid={Boolean(inspectError)}
-                      onChange={(event) => {
-                        setBundlePath(event.target.value);
-                        setInspection(null);
-                        setInspectedPath(null);
-                        setInspectError('');
-                      }}
-                    />
+                    <label htmlFor="ext-bundle-path">{mode === 'skills' ? 'Skill folder path (SKILL.md)' : 'Bundle directory path'}</label>
+                    <div className="kova-ops-row">
+                      <input
+                        id="ext-bundle-path"
+                        style={{ flex: 1 }}
+                        value={bundlePath}
+                        maxLength={1024}
+                        placeholder="/home/you/.kova/plugins/example"
+                        disabled={inspecting || Boolean(busyKey)}
+                        aria-invalid={Boolean(inspectError)}
+                        onChange={(event) => {
+                          setBundlePath(event.target.value);
+                          setInspection(null);
+                          setInspectedPath(null);
+                          setInspectError('');
+                        }}
+                      />
+                      <button type="button" className="ops-btn" disabled={inspecting || Boolean(busyKey)} onClick={() => void browseBundleFolder()}>
+                        Browse…
+                      </button>
+                    </div>
                   </div>
                   {inspectError && <p className="extensions-inline-error" role="alert">{inspectError}</p>}
                   <div className="kova-ops-row">
@@ -724,6 +977,44 @@ export default function Extensions({ onOpenVault }: { onOpenVault?: () => void }
                   </div>
                 )}
               </section>
+              {mode === 'skills' && (
+                <section className="kova-ops-panel" aria-labelledby="extensions-skill-drafts-heading">
+                  <div className="kova-ops-head">
+                    <div>
+                      <h2 id="extensions-skill-drafts-heading">Suggested skills from winning runs</h2>
+                      <p className="kova-ops-meta">Auto-drafted <code>SKILL.md</code> candidates from repeated Harness² reflections{trustedRepo ? ` · target: ${trustedRepo}` : ' · choose a folder on Kova Work first'}.</p>
+                    </div>
+                  </div>
+                  {skillDrafts.length === 0 ? (
+                    <p className="extensions-empty">No skill drafts ready yet. Complete repeated successful runs to surface reusable playbooks.</p>
+                  ) : (
+                    <ul className="kova-ops-list extensions-list">
+                      {skillDrafts.map(d => (
+                        <li key={d.slug}>
+                          <div className="extensions-card-head">
+                            <div>
+                              <strong>{d.domain}</strong>{' '}
+                              <span className="sp-mono extensions-id">{d.relativePath}</span>
+                            </div>
+                            <span className="kova-ops-badge">{d.winCount} wins</span>
+                          </div>
+                          <p className="kova-ops-meta">{d.provenance}</p>
+                          <div className="kova-ops-row extensions-actions">
+                            <button
+                              type="button"
+                              className="ops-btn ops-btn--sm kova-ops-primary"
+                              disabled={!trustedRepo || Boolean(busyKey)}
+                              onClick={() => void installDraftSkill(d)}
+                            >
+                              {busyKey === `draft:${d.slug}` ? 'Installing…' : 'Install to repo'}
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
             </div>
           )}
         </>

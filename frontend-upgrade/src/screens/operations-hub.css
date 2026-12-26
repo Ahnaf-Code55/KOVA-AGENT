@@ -703,6 +703,205 @@
   gap: 1px;
 }
 
+#kova-sidebar .sidebar-nav-badge {
+  margin-left: auto;
+  flex: none;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+#kova-sidebar .sidebar-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#kova-sidebar .sidebar-section-toggle:hover {
+  color: var(--text);
+}
+
+#kova-sidebar .sidebar-section-toggle .is-collapsed {
+  transform: rotate(-90deg);
+}
+
+#kova-sidebar .sidebar-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+#kova-sidebar .sidebar-filter-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+#kova-sidebar .sidebar-thread-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  border: 1px solid var(--muted);
+  opacity: 0.65;
+}
+
+.kova-account-footer {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.kova-account-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.kova-account-trigger:hover,
+.kova-account-trigger[aria-expanded="true"] {
+  background: var(--hover);
+  border-color: var(--line);
+}
+
+.kova-account-avatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.kova-account-label {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.kova-account-label strong {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.kova-account-label small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.kova-account-chev {
+  color: var(--muted);
+  transition: transform 140ms var(--ease-standard);
+}
+
+.kova-account-chev.is-open {
+  transform: rotate(180deg);
+}
+
+.kova-account-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  width: 232px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.kova-account-head {
+  padding: 6px 9px 7px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kova-account-menu button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kova-account-menu button:hover {
+  background: var(--hover);
+}
+
+.kova-account-menu button span:first-of-type {
+  flex: 1;
+}
+
+.kova-account-menu kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.kova-menu-arrow {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.kova-menu-sep {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--line);
+}
+
 #kova-sidebar .sidebar-session-row {
   position: relative;
   display: flex;

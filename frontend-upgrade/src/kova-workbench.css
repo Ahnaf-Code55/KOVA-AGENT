@@ -193,18 +193,19 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 3.5px;
+  gap: 3px;
   height: 25px;
-  padding: 0 5.5px;
+  padding: 0 4px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--sp-ink-muted, var(--muted));
   font-family: inherit;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  flex: none;
   transition: color 140ms ease, background-color 140ms ease;
 }
 

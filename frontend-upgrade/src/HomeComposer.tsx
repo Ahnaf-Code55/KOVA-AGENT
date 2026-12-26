@@ -19,6 +19,7 @@ import {
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
+import type { CapabilitiesState } from './capabilities';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
 import { RELAY_MAX_BODY } from './relayChat';
@@ -62,6 +63,7 @@ type SlashAction =
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Right workbench tools
+  { cmd: '/kits', target: { kind: 'workbench', tab: 'kits', description: 'Open Kits panel (Artifacts)' } },
   { cmd: '/browser', target: { kind: 'workbench', tab: 'browser', description: 'Open built-in Browser pane' } },
   { cmd: '/term', target: { kind: 'workbench', tab: 'terminal', description: 'Open right-side Terminal pane' } },
   { cmd: '/computer', target: { kind: 'workbench', tab: 'computer', description: 'Open Computer control pane' } },
@@ -95,6 +97,10 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   { cmd: '/terminal', target: { kind: 'nav', page: 'Terminal', description: 'Open full Terminal screen' } },
   { cmd: '/jobs', target: { kind: 'nav', page: 'Jobs', description: 'Background job queue' } },
   { cmd: '/settings', target: { kind: 'nav', page: 'Workspace settings', description: 'Open Workspace settings' } },
+  { cmd: '/mcp', target: { kind: 'nav', page: 'MCP', description: 'Open MCP Servers page' } },
+  { cmd: '/plugins', target: { kind: 'nav', page: 'Plugins', description: 'Open Plugins page' } },
+  { cmd: '/skills', target: { kind: 'nav', page: 'Skills', description: 'Open Skills install page' } },
+  { cmd: '/connectors', target: { kind: 'nav', page: 'Connectors', description: 'Open Connectors page' } },
 ];
 
 const SLASH_MAP = new Map(SLASH_COMMANDS.map(item => [item.cmd, item.target]));
@@ -109,6 +115,7 @@ const BASE_SOURCES: PromptBarSource[] = [
   { key: 'code', name: 'code', description: 'Reference source files in trusted repo', icon: CodeIcon },
   { key: 'web', name: 'web', description: 'Include a web search request', icon: Globe02Icon },
   { key: 'mcp', name: 'mcp', description: 'Reference enabled MCP server tools', icon: PlugSocketIcon },
+  { key: 'kits', name: 'kits', description: 'Reference saved Kits (Artifacts)', icon: Layers01Icon },
   { key: 'skills', name: 'skills', description: 'Reference active skills & drafts', icon: SparklesIcon },
   { key: 'plugins', name: 'plugins', description: 'Reference enabled plugin bundles', icon: Layers01Icon },
   { key: 'tasks', name: 'tasks', description: 'Reference active workspace tasks', icon: Task01Icon },
@@ -178,6 +185,7 @@ export default function HomeComposer({
   workspaceId = null,
   externalBusy = false,
   onExternalStop,
+  capabilities,
   onStartSession,
   onOpenWorkbench,
   onNewSession,
@@ -199,6 +207,7 @@ export default function HomeComposer({
   workspaceId?: string | null;
   externalBusy?: boolean;
   onExternalStop?: () => void;
+  capabilities?: CapabilitiesState;
   onStartSession?: (message: string) => void;
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
@@ -340,14 +349,14 @@ export default function HomeComposer({
     ]).then(([mcpRes, bundleRes]) => {
       if (!active) return;
       const extra: PromptBarSource[] = [];
-      if (mcpRes.status === 'fulfilled' && Array.isArray(mcpRes.value)) {
+      if (mcpRes.status === 'fulfilled' && Array.isArray(mcpRes.value) && (!capabilities || capabilities.mcpBinding)) {
         for (const s of mcpRes.value) {
           if (s.enabled !== false && s.id) {
             extra.push({ key: `mcp-${s.id}`, name: `mcp:${s.id}`, description: s.name || 'MCP server', icon: PlugSocketIcon });
           }
         }
       }
-      if (bundleRes.status === 'fulfilled' && Array.isArray(bundleRes.value)) {
+      if (bundleRes.status === 'fulfilled' && Array.isArray(bundleRes.value) && (!capabilities || capabilities.pluginsSkills)) {
         for (const b of bundleRes.value) {
           if (b.enabled !== false && b.id) {
             extra.push({
@@ -362,9 +371,26 @@ export default function HomeComposer({
       setDynamicSources(extra);
     });
     return () => { active = false; };
-  }, [available]);
+  }, [available, capabilities]);
 
-  const sources = useMemo(() => [...BASE_SOURCES, ...dynamicSources], [dynamicSources]);
+  const sources = useMemo(() => {
+    const filteredBase = BASE_SOURCES.filter(s => {
+      if (!capabilities) return true;
+      if (s.key === 'kits') return capabilities.kits;
+      if (s.key === 'mcp') return capabilities.mcpBinding;
+      if (s.key === 'skills' || s.key === 'plugins') return capabilities.pluginsSkills;
+      if (s.key === 'browser') return capabilities.browser;
+      if (s.key === 'terminal') return capabilities.terminal;
+      if (s.key === 'computer') return capabilities.computer;
+      return true;
+    });
+    return [...filteredBase, ...dynamicSources];
+  }, [dynamicSources, capabilities]);
+
+  const visibleCommands = useMemo(
+    () => promptCommands.filter(c => !(capabilities && !capabilities.kits && c.name === '/kits')),
+    [capabilities],
+  );
 
   useEffect(() => {
     const input = file.current;
@@ -605,7 +631,7 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     <PromptBar value={draft} onChange={setDraft} placeholder="How can I help you today?"
-      sources={sources} commands={promptCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+      sources={sources} commands={visibleCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
       busy={running || cancelling || externalBusy}
       onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
       onStop={() => {
@@ -613,7 +639,7 @@ export default function HomeComposer({
         else onExternalStop?.();
       }}
       onAttach={attach}
-      onDictate={dictate} onStopDictate={() => speech.current?.stop()}
+      onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
       onModelChange={model => {
         const sep = model.key.indexOf('::');
         if (sep > 0) {

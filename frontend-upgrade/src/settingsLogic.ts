@@ -7,6 +7,7 @@ export type NotificationSeverity = 'info' | 'warn' | 'critical';
 export type SettingsSectionId =
   | 'general'
   | 'appearance'
+  | 'capabilities'
   | 'workspaces'
   | 'notifications'
   | 'models'
@@ -134,6 +135,15 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     icon: 'laptop',
     resettable: true,
     keywords: ['theme', 'dark', 'light', 'system', 'motion', 'reduced', 'sidebar', 'collapse'],
+  },
+  {
+    id: 'capabilities',
+    group: 'app',
+    label: 'Capabilities',
+    description: 'Turn KOVA-WORK features on or off and control tool access mode',
+    icon: 'sparkle',
+    resettable: false,
+    keywords: ['capabilities', 'tools', 'kits', 'artifacts', 'browser', 'terminal', 'computer', 'mcp', 'plugins', 'skills', 'voice', 'memory', 'auto', 'demand', 'always'],
   },
   {
     id: 'workspaces',

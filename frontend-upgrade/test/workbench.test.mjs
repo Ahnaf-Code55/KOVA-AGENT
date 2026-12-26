@@ -12,14 +12,15 @@ import {
   stripAnsi,
 } from '../src/workbenchLogic.ts';
 
-test('WORKBENCH_TABS lists browser, terminal, computer, files, changes', () => {
+test('WORKBENCH_TABS lists kits, browser, terminal, computer, files, changes', () => {
   assert.deepEqual(
     WORKBENCH_TABS.map(t => t.id),
-    ['browser', 'terminal', 'computer', 'files', 'changes'],
+    ['kits', 'browser', 'terminal', 'computer', 'files', 'changes'],
   );
   assert.deepEqual(
     WORKBENCH_LAUNCHER_ITEMS.map(item => [item.label, item.id, item.keyCode]),
     [
+      ['Kits', 'kits', 'k'],
       ['Review', 'changes', 'r'],
       ['Diff', 'diff', 'd'],
       ['Browser', 'browser', 'b'],

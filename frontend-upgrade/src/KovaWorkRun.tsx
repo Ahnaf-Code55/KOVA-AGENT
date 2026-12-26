@@ -3,6 +3,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { detectRunTarget } from './engineRouting';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
+import { extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
+import { emitToast } from './toastLogic';
+import './kits.css';
 
 type RunHandle = { runId: string; providerId: string; bin: string; repoCwd: string };
 type RunPoll = {
@@ -140,6 +143,9 @@ export default function KovaWorkRun({
   onRevertPrompt,
   onBusyChange,
   stopSignal,
+  onKitsExtracted,
+  onOpenKit,
+  kitsEnabled = true,
 }: {
   workspaceId?: string;
   providerId: string;
@@ -156,6 +162,9 @@ export default function KovaWorkRun({
   onRevertPrompt: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
   stopSignal?: number;
+  onKitsExtracted?: (kits: KitItem[]) => void;
+  onOpenKit?: (kit: KitItem) => void;
+  kitsEnabled?: boolean;
 }) {
   const available = isTauri();
   const [repoCwd, setRepoCwd] = useState('');
@@ -176,6 +185,47 @@ export default function KovaWorkRun({
   const logRef = useRef<HTMLPreElement>(null);
   const sessionIdRef = useRef<string | null>(null);
   const prevStopRef = useRef(stopSignal ?? 0);
+  const emittedKitTurnsRef = useRef(new Set<string>());
+  const notifiedTurnsRef = useRef(new Set<string>());
+  const lastApprovalToastRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!pendingApproval) {
+      lastApprovalToastRef.current = null;
+      return;
+    }
+    if (lastApprovalToastRef.current === pendingApproval.callId) return;
+    lastApprovalToastRef.current = pendingApproval.callId;
+    emitToast({
+      category: 'question_permission',
+      title: `Approval needed: ${pendingApproval.toolName}`,
+      body: pendingApproval.summary,
+      sticky: true,
+    });
+  }, [pendingApproval]);
+
+  useEffect(() => {
+    for (const turn of turns) {
+      if (turn.status !== 'done' || notifiedTurnsRef.current.has(turn.id)) continue;
+      notifiedTurnsRef.current.add(turn.id);
+      const isResearch = Boolean(turn.toolCalls && turn.toolCalls.length > 0);
+      emitToast({
+        category: isResearch ? 'research_complete' : 'response_finished',
+        title: isResearch ? 'Research complete' : 'Response finished',
+        body: turn.prompt.slice(0, 90),
+      });
+    }
+  }, [turns]);
+
+  useEffect(() => {
+    if (!onKitsExtracted) return;
+    for (const turn of turns) {
+      if (turn.status !== 'done' || !turn.output || emittedKitTurnsRef.current.has(turn.id)) continue;
+      emittedKitTurnsRef.current.add(turn.id);
+      const found = extractKitsFromOutput(turn.output, turn.id, turn.prompt);
+      if (found.length > 0) onKitsExtracted(found);
+    }
+  }, [turns, onKitsExtracted]);
 
   const selectedEngineProvider = ENGINE_PROVIDERS.find(p => p.id === engineProviderId);
 
@@ -628,6 +678,31 @@ export default function KovaWorkRun({
                   <div className="kova-run-panel">
                     <pre ref={idx === turns.length - 1 ? logRef : undefined} className="kova-run-log">{turn.output}</pre>
                   </div>
+                  {(() => {
+                    const turnKits = kitsEnabled && turn.status === 'done' ? extractKitsFromOutput(turn.output, turn.id, turn.prompt) : [];
+                    if (turnKits.length === 0) return null;
+                    return (
+                      <div className="kova-kit-cards" aria-label="Generated Kits">
+                        {turnKits.map(kit => (
+                          <button
+                            key={kit.id}
+                            type="button"
+                            className="kova-kit-card"
+                            onClick={() => onOpenKit?.(kit)}
+                          >
+                            <span className="kova-kit-card-left">
+                              <span className="kits-kind-pill">{kitKindLabel(kit.kind, kit.language)}</span>
+                              <span className="kova-kit-card-copy">
+                                <span className="kova-kit-card-title">{kit.title}</span>
+                                <span className="kova-kit-card-meta">v{kit.version} · {kit.content.split('\n').length} lines</span>
+                              </span>
+                            </span>
+                            <span className="kova-kit-card-cta">Open Kit ›</span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   <MessageActions
                     targetKey={`${turn.id}-a`}
                     copiedKey={copiedKey}

@@ -3,6 +3,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Icon } from './screens/work-icons';
 import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
+import KitsPane from './KitsPane';
+import type { KitItem, KitKind } from './kits';
+import type { CapabilitiesState } from './capabilities';
 import {
   LOCAL_DEV_BOOKMARKS,
   WORKBENCH_LAUNCHER_ITEMS,
@@ -37,6 +40,9 @@ const PTY_ID = 'kova-workbench-term';
 
 function TabGlyph({ id }: { id: WorkbenchTab }) {
   const p = { width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
+  if (id === 'kits') {
+    return <Icon name="layers" size={12} strokeWidth={1.8} />;
+  }
   if (id === 'browser') {
     return <svg {...p}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>;
   }
@@ -79,6 +85,13 @@ export default function KovaWorkbench({
   onToggleWidth,
   onClose,
   onOpenTrustedRepos,
+  kits = [],
+  activeKitId = null,
+  onSelectKit,
+  onCreateKit,
+  onUpdateKit,
+  onDeleteKit,
+  capabilities,
 }: {
   open: boolean;
   widthMode: WorkbenchWidthMode;
@@ -87,6 +100,13 @@ export default function KovaWorkbench({
   onToggleWidth: () => void;
   onClose: () => void;
   onOpenTrustedRepos: () => void;
+  kits?: KitItem[];
+  activeKitId?: string | null;
+  onSelectKit?: (id: string | null) => void;
+  onCreateKit?: (kind: KitKind) => void;
+  onUpdateKit?: (id: string, patch: { title?: string; content?: string }) => void;
+  onDeleteKit?: (id: string) => void;
+  capabilities?: CapabilitiesState;
 }) {
   const activeTab: WorkbenchTab | null = activeView === 'launcher' || activeView === 'diff' ? null : activeView;
   const available = isTauri();
@@ -524,6 +544,18 @@ export default function KovaWorkbench({
     });
   })();
 
+  const tabAllowed = (id: WorkbenchTab | 'diff'): boolean => {
+    if (!capabilities) return true;
+    if (id === 'kits') return capabilities.kits;
+    if (id === 'browser') return capabilities.browser;
+    if (id === 'terminal') return capabilities.terminal;
+    if (id === 'computer') return capabilities.computer;
+    if (id === 'files') return capabilities.files;
+    return capabilities.gitReview;
+  };
+  const visibleTabs = WORKBENCH_TABS.filter(t => tabAllowed(t.id));
+  const visibleLauncherItems = WORKBENCH_LAUNCHER_ITEMS.filter(item => tabAllowed(item.id));
+
   if (!open) return null;
 
   const repoPicker = available && (
@@ -560,7 +592,7 @@ export default function KovaWorkbench({
           </button>
           {activeView !== 'launcher' && (
             <>
-              {WORKBENCH_TABS.map(tab => (
+              {visibleTabs.map(tab => (
                 <button
                   key={tab.id}
                   type="button"
@@ -607,7 +639,7 @@ export default function KovaWorkbench({
       <div className="kwb-body" role="tabpanel">
         {activeView === 'launcher' && (
           <div className="kwb-launcher" aria-label="Quick tools">
-            {WORKBENCH_LAUNCHER_ITEMS.map(item => (
+            {visibleLauncherItems.map(item => (
               <button
                 key={item.id}
                 type="button"
@@ -632,6 +664,16 @@ export default function KovaWorkbench({
               </button>
             ))}
           </div>
+        )}
+        {activeTab === 'kits' && (
+          <KitsPane
+            kits={kits}
+            activeKitId={activeKitId}
+            onSelectKit={id => onSelectKit?.(id)}
+            onCreateKit={kind => onCreateKit?.(kind)}
+            onUpdateKit={(id, patch) => onUpdateKit?.(id, patch)}
+            onDeleteKit={id => onDeleteKit?.(id)}
+          />
         )}
         {activeTab === 'browser' && (
           <>

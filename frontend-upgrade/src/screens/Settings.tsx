@@ -35,11 +35,29 @@ import {
   type SettingsSectionId,
   type ThemeMode,
 } from '../settingsLogic';
+import {
+  CAPABILITY_CATALOG,
+  TOOL_ACCESS_OPTIONS,
+  defaultCapabilities,
+  loadCapabilities,
+  saveCapabilities,
+  type CapabilitiesState,
+  type CapabilityGroup,
+  type ToolAccessMode,
+} from '../capabilities';
+import {
+  TOAST_CATEGORY_META,
+  emitToast,
+  loadToastPrefs,
+  saveToastPrefs,
+  type ToastPrefs,
+} from '../toastLogic';
 import './settings-page.css';
 
 const CORE_SETTINGS_IDS: ReadonlySet<SettingsSectionId> = new Set([
   'general',
   'appearance',
+  'capabilities',
   'models',
   'repos',
   'extensions',
@@ -56,6 +74,139 @@ export interface SettingsProps {
   onRunSetupWizard?: () => void;
   onNavigate: (page: string) => void;
   onBack?: () => void;
+}
+
+function CapabilitiesSheet({
+  onBotEnabledChange,
+}: {
+  onBotEnabledChange: (enabled: boolean) => void;
+}) {
+  const [caps, setCaps] = useState<CapabilitiesState>(() => loadCapabilities());
+  const [toastPrefs, setToastPrefs] = useState<ToastPrefs>(() => loadToastPrefs());
+  const groups: CapabilityGroup[] = ['Workbench', 'Agent & Tools', 'Interface'];
+  const activeToolOpt = TOOL_ACCESS_OPTIONS.find((o) => o.id === caps.toolAccess) ?? TOOL_ACCESS_OPTIONS[0];
+
+  function update(next: CapabilitiesState) {
+    setCaps(next);
+    saveCapabilities(next);
+  }
+
+  function updateToast(next: ToastPrefs) {
+    setToastPrefs(next);
+    saveToastPrefs(next);
+  }
+
+  return (
+    <div className="sp-stack">
+      <section className="sp-sheet" aria-label="Tool access mode">
+        <div className="sp-sheet-head">
+          <div>
+            <h2>Tool access</h2>
+            <p>{activeToolOpt.description}</p>
+          </div>
+          <button
+            type="button"
+            className="sp-btn"
+            onClick={() => {
+              const reset = defaultCapabilities();
+              update(reset);
+              onBotEnabledChange(reset.floatingAssistant);
+            }}
+          >
+            Reset defaults
+          </button>
+        </div>
+        <ul className="sp-rows">
+          <li className="sp-row">
+            <div className="sp-row-label">
+              <span className="sp-row-title">Loading policy</span>
+              <p className="sp-row-desc">Choose how KOVA-WORK exposes enabled MCP, plugin, skill, and built-in tools</p>
+              <span className="sp-provenance">localStorage</span>
+            </div>
+            <div className="sp-row-control">
+              <SegmentedControl<ToolAccessMode>
+                groupLabel="Tool access mode"
+                value={caps.toolAccess}
+                options={TOOL_ACCESS_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
+                onChange={(mode) => update({ ...caps, toolAccess: mode })}
+              />
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      {groups.map((groupName) => (
+        <section key={groupName} className="sp-sheet" aria-label={`${groupName} capabilities`}>
+          <div className="sp-sheet-head">
+            <div>
+              <h2>{groupName}</h2>
+              <p>Enable or disable individual {groupName.toLowerCase()} features immediately</p>
+            </div>
+          </div>
+          <ul className="sp-rows">
+            {CAPABILITY_CATALOG.filter((item) => item.group === groupName).map((item) => (
+              <li key={item.id} className="sp-row">
+                <div className="sp-row-label">
+                  <label className="sp-row-title" htmlFor={`sp-cap-${item.id}`}>{item.label}</label>
+                  <p className="sp-row-desc">{item.description}</p>
+                </div>
+                <div className="sp-row-control">
+                  <SwitchControl
+                    id={`sp-cap-${item.id}`}
+                    checked={Boolean(caps[item.id])}
+                    label={item.label}
+                    onChange={(enabled) => {
+                      const next = { ...caps, [item.id]: enabled };
+                      update(next);
+                      if (item.id === 'floatingAssistant') onBotEnabledChange(enabled);
+                    }}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+
+      <section className="sp-sheet" aria-label="Notifications and toasts">
+        <div className="sp-sheet-head">
+          <div>
+            <h2>Notifications &amp; toasts</h2>
+            <p>Choose which events show toast alerts in KOVA-WORK</p>
+          </div>
+          <button
+            type="button"
+            className="sp-btn"
+            onClick={() => emitToast({
+              category: 'product_updates',
+              title: 'Kits, Capabilities & Toasts ready',
+              body: 'Sample notification — adjust any category below.',
+            })}
+          >
+            Preview toast
+          </button>
+        </div>
+        <ul className="sp-rows">
+          {TOAST_CATEGORY_META.map((cat) => (
+            <li key={cat.id} className="sp-row">
+              <div className="sp-row-label">
+                <label className="sp-row-title" htmlFor={`sp-toast-${cat.id}`}>{cat.label}</label>
+                <p className="sp-row-desc">{cat.description}</p>
+              </div>
+              <div className="sp-row-control">
+                <SwitchControl
+                  id={`sp-toast-${cat.id}`}
+                  checked={toastPrefs[cat.id]}
+                  label={cat.label}
+                  onChange={(enabled) => updateToast({ ...toastPrefs, [cat.id]: enabled })}
+                />
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
 }
 
 interface AuditStatsSummary {
@@ -712,6 +863,34 @@ export default function Settings({
 
               {activeSection === 'appearance' && (
                 <section className="sp-sheet" aria-label="Appearance settings">
+                  <div className="sp-theme-cards" role="radiogroup" aria-label="Theme preset">
+                    {([
+                      ['system', 'System', 'Matches OS theme'],
+                      ['light', 'Light', 'Warm paper canvas'],
+                      ['dark', 'Dark', 'Deep matte charcoal'],
+                    ] as Array<[ThemeMode, string, string]>).map(([modeId, label, desc]) => (
+                      <button
+                        key={modeId}
+                        type="button"
+                        role="radio"
+                        aria-checked={draft.theme === modeId}
+                        className="sp-theme-card"
+                        data-preview={modeId}
+                        disabled={saving}
+                        onClick={() => {
+                          applyTheme(modeId);
+                          updateDraft((prev) => ({ ...prev, theme: modeId }));
+                        }}
+                      >
+                        <span className="sp-theme-swatch" aria-hidden="true">
+                          <span className="sp-theme-swatch-side" />
+                          <span className="sp-theme-swatch-main" />
+                        </span>
+                        <span className="sp-theme-card-label">{label}</span>
+                        <span className="sp-theme-card-desc">{desc}</span>
+                      </button>
+                    ))}
+                  </div>
                   <ul className="sp-rows">
                     <li className="sp-row">
                       <div className="sp-row-label">
@@ -732,6 +911,26 @@ export default function Settings({
                           onChange={(next) => {
                             applyTheme(next);
                             updateDraft((prev) => ({ ...prev, theme: next }));
+                          }}
+                        />
+                      </div>
+                    </li>
+
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-app-bot-visible">Show floating assistant</label>
+                        <p className="sp-row-desc">Display the quick-prompt KOVA icon in the bottom-right corner across screens</p>
+                        <span className="sp-provenance">localStorage</span>
+                      </div>
+                      <div className="sp-row-control">
+                        <SwitchControl
+                          id="sp-app-bot-visible"
+                          checked={draft.showFloatingAgent}
+                          label="Show floating assistant"
+                          disabled={saving}
+                          onChange={(next) => {
+                            onBotEnabledChange(next);
+                            updateDraft((prev) => ({ ...prev, showFloatingAgent: next }));
                           }}
                         />
                       </div>
@@ -779,6 +978,10 @@ export default function Settings({
                   </ul>
                   {renderConfirmStrip('appearance', 'Appearance')}
                 </section>
+              )}
+
+              {activeSection === 'capabilities' && (
+                <CapabilitiesSheet onBotEnabledChange={onBotEnabledChange} />
               )}
 
               {activeSection === 'workspaces' && (
