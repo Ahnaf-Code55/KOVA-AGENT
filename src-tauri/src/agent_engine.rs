@@ -618,6 +618,7 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "refactor", "build", "test", "compile", "cargo", "npm ", "node ",
         "python", "script", "implement", "update ", "change ", "debug",
         "file", "repo", "codebase", "project", "inspect", "open ",
+        "directory", "pwd", "cwd", "working dir", "where am i",
         "create a file", "create file", "add a ", "modify", "rewrite", "run ",
     ];
     let wants_lean = CODE_EXTS.iter().any(|ext| lower.contains(ext))
@@ -3944,7 +3945,10 @@ fn load_prior_conversation_messages(
     };
     let filtered: Vec<_> = events
         .iter()
-        .filter(|ev| max_seq.is_none_or(|cap| ev.seq <= cap))
+        .filter(|ev| {
+            max_seq.is_none_or(|cap| ev.seq <= cap)
+                && matches!(ev.event_type.as_str(), "user_prompt" | "assistant_message")
+        })
         .collect();
     let mut out = Vec::new();
     for ev in filtered.iter().rev().take(24).rev() {
@@ -4526,12 +4530,21 @@ pub(crate) fn start_engine_run_inner(
     permission_mode: Option<PermissionMode>,
     system_prompt_override: Option<String>,
     tool_access: Option<String>,
+    harness_lock: Option<&HarnessLock>,
 ) -> Result<EngineRunHandle, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
     }
     let trusted = read_trusted_repos()?;
-    let trusted_repo = resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?;
+    // Hold the harness lock only for the trusted-repo trust check, then release
+    // it before any SQLite/keyring I/O (session creation, secret resolution).
+    let trusted_repo = match harness_lock {
+        Some(lock) => {
+            let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
+            resolve_trusted_repo_with_list(Some(repo_cwd.clone()), &trusted)?
+        }
+        None => resolve_trusted_repo_with_list(Some(repo_cwd.clone()), &trusted)?,
+    };
     let (protocol, base_url) = resolve_engine_provider(&provider)?;
     let budget = harness_budget_check(1, 0.0, 0.05)
         .map_err(|e| format!("Budget check failed (failing closed): {e}"))?;
@@ -4597,13 +4610,15 @@ pub(crate) fn start_engine_run_inner(
         .filter(|s| !s.is_empty());
     let mut system_parts = vec![
         custom_base.unwrap_or_else(|| default_base_prompt.to_string()),
+        format!(
+            "Environment:\n- Working directory: {}\n- Platform: {}\n- Current UTC time: {}",
+            trusted_repo.display(),
+            std::env::consts::OS,
+            current_utc_timestamp()
+        ),
         UNTRUSTED_DATA_SECURITY_RULE.to_string(),
     ];
     if tool_tier == ToolTier::Full {
-        system_parts.push(format!(
-            "Current UTC time: {}. Compute requested city/timezone local times from this clock.",
-            current_utc_timestamp()
-        ));
         if let Some(ext) = build_session_extensions_context(1536) {
             system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
         }
@@ -5094,7 +5109,6 @@ pub fn engine_run_start(
     system_prompt: Option<String>,
     tool_access: Option<String>,
 ) -> Result<EngineRunHandle, String> {
-    let _g = harness_lock.0.lock().map_err(|_| "harness lock poisoned")?;
     start_engine_run_inner(
         engine_state.inner(),
         store_state.inner(),
@@ -5109,6 +5123,7 @@ pub fn engine_run_start(
         permission_mode,
         system_prompt,
         tool_access,
+        Some(&harness_lock),
     )
 }
 
@@ -5570,6 +5585,7 @@ mod tests {
         assert_eq!(select_tool_tier("is it raining in Kuala Lumpur", Some("auto")), ToolTier::Full);
         assert_eq!(select_tool_tier("btc price right now", Some("auto")), ToolTier::Full);
         assert_eq!(select_tool_tier("update my template file", Some("auto")), ToolTier::Lean);
+        assert!(select_tool_tier("which directory are you in?", Some("auto")) == ToolTier::Lean);
         assert_eq!(select_tool_tier("make a temporary helper", Some("auto")), ToolTier::None);
         assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00 UTC (Thu)");
         assert_eq!(format_utc_timestamp(1_709_210_096), "2024-02-29 12:34:56 UTC (Thu)");

@@ -277,7 +277,13 @@ export default function HomeComposer({
   useEffect(() => {
     if (!available) return;
     let alive = true;
-    const refreshFolder = () => {
+    const refreshFolder = (ev?: Event) => {
+      const selected = (ev as CustomEvent<{ selected?: string }> | undefined)?.detail?.selected;
+      if (selected) {
+        setActiveFolder(selected);
+        setFolderTrusted(true);
+        return;
+      }
       invoke<string[]>('harness_trusted_repos_list').then(list => {
         if (!alive) return;
         if (Array.isArray(list) && list.length > 0) {

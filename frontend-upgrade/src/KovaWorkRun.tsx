@@ -553,7 +553,12 @@ export default function KovaWorkRun({
   useEffect(() => {
     if (!available) return;
     let alive = true;
-    const refresh = () => {
+    const refresh = (ev?: Event) => {
+      const selected = (ev as CustomEvent<{ selected?: string }> | undefined)?.detail?.selected;
+      if (selected) {
+        setRepoCwd(selected);
+        return;
+      }
       invoke<string[]>('harness_trusted_repos_list').then(list => {
         if (!alive) return;
         if (Array.isArray(list) && list.length > 0) {

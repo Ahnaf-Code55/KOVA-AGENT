@@ -11,8 +11,7 @@ export type CapabilityId =
   | 'pluginsSkills'
   | 'voiceInput'
   | 'autoMemory'
-  | 'floatingAssistant'
-  | 'homeSnow';
+  | 'floatingAssistant';
 
 export type CapabilityGroup = 'Workbench' | 'Agent & Tools' | 'Interface';
 
@@ -112,13 +111,6 @@ export const CAPABILITY_CATALOG: ReadonlyArray<CapabilityMeta> = [
     label: 'Floating assistant button',
     description: 'Dock the quick-prompt KOVA button in the bottom-right corner across screens',
     defaultEnabled: false,
-  },
-  {
-    id: 'homeSnow',
-    group: 'Interface',
-    label: 'Home snow & snowman',
-    description: 'Calm falling snow and interactive snowman on Home (turn off to lower CPU usage)',
-    defaultEnabled: true,
   },
 ];
 

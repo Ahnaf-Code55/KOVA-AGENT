@@ -531,7 +531,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
       gl.uniform1f(time, t);
       gl.uniform1f(power, energy);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      if (!still) frame = requestAnimationFrame(draw);
+      if (!still && (charge.current > 0.005 || energy > 0.005)) {
+        frame = requestAnimationFrame(draw);
+      }
     };
     const sync = () => {
       cancelAnimationFrame(frame);

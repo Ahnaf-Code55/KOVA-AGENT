@@ -3,8 +3,6 @@ import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
 import { SplashFeather } from './components/SplashFeather';
-import { HomeSnow } from './components/HomeSnow';
-import { PromptSnowToy } from './components/PromptSnowToy';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -755,7 +753,6 @@ function App() {
       <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => navigateSection('Tasks')} /></div>
     </div>
     {section==='KOVA Agent' && <main className="agent-home chat-home">
-      {capabilities.homeSnow && <HomeSnow dimmed={homeHasTurns} />}
       <KovaStatusPanel
         workspace={workspace}
         draft={homeDraft}
@@ -834,7 +831,6 @@ function App() {
           }}
           onRevertPrompt={prompt => setHomeDraft(prompt)}
         />
-        {!homeHasTurns && capabilities.homeSnow && <PromptSnowToy />}
         <HomeComposer
           draft={homeDraft}
           setDraft={setHomeDraft}
