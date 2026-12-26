@@ -4706,7 +4706,13 @@ pub(crate) fn start_engine_run_inner(
     };
 
     let caps = capabilities.unwrap_or_default();
-    let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
+    let routed_tier = select_tool_tier(&prompt, tool_access.as_deref());
+    // Never strip tools mid-conversation on short follow-ups ("are you sure?", "do it", etc.).
+    let tool_tier = if routed_tier == ToolTier::None && !initial_history.is_empty() {
+        ToolTier::Lean
+    } else {
+        routed_tier
+    };
     let default_base_prompt = default_system_prompt_for_tier(tool_tier);
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
