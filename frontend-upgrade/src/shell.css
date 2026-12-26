@@ -337,21 +337,28 @@
 }
 .shell-content .chat-home-brand {
   margin: 0;
-  gap: 10px;
+  gap: 11px;
 }
 .shell-content .chat-home-brand h1 {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: clamp(17px, 1.5vw, 19px);
-  font-weight: 500;
+  font-size: clamp(19px, 1.65vw, 21px);
+  font-weight: 600;
   line-height: 1.15;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.01em;
   color: var(--text);
 }
 .shell-content .chat-home-brand .agent-home-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.shell-content .chat-home-brand .agent-home-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 .shell-content .chat-home-inner > .kova-prompt {
   width: 100%;

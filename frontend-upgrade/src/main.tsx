@@ -748,7 +748,7 @@ function App() {
       <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
         {!homeHasTurns && (
           <BlurFade duration={0.22} offset={5} blur="2px">
-            <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA Agent"><img src={kovaLogo} alt="" width={40} height={40}/></span><h1>Kova Work</h1></div>
+            <div className="chat-home-brand"><span className="agent-home-mark" role="img" aria-label="KOVA WORK"><img src={kovaLogo} alt="" width={29} height={29}/></span><h1>KOVA WORK</h1></div>
           </BlurFade>
         )}
         <KovaWorkRun
