@@ -51,6 +51,8 @@ pub struct RunnerRetryPlan {
     pub handoff_packet: RetryHandoffPacket,
 }
 
+static RETRY_STEP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const RETRY_STATE_BYTES: u64 = 256 * 1024;
 const RETRY_BACKOFF_BASE_MS: u64 = 1_000;
 const RETRY_BACKOFF_MAX_MS: u64 = 60_000;
@@ -115,7 +117,7 @@ pub fn gate_retry(
     now_ms: i64,
 ) -> (u32, u64) {
     let current = caller_attempt.max(persisted_attempts);
-    let remaining = if persisted_attempts > 0 && current <= persisted_attempts {
+    let remaining = if persisted_attempts > 0 {
         remaining_backoff_ms(persisted_attempts, last_attempt_at, now_ms)
     } else {
         0
@@ -350,6 +352,7 @@ pub fn runner_retry_step(
     used_cost_usd: f64,
     last_error: Option<String>,
 ) -> Result<RunnerRetryStepResult, String> {
+    let _guard = RETRY_STEP_LOCK.lock().map_err(|_| "Retry state lock poisoned")?;
     let cap = max_attempts.unwrap_or(3).clamp(1, 5);
     let state_path = retry_state_path()?;
     let mut state_file = load_retry_state(&state_path)?;
@@ -525,7 +528,7 @@ pub fn runner_retry_step(
         t.last_error = Some(
             cap_error_text(last_error.as_deref()).unwrap_or_else(|| plan.reason.clone()),
         );
-        t.last_attempt_at = now_ms;
+        t.last_attempt_at = now_unix_ms();
     }
     save_retry_state(&state_path, &state_file)?;
 
@@ -775,8 +778,8 @@ mod tests {
         assert_eq!(gate_retry(1, 1, now - 100, now), (1, 900));
         // Window elapsed.
         assert_eq!(gate_retry(1, 1, now - 5_000, now), (1, 0));
-        // Caller ahead of the floor: no backoff.
-        assert_eq!(gate_retry(5, 2, now, now), (5, 0));
+        // Caller ahead of the floor still waits for the saved failure.
+        assert_eq!(gate_retry(5, 2, now, now), (5, 2_000));
     }
 
     #[test]

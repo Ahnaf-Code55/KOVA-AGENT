@@ -15,8 +15,8 @@ use crate::agent_store::{
     search_memories, AgentStoreState,
 };
 use crate::extensions::{
-    build_session_extensions_context, call_enabled_mcp_tool, discover_enabled_mcp_tools,
-    looks_like_raw_secret, MountedMcpTool,
+    build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
+    discover_enabled_mcp_tools, load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids, release_breaker_probe,
@@ -136,7 +136,7 @@ struct ApprovalGate {
 fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall" | "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot"
+        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall" | "load_skill" | "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot"
     )
 }
 
@@ -147,7 +147,7 @@ fn is_edit_tool(name: &str) -> bool {
 fn is_untrusted_external_tool(name: &str) -> bool {
     matches!(
         name,
-        "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot" | "mcp_call"
+        "load_skill" | "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot" | "mcp_call"
     ) || name.starts_with("mcp__")
 }
 
@@ -500,6 +500,13 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "url": { "type": "string" }
             }}
         }}),
+        json!({ "type": "function", "function": {
+            "name": "load_skill",
+            "description": "Load a specialized skill's SKILL.md instructions on demand by skill ID.",
+            "parameters": { "type": "object", "required": ["id"], "properties": {
+                "id": { "type": "string", "description": "Skill ID from the available skills list" }
+            }}
+        }}),
     ];
 
     for mcp in dynamic_mcp.iter().take(MAX_DYNAMIC_MCP_TOOLS) {
@@ -518,6 +525,7 @@ pub fn tool_definitions_openai() -> Value {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) enum ToolTier {
     /// Zero tool schemas — pure chat / greetings (~27 base tokens total).
     None,
@@ -529,6 +537,7 @@ pub(crate) enum ToolTier {
 
 const LEAN_CORE_TOOLS: &[&str] = &["read_file", "write_file", "edit_file", "run_command"];
 
+#[allow(dead_code)]
 fn contains_word(haystack: &str, word: &str) -> bool {
     haystack
         .split(|c: char| !c.is_alphanumeric())
@@ -568,6 +577,7 @@ fn current_utc_timestamp() -> String {
 }
 
 /// Zero-cost deterministic tool tier router wired to Settings → Capabilities → Tool access.
+#[allow(dead_code)]
 pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolTier {
     let mode = tool_access.unwrap_or("auto").trim().to_ascii_lowercase();
     if mode == "always" {
@@ -581,6 +591,7 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "mkdir", "create dir", "list dir", "ls ", "tree", "folder",
         "memory", "remember", "recall", "mcp", "connector", "extension",
         "plugin", "lsp", "diagnostic", "typecheck", "lint",
+        "load skill", "use skill", "my skills", "what skills", "list skills",
         "internet", "online", "web ", "browse", "fetch", "look up", "lookup",
         "latest", "changelog", "release", "news", "today", "current ",
         "http://", "https://", "website", "url", "docs ", "documentation",
@@ -593,7 +604,7 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "chrome", "chromium", "browser", "open tab", "active tab", "click ", "fill ", "scroll",
     ];
     const FULL_WORDS: &[&str] = &[
-        "temp", "temps", "temperature", "temperatures", "forecast", "humidity",
+        "web", "temp", "temps", "temperature", "temperatures", "forecast", "humidity",
         "rain", "raining", "sunny", "cloudy", "snowing", "timezone", "clock",
         "celsius", "fahrenheit", "stock", "stocks", "crypto", "bitcoin",
         "btc", "eth", "forex", "tweet", "tweets", "headline", "headlines",
@@ -632,6 +643,79 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
     }
 }
 
+const GLOBAL_INSTRUCTION_FILES: &[&str] = &["SOUL.md", "USER.md", "MEMORY.md", "TOOLS.md"];
+const PROJECT_INSTRUCTION_FILES: &[&str] = &["KOVA.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+const MAX_INSTRUCTION_FILE_BYTES: usize = 2048;
+
+fn read_confined_md_file(base_dir: &Path, filename: &str, max_bytes: usize) -> Option<String> {
+    let Ok(canon_base) = fs::canonicalize(base_dir) else {
+        return None;
+    };
+    let candidate = canon_base.join(filename);
+    if !candidate.exists() {
+        return None;
+    }
+    let Ok(canon_file) = fs::canonicalize(&candidate) else {
+        return None;
+    };
+    if !canon_file.starts_with(&canon_base) || !canon_file.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&canon_file).ok()?;
+    let cleaned = raw.replace('\0', "").trim().to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cap_utf8(&cleaned, max_bytes))
+}
+
+/// Auto-loads global user `.md` files (`~/.kova/{SOUL,USER,MEMORY,TOOLS}.md`) and
+/// repo-local project instruction files (`{KOVA,AGENTS,CLAUDE,GEMINI}.md`).
+/// Project files are wrapped as untrusted external data so cloned repos cannot hijack instructions.
+pub(crate) fn load_instruction_md_context(
+    repo_root: &Path,
+    global_dir: Option<&Path>,
+    max_total_bytes: usize,
+) -> (Option<String>, Option<String>) {
+    let mut global_parts = Vec::new();
+    let mut global_used = 0usize;
+    let half_cap = max_total_bytes / 2;
+
+    if let Some(dir) = global_dir {
+        for name in GLOBAL_INSTRUCTION_FILES {
+            if global_used >= half_cap {
+                break;
+            }
+            let remaining = (half_cap - global_used).min(MAX_INSTRUCTION_FILE_BYTES);
+            if let Some(text) = read_confined_md_file(dir, name, remaining) {
+                let block = format!("# User instructions ({name})\n{text}");
+                global_used = global_used.saturating_add(block.len());
+                global_parts.push(block);
+            }
+        }
+    }
+
+    let mut project_parts = Vec::new();
+    let mut project_used = 0usize;
+    for name in PROJECT_INSTRUCTION_FILES {
+        if project_used >= max_total_bytes.saturating_sub(global_used) {
+            break;
+        }
+        let remaining = max_total_bytes
+            .saturating_sub(global_used + project_used)
+            .min(MAX_INSTRUCTION_FILE_BYTES);
+        if let Some(text) = read_confined_md_file(repo_root, name, remaining) {
+            let block = format!("# Project instructions ({name})\n{text}");
+            project_used = project_used.saturating_add(block.len());
+            project_parts.push(block);
+        }
+    }
+
+    let global_out = (!global_parts.is_empty()).then(|| global_parts.join("\n\n"));
+    let project_out = (!project_parts.is_empty()).then(|| project_parts.join("\n\n"));
+    (global_out, project_out)
+}
+
 pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static str {
     match tool_tier {
         ToolTier::None => {
@@ -648,11 +732,12 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Keep replies concise and direct with exact file paths and concrete outcomes. Be honest about the underlying model you are running."
         }
         ToolTier::Full => {
-            "You are an autonomous coding and research agent inside Kova Work with local repo tools, live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and companion Chromium tools (browser_tabs, browser_snapshot, browser_action).\n\
+            "You are an autonomous coding and research agent inside Kova Work with local repo tools, on-demand skill loading (load_skill), live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and browser tools (browser_tabs, browser_snapshot, browser_action).\n\
+             - Harness: run independent tool calls in parallel. Prefer dedicated tools (read_file, write_file, edit_file, search_text, list_dir) over run_command; use write_file to create/replace files and edit_file for targeted changes.\n\
              - Live info: for weather, temperature, news, prices, sports, docs, changelogs, or URLs, call web_search or web_fetch proactively — never claim you lack internet, weather, or live access. Compute local times from Current UTC time below.\n\
-             - Code changes: read files before editing, keep edits minimal and idiomatic, avoid unrelated refactors or unrequested dependencies, and run relevant tests/checks before claiming done.\n\
-             - Honesty & stops: never invent file contents, URLs, search results, or tool outputs. If a tool is blocked or fails repeatedly, stop retrying and explain the exact error or what is needed (e.g., a Search API key in Connectors).\n\
-             - Style: concise, direct, grounded in tool output. Be honest about the underlying model you are running."
+             - Code & files: read files before editing, treat unfamiliar files as user work before overwriting or deleting, keep edits minimal and idiomatic, and run relevant tests/checks before claiming done.\n\
+             - Skills: when a listed skill matches the task, call load_skill(id) to load its instructions.\n\
+             - Honesty & stops: never invent file contents, URLs, search results, or tool outputs. If a tool is blocked or fails repeatedly, stop retrying and explain the exact error. Be concise, direct, and honest about the underlying model you are running."
         }
     }
 }
@@ -2032,18 +2117,35 @@ pub fn resolve_contained_path(
     if clean.contains('\0') {
         return Err("Path contains NUL byte".into());
     }
+    let canonical_root = fs::canonicalize(repo_root)
+        .map_err(|e| format!("Trusted repo root inaccessible: {e}"))?;
     let rel_path = Path::new(if clean.is_empty() { "." } else { clean });
-    if rel_path.is_absolute() {
-        return Err("Absolute paths are rejected; use a path relative to the repo root".into());
-    }
+    // Match OpenCode's path rule: accept absolute paths strictly inside repo_root,
+    // while continuing to block any path outside the trusted repository.
+    let rel_owned: PathBuf;
+    let rel_path = if rel_path.is_absolute() {
+        if let Ok(stripped) = rel_path.strip_prefix(&canonical_root) {
+            rel_owned = stripped.to_path_buf();
+            rel_owned.as_path()
+        } else if let Ok(canon_in) = fs::canonicalize(rel_path) {
+            if let Ok(stripped) = canon_in.strip_prefix(&canonical_root) {
+                rel_owned = stripped.to_path_buf();
+                rel_owned.as_path()
+            } else {
+                return Err("Absolute path outside the trusted repo root is rejected".into());
+            }
+        } else {
+            return Err("Absolute path outside the trusted repo root is rejected".into());
+        }
+    } else {
+        rel_path
+    };
     if rel_path
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
         return Err("Parent-directory traversal ('..') is blocked".into());
     }
-    let canonical_root = fs::canonicalize(repo_root)
-        .map_err(|e| format!("Trusted repo root inaccessible: {e}"))?;
     let joined = canonical_root.join(rel_path);
     if joined.exists() {
         let canonical = fs::canonicalize(&joined)
@@ -2319,6 +2421,9 @@ pub(crate) fn execute_tool_with_runtime(
         "list_dir" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or(".");
             let dir = resolve_contained_path(repo_root, rel, false)?;
+            if dir.is_file() {
+                return Err(format!("'{rel}' is a file, not a directory — use read_file to inspect it."));
+            }
             let mut items = Vec::new();
             for entry in fs::read_dir(&dir).map_err(|e| format!("read_dir failed: {e}"))?.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -2406,7 +2511,7 @@ pub(crate) fn execute_tool_with_runtime(
         })(),
         "run_command" => (|| -> Result<String, String> {
             let bin = call.args.get("bin").and_then(Value::as_str).unwrap_or("");
-            let args: Vec<String> = call
+            let mut args: Vec<String> = call
                 .args
                 .get("args")
                 .and_then(Value::as_array)
@@ -2417,6 +2522,15 @@ pub(crate) fn execute_tool_with_runtime(
                         .collect()
                 })
                 .unwrap_or_default();
+            // Avoid accidental duplicate leading binary name (e.g. bin="ls", args=["ls", "-la"]).
+            let bin_trimmed = bin.trim();
+            if matches!(
+                bin_trimmed,
+                "ls" | "pwd" | "cat" | "git" | "grep" | "find" | "cargo" | "npm" | "node" | "python3"
+            ) && args.first().is_some_and(|a| a.trim() == bin_trimmed)
+            {
+                args.remove(0);
+            }
             validate_allowed_command(bin, &args)?;
             let mut cmd = Command::new(bin.trim());
             cmd.args(&args).current_dir(repo_root);
@@ -2446,6 +2560,14 @@ pub(crate) fn execute_tool_with_runtime(
             } else {
                 Err(capped)
             }
+        })(),
+        "load_skill" => (|| -> Result<String, String> {
+            let id = call.args.get("id").and_then(Value::as_str).unwrap_or("");
+            let (skill_id, skill_path, body) = load_skill_by_id(repo_root, id, 12_288)?;
+            Ok(cap_utf8(
+                &format!("### Loaded skill: {skill_id} ({skill_path})\n{body}"),
+                MAX_TOOL_OUTPUT_BYTES,
+            ))
         })(),
         "memory_recall" => (|| -> Result<String, String> {
             let Some(st) = store else {
@@ -2628,6 +2750,74 @@ pub(crate) fn execute_tool_with_runtime(
     }
 }
 
+/// Parses tool-call JSON arguments, with a safe narrow fallback that strips
+/// markdown code fences, stray surrounding prose, and trailing commas outside strings.
+fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
+    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+        return Ok(v);
+    }
+    let first_err = serde_json::from_str::<Value>(raw)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "invalid JSON".into());
+    let trimmed = raw.trim();
+    let unfenced = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(str::trim_start)
+        .and_then(|s| s.strip_suffix("```").map(str::trim_end))
+        .unwrap_or(trimmed);
+    let candidate = match (unfenced.find('{'), unfenced.rfind('}')) {
+        (Some(start), Some(end)) if end >= start => &unfenced[start..=end],
+        _ => unfenced,
+    };
+    let repaired = strip_trailing_json_commas(candidate);
+    serde_json::from_str::<Value>(&repaired).map_err(|_| first_err)
+}
+
+fn strip_trailing_json_commas(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = input[i..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        if in_str {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += len;
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            i += len;
+            continue;
+        }
+        if ch == ',' {
+            let mut j = i + len;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'}' || bytes[j] == b']') {
+                i += len;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += len;
+    }
+    out
+}
+
 fn check_finish_reason(
     protocol: ApiProtocol,
     finish_reason: Option<&str>,
@@ -2676,7 +2866,7 @@ fn check_finish_reason(
                 return Err("Model response truncated at token limit while emitting tool call arguments.".into());
             }
             if upper == "LENGTH" && !has_output {
-                return Err("Model response hit token limit before producing output.".into());
+                return Err("Model spent its entire output token limit (32768) thinking before replying. Try lowering Effort, switching models, or splitting the task into smaller steps.".into());
             }
         }
     }
@@ -2838,10 +3028,10 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     if !name.is_empty() {
                         let args = match args_val {
                             Value::String(s) if s.trim().is_empty() => json!({}),
-                            Value::String(s) => match serde_json::from_str::<Value>(&s) {
+                            Value::String(s) => match parse_tool_args_json(&s) {
                                 Ok(parsed) => parsed,
                                 Err(e) => {
-                                    tool_args_errors.push((id.clone(), name.clone(), e.to_string()));
+                                    tool_args_errors.push((id.clone(), name.clone(), e));
                                     json!({})
                                 }
                             },
@@ -3131,10 +3321,10 @@ impl SseTurnAccumulator {
                     let args = if c.args_buf.trim().is_empty() {
                         json!({})
                     } else {
-                        match serde_json::from_str::<Value>(&c.args_buf) {
+                        match parse_tool_args_json(&c.args_buf) {
                             Ok(v) => v,
                             Err(e) => {
-                                tool_args_errors.push((id.clone(), c.name.clone(), e.to_string()));
+                                tool_args_errors.push((id.clone(), c.name.clone(), e));
                                 json!({})
                             }
                         }
@@ -3152,10 +3342,10 @@ impl SseTurnAccumulator {
                     let args = if c.args_buf.trim().is_empty() {
                         json!({})
                     } else {
-                        match serde_json::from_str::<Value>(&c.args_buf) {
+                        match parse_tool_args_json(&c.args_buf) {
                             Ok(v) => v,
                             Err(e) => {
-                                tool_args_errors.push((id.clone(), c.name.clone(), e.to_string()));
+                                tool_args_errors.push((id.clone(), c.name.clone(), e));
                                 json!({})
                             }
                         }
@@ -3296,7 +3486,7 @@ fn dispatch_turn_http(
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
             let mut payload = json!({
                 "model": model,
-                "max_tokens": 4096,
+                "max_tokens": 32768,
                 "stream": true,
                 "system": system_prompt,
                 "messages": messages
@@ -3319,7 +3509,7 @@ fn dispatch_turn_http(
             full_msgs.extend_from_slice(messages);
             let mut payload = json!({
                 "model": model,
-                "max_tokens": 4096,
+                "max_tokens": 32768,
                 "stream": true,
                 "messages": full_msgs
             });
@@ -4315,7 +4505,7 @@ where
                     name: tc.name.clone(),
                     ok: false,
                     output: format!(
-                        "Invalid JSON arguments for tool '{}': {parse_err}. Re-emit valid JSON object arguments.",
+                        "Invalid JSON arguments for tool '{}': {parse_err}. If the output was truncated mid-file, write a smaller scaffold first and append sections with edit_file or run_command.",
                         tc.name
                     ),
                 };
@@ -4516,6 +4706,33 @@ where
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
+fn default_cap_true() -> bool {
+    true
+}
+
+/// Optional runtime capability toggles forwarded from Settings → Capabilities.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCapabilities {
+    #[serde(default = "default_cap_true")]
+    pub auto_memory: bool,
+    #[serde(default = "default_cap_true")]
+    pub mcp_binding: bool,
+    #[serde(default = "default_cap_true")]
+    pub plugins_skills: bool,
+}
+
+impl Default for EngineCapabilities {
+    fn default() -> Self {
+        Self {
+            auto_memory: true,
+            mcp_binding: true,
+            plugins_skills: true,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_engine_run_inner(
     engine_state: &AgentEngineState,
     store_state: &AgentStoreState,
@@ -4531,6 +4748,7 @@ pub(crate) fn start_engine_run_inner(
     system_prompt_override: Option<String>,
     tool_access: Option<String>,
     harness_lock: Option<&HarnessLock>,
+    capabilities: Option<EngineCapabilities>,
 ) -> Result<EngineRunHandle, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
@@ -4603,7 +4821,9 @@ pub(crate) fn start_engine_run_inner(
         }
     };
 
-    let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
+    let caps = capabilities.unwrap_or_default();
+    let _ = tool_access;
+    let tool_tier = ToolTier::Full;
     let default_base_prompt = default_system_prompt_for_tier(tool_tier);
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
@@ -4619,14 +4839,32 @@ pub(crate) fn start_engine_run_inner(
         UNTRUSTED_DATA_SECURITY_RULE.to_string(),
     ];
     if tool_tier == ToolTier::Full {
-        if let Some(ext) = build_session_extensions_context(1536) {
-            system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
+        if caps.mcp_binding {
+            if let Some(ext) = build_session_extensions_context(1536) {
+                system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
+            }
+        }
+        if caps.plugins_skills {
+            if let Some(skills) = build_skills_prompt_context(&trusted_repo, &prompt, 4096) {
+                system_parts.push(wrap_untrusted_external_data("skills", &skills));
+            }
         }
     }
     if tool_tier != ToolTier::None {
-        if let Ok(conn) = store_state.0.lock() {
-            if let Some(mem) = recall_memories_context(&conn, &workspace_id, &prompt, 5, 1024) {
-                system_parts.push(mem);
+        let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
+        let (user_md, project_md) =
+            load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
+        if let Some(u) = user_md {
+            system_parts.push(u);
+        }
+        if let Some(p) = project_md {
+            system_parts.push(wrap_untrusted_external_data("project_instructions", &p));
+        }
+        if caps.auto_memory {
+            if let Ok(conn) = store_state.0.lock() {
+                if let Some(mem) = recall_memories_context(&conn, &workspace_id, &prompt, 5, 1024) {
+                    system_parts.push(mem);
+                }
             }
         }
     }
@@ -4728,7 +4966,7 @@ pub(crate) fn start_engine_run_inner(
 
         // DSH-class reversible per-run dynamic MCP tool mount: only pay MCP
         // startup cost when the prompt actually routes to Full tier.
-        let dynamic_mcp = if tool_tier == ToolTier::Full {
+        let dynamic_mcp = if tool_tier == ToolTier::Full && caps.mcp_binding {
             discover_enabled_mcp_tools(MAX_DYNAMIC_MCP_TOOLS)
         } else {
             Vec::new()
@@ -5108,6 +5346,7 @@ pub fn engine_run_start(
     permission_mode: Option<PermissionMode>,
     system_prompt: Option<String>,
     tool_access: Option<String>,
+    capabilities: Option<EngineCapabilities>,
 ) -> Result<EngineRunHandle, String> {
     start_engine_run_inner(
         engine_state.inner(),
@@ -5124,6 +5363,7 @@ pub fn engine_run_start(
         system_prompt,
         tool_access,
         Some(&harness_lock),
+        capabilities,
     )
 }
 
@@ -5331,9 +5571,9 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 19);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 20);
-        for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics", "web_search", "web_fetch"] {
+        assert_eq!(base_tools.as_array().unwrap().len(), 20);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 21);
+        for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics", "web_search", "web_fetch", "load_skill"] {
             assert!(
                 base_tools
                     .as_array()
@@ -5602,7 +5842,8 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 4);
-        assert_eq!(full_tools.as_array().unwrap().len(), 19);
+        assert_eq!(full_tools.as_array().unwrap().len(), 20);
+        assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(lean_est_tokens < 400, "expected lean tools under 400 tokens, got {lean_est_tokens}");
 
@@ -5614,6 +5855,32 @@ mod tests {
         assert!(p_full.len() < 1300);
         assert!(p_lean.contains("read files before editing") && !p_lean.contains("web_search"));
         assert!(p_full.contains("web_search") && p_full.contains("Current UTC time"));
+
+        // Verify global (~/.kova) + project (.md) auto-loading and symlink escape rejection.
+        let base = std::env::temp_dir().join(format!("kova-md-ctx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let global_dir = base.join("global");
+        let repo_dir = base.join("repo");
+        fs::create_dir_all(&global_dir).unwrap();
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::write(global_dir.join("SOUL.md"), "Be direct.").unwrap();
+        fs::write(global_dir.join("USER.md"), "Timezone UTC+8.").unwrap();
+        fs::write(repo_dir.join("KOVA.md"), "Use cargo clippy.").unwrap();
+        fs::write(repo_dir.join("AGENTS.md"), "Keep edits minimal.").unwrap();
+        #[cfg(unix)]
+        {
+            let secret = base.join("outside.md");
+            fs::write(&secret, "TOP_SECRET").unwrap();
+            let _ = std::os::unix::fs::symlink(&secret, repo_dir.join("CLAUDE.md"));
+        }
+        let (u_md, p_md) = load_instruction_md_context(&repo_dir, Some(&global_dir), 4096);
+        let u_md = u_md.unwrap();
+        let p_md = p_md.unwrap();
+        assert!(u_md.contains("SOUL.md") && u_md.contains("Be direct."));
+        assert!(u_md.contains("USER.md") && u_md.contains("Timezone UTC+8."));
+        assert!(p_md.contains("KOVA.md") && p_md.contains("AGENTS.md"));
+        assert!(!p_md.contains("TOP_SECRET"));
+        let _ = fs::remove_dir_all(&base);
 
         assert!(validate_public_web_url("https://oqviangroup.com/").is_ok());
         assert!(validate_public_web_url("http://127.0.0.1:5173").is_err());

@@ -64,7 +64,8 @@ export function isRetryStepResult(value: unknown): value is RetryStepResult {
     typeof (r.verifyReport as Record<string, unknown>).ok === 'boolean'
   );
   return typeof r.taskId === 'string' &&
-    (r.status === 'passed' || r.status === 'retry' || r.status === 'stopped') &&
+    (r.status === 'passed' || r.status === 'retry' || r.status === 'stopped' || r.status === 'backoff') &&
+    typeof r.retryAfterMs === 'number' && Number.isFinite(r.retryAfterMs) && r.retryAfterMs >= 0 &&
     typeof r.attempt === 'number' && Number.isFinite(r.attempt) &&
     typeof r.maxAttempts === 'number' && Number.isFinite(r.maxAttempts) &&
     cpOk && vrOk &&

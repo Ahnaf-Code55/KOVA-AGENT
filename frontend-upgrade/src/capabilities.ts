@@ -119,7 +119,7 @@ export type CapabilitiesState = Record<CapabilityId, boolean> & {
 };
 
 export function defaultCapabilities(): CapabilitiesState {
-  const out = { toolAccess: 'auto' as ToolAccessMode } as CapabilitiesState;
+  const out = { toolAccess: 'always' as ToolAccessMode } as CapabilitiesState;
   for (const item of CAPABILITY_CATALOG) out[item.id] = item.defaultEnabled;
   return out;
 }

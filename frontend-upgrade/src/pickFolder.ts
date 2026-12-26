@@ -1,13 +1,25 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { safeGetItem, safeSetItem } from './storage';
 
 export const TRUSTED_REPOS_CHANGED_EVENT = 'kova:trusted-repos-changed';
+export const LAST_FOLDER_STORAGE_KEY = 'kova-last-folder';
 
 export type TrustedReposChangedDetail = {
   selected?: string;
   repos?: string[];
 };
 
+export function loadLastFolder(): string {
+  return safeGetItem(LAST_FOLDER_STORAGE_KEY)?.trim() ?? '';
+}
+
+export function saveLastFolder(path: string): void {
+  const clean = path.trim();
+  if (clean) safeSetItem(LAST_FOLDER_STORAGE_KEY, clean);
+}
+
 export function emitTrustedReposChanged(detail: TrustedReposChangedDetail = {}) {
+  if (detail.selected) saveLastFolder(detail.selected);
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent<TrustedReposChangedDetail>(TRUSTED_REPOS_CHANGED_EVENT, { detail }));
 }
