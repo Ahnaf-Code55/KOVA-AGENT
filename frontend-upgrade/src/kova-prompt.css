@@ -315,6 +315,12 @@
   color: var(--text);
 }
 
+.kova-md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .kova-md-code-pre {
   margin: 0;
   padding: 12px 14px;
@@ -323,6 +329,338 @@
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text);
+}
+
+/* Markdown & interactive sortable tables */
+.kova-md-table-wrap {
+  margin: 12px 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.kova-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.kova-md-table th,
+.kova-md-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.kova-md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.kova-md-table th {
+  font-weight: 600;
+  background: var(--sp-recessed-bg, var(--surface));
+  color: var(--text);
+}
+
+/* Structured GenUI cards (kova-ui) */
+.kova-ui-card {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--sp-recessed-bg, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kova-ui-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kova-ui-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kova-ui-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.kova-ui-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.kova-ui-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.kova-ui-choice:hover {
+  background: var(--hover);
+}
+
+.kova-ui-choice-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.kova-ui-choice-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.kova-ui-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kova-ui-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.kova-ui-check-row[data-done="true"] span {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.kova-ui-sort-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.kova-ui-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kova-ui-bar-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 140px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.kova-ui-bar-label {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kova-ui-bar-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  overflow: hidden;
+}
+
+.kova-ui-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text);
+}
+
+.kova-ui-bar-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.kova-ui-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.kova-ui-field {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kova-ui-field input,
+.kova-ui-field select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.kova-ui-form-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.kova-ui-canvas-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kova-ui-canvas-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kova-ui-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.kova-ui-btn:hover {
+  background: var(--hover);
+}
+
+/* Collapsible reasoning / steps accordion */
+.kova-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kova-steps-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.kova-steps-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.kova-steps-body {
+  padding: 8px 12px;
+  border-left: 2px solid var(--line);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+/* Inline edit user prompt */
+.kova-inline-edit {
+  width: min(100%, 620px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kova-inline-edit textarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.kova-inline-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Follow-up suggestion chips */
+.kova-followups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.kova-followup-chip {
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.kova-followup-chip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Floating jump-to-bottom button */
+.kova-jump-bottom {
+  position: sticky;
+  bottom: 8px;
+  align-self: center;
+  z-index: 5;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.kova-jump-bottom:hover {
+  background: var(--hover);
 }
 
 /* Unique KOVA thinking indicator — monochrome architectural beacon */

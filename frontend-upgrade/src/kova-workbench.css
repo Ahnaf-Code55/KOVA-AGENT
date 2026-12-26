@@ -92,9 +92,9 @@
   outline-offset: -1px;
 }
 
-/* Smooth shift of Kova Work home canvas when the right workbench is open */
+/* Keep drawer shift instantaneous without per-frame layout reflow jank */
 .chat-home {
-  transition: padding-right 220ms var(--ease-enter);
+  contain: layout style;
 }
 
 .app[data-workbench="dock"] .chat-home {

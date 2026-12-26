@@ -374,3 +374,37 @@
   color: var(--muted);
   white-space: nowrap;
 }
+
+.kits-diff {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+}
+
+.kits-diff-line {
+  display: flex;
+  gap: 10px;
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.kits-diff-line[data-kind="add"] {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+
+.kits-diff-line[data-kind="del"] {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.kits-diff-sig {
+  flex: none;
+  width: 12px;
+  color: var(--muted);
+  user-select: none;
+}

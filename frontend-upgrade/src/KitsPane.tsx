@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import {
   buildKitDownloadFilename,
@@ -10,6 +10,7 @@ import {
   type KitItem,
   type KitKind,
 } from './kits';
+import { computeLineDiff } from './components/outputLogic';
 import { BlurFade } from './components/BlurFade';
 import { NumberTicker } from './components/NumberTicker';
 import './kits.css';
@@ -129,10 +130,18 @@ export default function KitsPane({
   onDeleteKit: (id: string) => void;
 }) {
   const available = isTauri();
-  const [viewMode, setViewMode] = useState<'preview' | 'code'>('preview');
+  const [viewMode, setViewMode] = useState<'preview' | 'code' | 'diff'>('preview');
   const [copied, setCopied] = useState(false);
+  const baselinesRef = useRef<Record<string, string>>({});
 
   const active = activeKitId ? kits.find(k => k.id === activeKitId) ?? null : null;
+  if (active && !(active.id in baselinesRef.current)) {
+    baselinesRef.current[active.id] = active.content;
+  }
+  const diffLines = active && viewMode === 'diff'
+    ? computeLineDiff(baselinesRef.current[active.id] ?? active.content, active.content)
+    : [];
+  const diffChanges = diffLines.filter(l => l.kind !== 'same').length;
 
   function copyContent(text: string) {
     void navigator.clipboard?.writeText(text);
@@ -218,7 +227,10 @@ export default function KitsPane({
               Preview
             </button>
             <button type="button" className="kits-seg-btn" aria-pressed={viewMode === 'code'} onClick={() => setViewMode('code')}>
-              Code
+              Edit
+            </button>
+            <button type="button" className="kits-seg-btn" aria-pressed={viewMode === 'diff'} onClick={() => setViewMode('diff')}>
+              Diff
             </button>
           </div>
           <button type="button" className="kwb-btn" onClick={() => copyContent(active.content)}>
@@ -238,6 +250,19 @@ export default function KitsPane({
             value={active.content}
             onChange={e => onUpdateKit(active.id, { content: e.target.value })}
           />
+        ) : viewMode === 'diff' ? (
+          <div className="kits-diff" aria-label="Canvas diff">
+            {diffChanges === 0 ? (
+              <p className="kits-html-note">No edits yet — switch to Edit to change this Kit and see live line diffs here.</p>
+            ) : (
+              diffLines.map((line, idx) => (
+                <div key={idx} className="kits-diff-line" data-kind={line.kind}>
+                  <span className="kits-diff-sig">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}</span>
+                  <span>{line.text || ' '}</span>
+                </div>
+              ))
+            )}
+          </div>
         ) : (
           renderKitPreview(active, available, () => downloadKit(active))
         )}

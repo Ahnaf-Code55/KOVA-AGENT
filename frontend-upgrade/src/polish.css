@@ -36,3 +36,85 @@
 @media (prefers-reduced-motion: reduce) {
   .app .home-composer, .app .sidebar-item, .app .floating-agent-button { transition: none; }
 }
+
+/* Buttery compositor-only smoothness tuning for native WebKitGTK & Chromium */
+html, body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.kova-run,
+.kits-body,
+.kwb-body,
+.sidebar-scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+@keyframes kova-soft-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.kova-turn,
+.kova-ui-card,
+.kova-steps-body,
+.kova-jump-bottom {
+  animation: kova-soft-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kova-ui-choice,
+.kova-ui-btn,
+.kova-followup-chip,
+.kova-msg-act,
+.kova-steps-toggle,
+.kova-jump-bottom,
+.kova-md-code-copy,
+.kits-seg-btn,
+.kwb-btn,
+.sidebar-item {
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kova-ui-choice:active,
+.kova-ui-btn:active,
+.kova-followup-chip:active,
+.kova-msg-act:active,
+.kova-jump-bottom:active,
+.kwb-btn:active {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kova-turn,
+  .kova-ui-card,
+  .kova-steps-body,
+  .kova-jump-bottom {
+    animation: none;
+  }
+  .kova-ui-choice,
+  .kova-ui-btn,
+  .kova-followup-chip,
+  .kova-msg-act,
+  .kova-steps-toggle,
+  .kova-jump-bottom,
+  .kova-md-code-copy,
+  .kits-seg-btn,
+  .kwb-btn,
+  .sidebar-item {
+    transition: none;
+  }
+  .kova-ui-choice:active,
+  .kova-ui-btn:active,
+  .kova-followup-chip:active,
+  .kova-msg-act:active,
+  .kova-jump-bottom:active,
+  .kwb-btn:active {
+    transform: none;
+  }
+}

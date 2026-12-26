@@ -24,7 +24,7 @@ export function BlurFade({
   offset = 5,
   direction = 'up',
   inView = false,
-  blur = '2px',
+  blur: _blur = '0px',
 }: BlurFadeProps) {
   const ref = useRef<HTMLDivElement>(null);
   const prefersReduced = useReducedMotion();
@@ -44,8 +44,8 @@ export function BlurFade({
     <motion.div
       ref={ref}
       className={className}
-      initial={{ opacity: 0, [axis]: delta, filter: `blur(${blur})` }}
-      animate={visible ? { opacity: 1, [axis]: 0, filter: 'blur(0px)' } : undefined}
+      initial={{ opacity: 0, [axis]: delta }}
+      animate={visible ? { opacity: 1, [axis]: 0 } : undefined}
       transition={{ duration, delay, ease: [0.22, 1, 0.36, 1] }}
     >
       {children}

@@ -2027,7 +2027,7 @@ pub(crate) fn start_engine_run_inner(
     };
 
     let mut system_parts = vec![
-        "You are KOVA, a precise coding agent running inside a trusted local repository. Use tools concisely and verify your edits.".to_string(),
+        "You are a helpful AI assistant inside Kova Work with access to local repository tools. For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. When asked who you are, be honest about the underlying model you are running.".to_string(),
     ];
     if let Some(ext) = build_session_extensions_context(1536) {
         system_parts.push(ext);

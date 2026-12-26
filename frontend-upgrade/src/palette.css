@@ -13,7 +13,6 @@
 
 .palette::backdrop {
   background: color-mix(in srgb, #0a0b0d 58%, transparent);
-  backdrop-filter: blur(4px);
 }
 
 .palette-head {

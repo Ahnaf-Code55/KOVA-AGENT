@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { parseMarkdownBlocks } from './outputLogic.ts';
+import { parseKovaUiSpec, parseMarkdownBlocks } from './outputLogic.ts';
+import { KovaUiCard } from './KovaUiCard';
 
 export { parseMarkdownBlocks, type MdBlock } from './outputLogic.ts';
 
@@ -78,7 +79,15 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+function CodeBlock({
+  lang,
+  code,
+  onOpenCanvas,
+}: {
+  lang: string;
+  code: string;
+  onOpenCanvas?: (title: string, language: string, content: string) => void;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -95,16 +104,35 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     <div className="kova-md-code">
       <div className="kova-md-code-head">
         <span className="kova-md-code-lang">{lang || 'code'}</span>
-        <button type="button" className="kova-md-code-copy" onClick={handleCopy}>
-          {copied ? 'Copied' : 'Copy'}
-        </button>
+        <div className="kova-md-code-actions">
+          {onOpenCanvas && (
+            <button
+              type="button"
+              className="kova-md-code-copy"
+              onClick={() => onOpenCanvas(lang ? `${lang.toUpperCase()} snippet` : 'Code snippet', lang || 'code', code)}
+            >
+              Canvas
+            </button>
+          )}
+          <button type="button" className="kova-md-code-copy" onClick={handleCopy}>
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
       </div>
       <pre className="kova-md-code-pre"><code>{code}</code></pre>
     </div>
   );
 }
 
-export function MarkdownOutput({ text }: { text: string }) {
+export function MarkdownOutput({
+  text,
+  onPrompt,
+  onOpenCanvas,
+}: {
+  text: string;
+  onPrompt?: (prompt: string) => void;
+  onOpenCanvas?: (title: string, language: string, content: string) => void;
+}) {
   const blocks = parseMarkdownBlocks(text);
 
   return (
@@ -117,7 +145,42 @@ export function MarkdownOutput({ text }: { text: string }) {
           return <h4 key={k} className="kova-md-h3">{renderInline(block.text, k)}</h4>;
         }
         if (block.kind === 'code') {
-          return <CodeBlock key={k} lang={block.lang} code={block.code} />;
+          if (block.lang.toLowerCase() === 'kova-ui') {
+            const spec = parseKovaUiSpec(block.code);
+            if (spec) {
+              return (
+                <KovaUiCard
+                  key={k}
+                  spec={spec}
+                  onPrompt={onPrompt}
+                  onOpenCanvas={onOpenCanvas}
+                />
+              );
+            }
+          }
+          return <CodeBlock key={k} lang={block.lang} code={block.code} onOpenCanvas={onOpenCanvas} />;
+        }
+        if (block.kind === 'table') {
+          return (
+            <div key={k} className="kova-md-table-wrap">
+              <table className="kova-md-table">
+                <thead>
+                  <tr>
+                    {block.headers.map((h, hi) => <th key={`${k}-h-${hi}`}>{renderInline(h, `${k}-h-${hi}`)}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, ri) => (
+                    <tr key={`${k}-r-${ri}`}>
+                      {block.headers.map((_, ci) => (
+                        <td key={`${k}-r-${ri}-${ci}`}>{renderInline(row[ci] ?? '', `${k}-r-${ri}-${ci}`)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
         }
         if (block.kind === 'ul') {
           return (
