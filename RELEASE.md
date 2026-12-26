@@ -1,69 +1,66 @@
-# KOVA AGENT v0.8.15
+# KOVA AGENT v0.9.0
 
-Current release: **`v0.8.15`**
+Current release: **`v0.9.0`**
 Repository: https://github.com/Ahnaf-Code55/KOVA-AGENT
 
-## What Improved from v0.8.14 → v0.8.15 (Numbers + Words)
+## What Improved from v0.8.15 → v0.9.0 (Numbers + Words)
 
 ```text
 ╔══════════════════════════════════════════════════════════════════════════════╗
-║  KOVA AGENT v0.8.15 — Harness Power Pack, Teamwork UI & Safety Release       ║
+║  KOVA AGENT / KOVA WORK v0.9.0 — Autonomous Engine, Browser & Ecosystem     ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
-║  • TESTS & RELIABILITY: 123 → 167 Rust tests (+44, +35.8%), 193/193 UI tests ║
-║    Zero clippy warnings across all targets; 0 npm vulns across all 3 pkgs.   ║
+║  • TESTS & RELIABILITY: 167 → 227 Rust tests (+60), 193 → 291 UI tests      ║
+║    (+98). TypeScript + Vite build clean across 616 modules.                  ║
 ║                                                                              ║
-║  • CONTEXT ENGINE & CACHE SAVINGS: 90.54% trim, 91.9–97.7% ox_outline        ║
-║    Persistent outline & import-graph caches hit 5/5 on repeat calls (~151ms  ║
-║    cold → ~79–97ms warm in measured QA wave benchmarks).*                    ║
+║  • NATIVE RUST ENGINE: 26 providers, SHA-256 event log & FTS5 memory         ║
+║    Direct autonomous tool-calling loop in Rust with SSE streaming, 3-tier    ║
+║    Lean tool routing (0 tools chat / 4 coding / 19+ full), dynamic MCP       ║
+║    mounting, LSP diagnostics, auto-learning memory, and loopback daemon      ║
+║    on 127.0.0.1:48129.                                                       ║
 ║                                                                              ║
-║  • SELF-HEALING & LOOP DETECTION: 0/10 → 10/10 (100.0%) BM25 recall@1        ║
-║    Committed reflection benchmark + Rust/Python parity tests; runaway loop   ║
-║    trace detector verified 2/2 (warn @ 3, tripped @ 6; 0 alerts on normal).  ║
+║  • CHROMIUM COMPANION v0.2.0: Side Panel & live browser bridge               ║
+║    Docked MV3 Side Panel with streaming responses, Live control toggle,      ║
+║    session-memory-only bearer auth, and browser_tabs / browser_snapshot /    ║
+║    approval-gated browser_action tools over authenticated loopback (48129).  ║
 ║                                                                              ║
-║  • ENGINE, SCHEDULER & QUEUE: 5/5 SQLite DBs on WAL + camelCase IPC          ║
-║    Added NL Routine Scheduler (+ delete), webhook→job queue with strict      ║
-║    payload bounds, Python ruff/pyright LSP diagnostics, zero-secret bundle   ║
-║    export/import, and workspace-scoped job mutations (#188).                 ║
+║  • 43 BRANDED CONNECTORS + ANYTHINGMCP GATEWAY + LIVE MCP REGISTRY           ║
+║    Offline inline SVG brand marks, live registry.modelcontextprotocol.io     ║
+║    search, and AnythingMCP Cloud & local Docker loopback gateway cards       ║
+║    (1,018+ external connectors with zero bundled AGPL code).                 ║
 ║                                                                              ║
-║  • SECURITY & WORKTREE SAFETY: strict secretName + non-force worktree remove ║
-║    Write-boundary secretName validation (#189), case-insensitive + entropy   ║
-║    bundle scanner (#209/#215), trusted-repo & symlink-safe worktree ops      ║
-║    with non-force default and Windows \\?\ verbatim path fix (#230), and     ║
-║    non-crypto relay envelope replay/rate-limit gate (#102).                  ║
+║  • KOVA WORK DESKTOP EXPERIENCE: flat Bento UI, Kits & embedded Browser      ║
+║    Full-screen borderless Markdown output, interactive kova-ui cards, Kits   ║
+║    Canvas diff, embedded Tauri child webview Browser, resizable drawer       ║
+║    clamped to min(52vw, 720px), SQLite session recovery, feather splash,     ║
+║    and toggleable low-CPU Home snow with interactive snowman.                ║
 ║                                                                              ║
-║  • WORKSPACE UI & POLISH: Swarm Graph, Flamegraph, Setup Wizard & Team API   ║
-║    Shipped Swarm Graph zoom/replay (#100), Cost Flamegraph drill-down (#101),║
-║    Command Palette v2 (#115), 3-step zero-key Setup Wizard (#118),           ║
-║    Activity Center with Escape focus restore (#113), SSE droppedEvents &     ║
-║    stopped alert (#112/#172), and real workspace-scoped Team Activity (#226).║
+║  • RESILIENCE & UX FIXES: smarter breakers, / & @ commands, search brake     ║
+║    Config/auth errors (missing keys, HTTP 400/401/403/404) and max-turns     ║
+║    never trip provider breakers; inline Reset breaker & retry; immediate /   ║
+║    commands & caret-aware @ mentions; web_search HTTP status check + loop    ║
+║    brake; right-aligned model picker; clean user bubbles.                    ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 ```
 
-*`ox_outline`, trim, and cold/warm latency figures are measured from the committed Wave 2/3 live QA report (`automations/evidence/issue194-199-186-181-qa-wave.json`); BM25 `10/10` measures offline top-1 retrieval recall (not paid LLM generation).*
+### Numbers Summary (`v0.8.15` → `v0.9.0`)
 
-### Numbers Summary (`v0.8.14` → `v0.8.15`)
-
-| Metric | v0.8.14 | v0.8.15 | What Improved |
+| Metric | v0.8.15 | v0.9.0 | What Improved |
 | --- | ---: | ---: | --- |
-| Rust unit tests (lib + `ox-ctx`) | 123 (`120 + 3`) | **167 (`164 + 3`)** | **+44 tests (+35.8%)** covering bundles, scheduler, LSP, relay gate, Team Activity, worktrees & webhook bounds |
-| Rust clippy warnings | 0 | **0** | Clean `--all-targets --no-deps -- -D warnings` |
-| Frontend tests (`node --test`) | — | **193 / 193 passed** | Includes Swarm zoom/replay, Team Activity, Activity Center sanitization, stress limits & Setup Wizard |
-| Frontend production build | — | **Passed (`4.35s`)** | `tsc --noEmit && vite build` clean (555 modules) |
-| Eval & parity suites | 6/6 self-check | **6/6 + 2/2 traces + 10/10 BM25** | Runaway loop detector and BM25 reflection recall verified in both Python & Rust |
-| Dependency vulnerabilities | 0 | **0 / 0 / 0** | `npm audit` clean in root, `frontend-upgrade/`, and `relay/` |
-| Native release installers | 6/6 HTTP 200 | **Building via CI** | Linux (`.AppImage`/`.deb`/`.rpm`), Windows (`.exe`/`.msi`), macOS (`.dmg`) published on tag `v0.8.15` |
+| Rust unit tests (lib + `ox-ctx`) | 167 (`164 + 3`) | **227 (`224 + 3`)** | **+60 tests** covering engine, daemon bridge, web tools, browser tools & breaker guards |
+| Frontend tests (`node --test`) | 193 | **291** | **+98 tests** covering connectors, prompt tokens, session turns, system prompt, capabilities, toasts & snow toy |
+| Curated MCP connectors | — | **43 + Live Registry** | Offline SVG brand logos, live MCP Registry search, AnythingMCP Cloud & Local gateways |
+| Chromium MV3 extension | — | **v0.2.0** | Side Panel + live loopback bridge (`127.0.0.1:48129`) + 3 AI browser tools |
+| Native release installers | 6 assets | **Building via CI** | Linux (`.AppImage`/`.deb`/`.rpm`), Windows (`.exe`/`.msi`), macOS (`.dmg`) published on tag `v0.9.0` |
 
 ### Highlights
-- **Engine / Harness:** zero-secret workspace bundles (`bundle.rs`), LSP diagnostics (`rustc`, `tsc`, `ruff`, `pyright`), NL routine scheduler (`scheduler.rs` + `scheduler_delete`), persistent `ox_outline` & import-graph caches, EMA router health stats, SQLite WAL across all 5 DBs, retry handoff packets, trusted-repo non-force worktree operations with Windows `\\?\` fix (`#230`), bounded webhook→job intake (`#193`), and workspace-scoped Team Activity DB contract (`#226`).
-- **Frontend UI:** Swarm Graph zoom & replay (`#100`), clickable Cost Flamegraph drill-down (`#101`), SSE `droppedEvents` telemetry & stopped `role="alert"` Retry (`#112`/`#172`), Activity Center focus/outside-click polish (`#113`), frontend stress payload bounds (`#114`, `<0.22ms` median across 500-msg/200-reflection/100-eval fixtures), Command Palette v2 (`#115`), 3-step zero-key Setup Wizard (`#118`), Routine Scheduler UI (`#192`), Workspace Bundle & Router Health panels (`#184`/`#205`), Context Discovery & LSP Diagnostics panels (`#180`/`#185`/`#198`), and live Team Activity UI (`#226`).
-- **Security:** strict `secretName` write-boundary validation (`#189`), case-insensitive + Shannon-entropy bundle scanner (`#209`/`#215`), non-crypto relay envelope admission gate (`#102`), workspace-scoped job mutations (`#188`), and `docs/RELAY-FEDERATION-THREAT-MODEL.md` (`SECURITY.md` reviews for `#173`/`#185`/`#198` remain tracked separately).
-- **Docs & QA:** `docs/ARCHITECTURE.md` (`#116`), `docs/TROUBLESHOOTING.md` (`#119`), `docs/QA-MATRIX.md` (`#103`), `docs/RELEASE-PLAYBOOK.md` (`#110`), `docs/BACKEND-API.md` §20 (`#226`), `automations/seed-stress-data.py`, and `automations/desktop-ipc-smoke-205.mjs` (`19/19 PASS`).
+- **Engine & Daemon (`src-tauri/`):** autonomous Rust tool-calling loop across 26 built-in providers (`agent_engine.rs`), SHA-256 hash-chained event logs + SQLite FTS5 memory (`agent_store.rs`), 3-tier Lean tool routing wired to **Settings → Capabilities → Tool access**, file tools (`read`/`write`/`edit`/`move`/`delete`/`create_dir`), `web_search` + SSRF-safe `web_fetch` (with honest HTTP status handling and 2-failure loop brake), function-level code graph (`context::ox_function_edges`, PR `#259`), embedded native Browser child webview (`browser.rs`), loopback HTTP daemon on `127.0.0.1:48129` (`daemon.rs`), and authenticated extension bridge (`GET /v1/extension/poll`, `POST /v1/extension/result`).
+- **Chromium Companion (`browser-extension/`):** MV3 v0.2.0 Side Panel (`sidepanel.html`), quick chips (`Summarize`, `Extract table`, `Find issues`), `Live control` toggle, memory-only bearer token (`chrome.storage.session`), loopback-only validation, and camelCase `POST /v1/runs`.
+- **UI & Connectors (`frontend-upgrade/`):** flat matte Bento **KOVA WORK** interface, borderless Markdown output, `KovaThinking` beacon, `KovaUiCard` interactive widgets, Kits `Preview | Edit | Diff` Canvas, persistent chat turns with SQLite recovery, custom system prompt & `.md` import, simplified account menu (**Settings**, **Profile**, **Help**, **Contact us**), **43** branded MCP connectors + **Live Registry** + **AnythingMCP Cloud / Local** gateway cards, right-aligned model picker, instant `/` slash commands, and caret-aware `@` mentions with clean chat bubbles.
+- **Reliability & Security:** config/auth errors (`Missing Vault API key`, HTTP `400`/`401`/`403`/`404`) and `reached max turns` no longer trip provider circuit breakers; inline **Reset breaker & retry** and **Open Settings** actions; `frame-src 'none'` and `capabilities/default.json` limited to `["main"]`; zero bundled AGPL code.
 
 ## Verification
-- Rust backend: `cargo test --manifest-path src-tauri/Cargo.toml` → **164 passed; 0 failed** (lib) + **3/3 `ox-ctx`** (**167/167**).
-- Clippy: `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings` → **0 warnings**.
-- `ox-ctx` binary built cleanly (`cargo build --manifest-path src-tauri/Cargo.toml --bin ox-ctx`).
-- Frontend: `npm --prefix frontend-upgrade test` → **193/193 passed**; `npm --prefix frontend-upgrade run build` → **built in 4.35s**.
-- Evals & parity: `run_evals.py self-check` (**6/6**), `verify_usage_traces.py` (**2/2**), `run_reflection_benchmark.py` (**10/10** BM25 vs `0/10` baseline).
-- Dependency audit: **0 / 0 / 0** vulnerabilities across root, `frontend-upgrade/`, and `relay/`.
-- Release links: `npm run check:links` consistent at **v0.8.15**.
+- Rust unit tests: `cargo test --manifest-path src-tauri/Cargo.toml --lib -- --quiet` → **224 passed; 0 failed** + **`ox-ctx` 3/3** (**227/227**).
+- Frontend unit tests: `npm --prefix frontend-upgrade test` → **291/291 passed**.
+- Frontend production build: `npm --prefix frontend-upgrade run build` → **passed (`616` modules, `dist/index.html` intact)**.
+- Native binary build: `cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol` → **passed**.
+- Release links: `npm run check:links` consistent at **v0.9.0**.
