@@ -8,6 +8,16 @@ interface LogoDef {
  * Crisp inline SVG brand marks — zero network requests, works offline under `img-src 'self' data: blob:`.
  */
 const BRAND_LOGOS: Record<string, LogoDef> = {
+  anythingmcp: {
+    bg: '#141c2e',
+    fg: '#7fb2ff',
+    glyph: 'M4 8.5h4.5l2.5 7 3-7H20M7 15.5l2-5 3 5m3-7h5',
+  },
+  'anythingmcp-local': {
+    bg: '#1b2420',
+    fg: '#7bdca4',
+    glyph: 'M4 7.5h16v9H4zM8 12h8M12 9v6',
+  },
   github: {
     bg: '#181717',
     fg: '#ffffff',
@@ -230,7 +240,7 @@ export function ConnectorLogo({ id, name }: { id: string; name: string }) {
       </span>
     );
   }
-  const isStroke = id === 'memory' || id === 'sequential-thinking';
+  const isStroke = id === 'memory' || id === 'sequential-thinking' || id === 'anythingmcp' || id === 'anythingmcp-local';
   return (
     <span
       className="conn-logo"

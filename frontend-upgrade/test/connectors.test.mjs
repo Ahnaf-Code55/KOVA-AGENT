@@ -20,7 +20,12 @@ test('every app connector preset passes strict MCP validation without raw secret
     });
     assert.equal(validated.id, preset.id);
     if (preset.transport === 'https') {
-      assert.ok(preset.url?.startsWith('https://'), `${preset.id} must use https://`);
+      assert.ok(
+        preset.url?.startsWith('https://') ||
+          preset.url?.startsWith('http://127.0.0.1') ||
+          preset.url?.startsWith('http://localhost'),
+        `${preset.id} must use https:// or loopback http://`,
+      );
     } else {
       assert.equal(preset.command, 'npx');
     }

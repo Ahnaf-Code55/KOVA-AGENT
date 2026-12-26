@@ -19,10 +19,13 @@ export type ConnectorPreset = {
 };
 
 /**
- * Curated directory of 40 real, official remote & local MCP app connectors.
+ * Curated directory of 43 real, official remote & local MCP app connectors
+ * (including AnythingMCP Cloud & Self-Hosted gateways for 1,018 ERP/REST/SQL apps).
  * Plus live search against the official MCP Registry (1000s of servers).
  */
 export const CONNECTOR_CATALOG: ReadonlyArray<ConnectorPreset> = [
+  { id: 'anythingmcp', name: 'AnythingMCP Cloud', vendor: 'helpcode.ai', category: 'Cloud', description: 'Single MCP gateway endpoint exposing 1,018+ SaaS, ERP, REST, SOAP & SQL connectors.', transport: 'https', url: 'https://cloud.anythingmcp.com/mcp', command: null, args: [], suggestedSecretName: 'anythingmcp_api_key', authNote: 'Token in Vault · AGPL-3.0 external service', docsUrl: 'https://github.com/HelpCode-ai/anythingmcp' },
+  { id: 'anythingmcp-local', name: 'AnythingMCP Local', vendor: 'helpcode.ai', category: 'Local', description: 'Connect your self-hosted Docker AnythingMCP gateway (1,018+ connectors) over loopback.', transport: 'https', url: 'http://127.0.0.1:4000/mcp', command: null, args: [], suggestedSecretName: 'anythingmcp_local_token', authNote: 'Loopback Docker · token in Vault', docsUrl: 'https://github.com/HelpCode-ai/anythingmcp#run-it-yourself' },
   { id: 'github', name: 'GitHub', vendor: 'GitHub', category: 'Engineering', description: 'Repositories, pull requests, issues, code search, and GitHub Actions.', transport: 'https', url: 'https://api.githubcopilot.com/mcp/', command: null, args: [], suggestedSecretName: 'github_mcp_token', authNote: 'Token in Vault (or OAuth)', docsUrl: 'https://github.com/github/github-mcp-server' },
   { id: 'gitlab', name: 'GitLab', vendor: 'GitLab', category: 'Engineering', description: 'Merge requests, pipelines, issues, and repository trees.', transport: 'https', url: 'https://gitlab.com/api/v4/mcp', command: null, args: [], suggestedSecretName: 'gitlab_mcp_token', authNote: 'Token in Vault (or OAuth)', docsUrl: 'https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/' },
   { id: 'linear', name: 'Linear', vendor: 'Linear', category: 'Engineering', description: 'Track issues, projects, cycles, comments, and team roadmaps.', transport: 'https', url: 'https://mcp.linear.app/mcp', command: null, args: [], suggestedSecretName: 'linear_mcp_token', authNote: 'Token in Vault (or OAuth)', docsUrl: 'https://linear.app/docs/mcp' },

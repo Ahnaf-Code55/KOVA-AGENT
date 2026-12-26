@@ -218,6 +218,25 @@ export default function Connectors({
 
   const connectedCatalogCount = CONNECTOR_CATALOG.filter(c => serverMap.has(c.id)).length;
   const customServers = servers.filter(s => !CONNECTOR_CATALOG.some(c => c.id === s.id));
+  const anythingCloudPreset = CONNECTOR_CATALOG.find(c => c.id === 'anythingmcp');
+  const anythingLocalPreset = CONNECTOR_CATALOG.find(c => c.id === 'anythingmcp-local');
+  const anythingCloudConnected = anythingCloudPreset ? serverMap.has(anythingCloudPreset.id) : false;
+  const anythingLocalConnected = anythingLocalPreset ? serverMap.has(anythingLocalPreset.id) : false;
+
+  async function copyAnythingMcpDockerCommand() {
+    const cmd = [
+      'mkdir -p anythingmcp && cd anythingmcp',
+      'curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/HelpCode-ai/anythingmcp/main/docker-compose.quickstart.yml',
+      'printf \'JWT_SECRET=%s\\nENCRYPTION_KEY=%s\\n\' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env',
+      'docker compose up -d',
+    ].join(' && ');
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setNotice('Copied AnythingMCP Docker quickstart command. After it starts, click Connect Local (http://127.0.0.1:4000/mcp).');
+    } catch {
+      setError('Could not copy Docker command to clipboard.');
+    }
+  }
 
   return (
     <main className="kova-diagnostics kova-ops ops-v1 conn-screen">
@@ -280,6 +299,41 @@ export default function Connectors({
       )}
       {error && <p className="ops-alert" role="alert">{error}</p>}
       {notice && <p className="ops-notice" role="status">{notice}</p>}
+
+      {filter !== 'registry' && anythingCloudPreset && anythingLocalPreset && (
+        <section className="conn-gateway" aria-label="AnythingMCP Gateway (1,018 connectors)">
+          <div className="conn-head-left">
+            <ConnectorLogo id="anythingmcp" name="AnythingMCP" />
+            <div className="conn-card-title">
+              <strong>AnythingMCP Gateway · 1,018 connectors</strong>
+              <span className="conn-card-sub">
+                Connect SAP, Odoo, ERP, REST, SOAP &amp; SQL apps through one external MCP endpoint (Cloud or local Docker). No AGPL code is bundled inside KOVA-WORK.
+              </span>
+            </div>
+          </div>
+          <div className="conn-actions">
+            <button
+              type="button"
+              className="ops-btn ops-btn--sm kova-ops-primary"
+              disabled={!available || Boolean(busyId) || anythingCloudConnected}
+              onClick={() => void connectPreset(anythingCloudPreset)}
+            >
+              {anythingCloudConnected ? 'Cloud connected' : 'Connect Cloud'}
+            </button>
+            <button
+              type="button"
+              className="ops-btn ops-btn--sm"
+              disabled={!available || Boolean(busyId) || anythingLocalConnected}
+              onClick={() => void connectPreset(anythingLocalPreset)}
+            >
+              {anythingLocalConnected ? 'Local connected' : 'Connect Local'}
+            </button>
+            <button type="button" className="ops-btn ops-btn--sm" onClick={() => void copyAnythingMcpDockerCommand()}>
+              Copy Docker setup
+            </button>
+          </div>
+        </section>
+      )}
 
       {filter === 'registry' ? (
         registryLoading ? (
