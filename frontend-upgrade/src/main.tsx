@@ -4,6 +4,7 @@ import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
 import { SplashFeather } from './components/SplashFeather';
 import { HomeSnow } from './components/HomeSnow';
+import { PromptSnowToy } from './components/PromptSnowToy';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
@@ -783,6 +784,7 @@ function App() {
           }}
           onRevertPrompt={prompt => setHomeDraft(prompt)}
         />
+        {!homeHasTurns && <PromptSnowToy />}
         <HomeComposer
           draft={homeDraft}
           setDraft={setHomeDraft}
