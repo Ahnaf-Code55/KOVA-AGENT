@@ -867,32 +867,39 @@
   white-space: nowrap;
 }
 
-.kova-account-menu button {
+#kova-sidebar .sidebar-footer .kova-account-footer .kova-account-menu button {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 9px;
+  gap: 10px;
+  padding: 8px 10px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
 }
 
-.kova-account-menu button:hover {
+#kova-sidebar .sidebar-footer .kova-account-footer .kova-account-menu button svg {
+  flex: none;
+  color: var(--muted);
+}
+
+#kova-sidebar .sidebar-footer .kova-account-footer .kova-account-menu button:hover {
   background: var(--hover);
 }
 
-.kova-account-menu button span:first-of-type {
+#kova-sidebar .sidebar-footer .kova-account-footer .kova-account-menu button span:first-of-type {
   flex: 1;
 }
 
-.kova-account-menu kbd {
+#kova-sidebar .sidebar-footer .kova-account-footer .kova-account-menu kbd {
+  margin-left: auto;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--muted);
 }
 

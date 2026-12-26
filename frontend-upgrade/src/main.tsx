@@ -146,7 +146,7 @@ function App() {
     if (modeForSection(section) === nextMode) return;
     setSection(nextMode === 'chat' ? lastChatSection : lastWorkspaceSection);
   }
-  function openSettingsSection(settingsSection: 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
+  function openSettingsSection(settingsSection: 'general' | 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
     if (section !== 'Workspace settings') setLastSection(section);
     window.history.replaceState(null, '', formatSettingsHash(settingsSection));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -420,29 +420,22 @@ function App() {
             </button>
             {menu && (
               <div className="menu kova-account-menu" role="menu">
-                <div className="kova-account-head">Local workspace</div>
                 <button type="button" role="menuitem" onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>
-                  <PageIcon name="gear" size={13.5} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
+                  <PageIcon name="gear" size={14} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
                 </button>
-                <button type="button" role="menuitem" onClick={() => { openSettingsSection('appearance'); setMenu(false); }}>
-                  <PageIcon name="laptop" size={13.5} strokeWidth={1.7} /><span>Appearance</span>
+                <button type="button" role="menuitem" onClick={() => { openSettingsSection('general'); setMenu(false); }}>
+                  <PageIcon name="users" size={14} strokeWidth={1.7} /><span>Profile</span>
                 </button>
                 <button type="button" role="menuitem" onClick={() => { setShortcutsOpen(true); setMenu(false); }}>
-                  <PageIcon name="list" size={13.5} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
+                  <PageIcon name="list" size={14} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
                 </button>
-                <div className="kova-menu-sep" role="separator" />
-                <button type="button" role="menuitem" onClick={() => { navigateSection('Connectors'); setMenu(false); }}>
-                  <PageIcon name="sparkle" size={13.5} strokeWidth={1.7} /><span>Connectors</span>
-                </button>
-                <button type="button" role="menuitem" onClick={() => { openSettingsSection('vault'); setMenu(false); }}>
-                  <PageIcon name="database" size={13.5} strokeWidth={1.7} /><span>API keys &amp; Vault</span>
-                </button>
-                <button type="button" role="menuitem" onClick={() => { navigateSection('Plugins'); setMenu(false); }}>
-                  <PageIcon name="cube" size={13.5} strokeWidth={1.7} /><span>Plugins &amp; MCP</span>
-                </button>
-                <div className="kova-menu-sep" role="separator" />
-                <button type="button" role="menuitem" onClick={() => { changeBot(!botEnabled); setMenu(false); }}>
-                  <PageIcon name="activity" size={13.5} strokeWidth={1.7} /><span>{botEnabled ? 'Hide assistant' : 'Show assistant'}</span>
+                <button type="button" role="menuitem" onClick={() => {
+                  const url = 'https://oqviangroup.com/';
+                  if (available) void invoke('shell_open_url', { url }).catch(() => {});
+                  else window.open(url, '_blank', 'noopener,noreferrer');
+                  setMenu(false);
+                }}>
+                  <PageIcon name="message" size={14} strokeWidth={1.7} /><span>Contact us</span><span className="kova-menu-arrow">↗</span>
                 </button>
               </div>
             )}
@@ -455,37 +448,22 @@ function App() {
       <div className="profile kova-account-footer">
         {menu && (
           <div className="menu sidebar-profile-menu kova-account-menu" role="menu">
-            <div className="kova-account-head">{workspace === 'company' ? 'Company workspace' : 'Personal workspace'}</div>
             <button type="button" role="menuitem" onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>
-              <PageIcon name="gear" size={13.5} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
+              <PageIcon name="gear" size={14} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
             </button>
-            <button type="button" role="menuitem" onClick={() => { openSettingsSection('appearance'); setMenu(false); }}>
-              <PageIcon name="laptop" size={13.5} strokeWidth={1.7} /><span>Appearance</span>
+            <button type="button" role="menuitem" onClick={() => { openSettingsSection('general'); setMenu(false); }}>
+              <PageIcon name="users" size={14} strokeWidth={1.7} /><span>Profile</span>
             </button>
             <button type="button" role="menuitem" onClick={() => { setShortcutsOpen(true); setMenu(false); }}>
-              <PageIcon name="list" size={13.5} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
+              <PageIcon name="list" size={14} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
             </button>
-            <div className="kova-menu-sep" role="separator" />
-            <button type="button" role="menuitem" onClick={() => { openSettingsSection('capabilities'); setMenu(false); }}>
-              <PageIcon name="shield" size={13.5} strokeWidth={1.7} /><span>Capabilities</span>
-            </button>
-            <button type="button" role="menuitem" onClick={() => { navigateSection('Plugins'); setMenu(false); }}>
-              <PageIcon name="cube" size={13.5} strokeWidth={1.7} /><span>Plugins &amp; Skills</span>
-            </button>
-            <button type="button" role="menuitem" onClick={() => { openSettingsSection('vault'); setMenu(false); }}>
-              <PageIcon name="database" size={13.5} strokeWidth={1.7} /><span>API keys &amp; Vault</span><span className="kova-menu-arrow">↗</span>
-            </button>
-            <div className="kova-menu-sep" role="separator" />
             <button type="button" role="menuitem" onClick={() => {
-              const next = { ...capabilities, homeSnow: !capabilities.homeSnow };
-              setCapabilities(next);
-              saveCapabilities(next);
+              const url = 'https://oqviangroup.com/';
+              if (available) void invoke('shell_open_url', { url }).catch(() => {});
+              else window.open(url, '_blank', 'noopener,noreferrer');
               setMenu(false);
             }}>
-              <PageIcon name="sparkle" size={13.5} strokeWidth={1.7} /><span>{capabilities.homeSnow ? 'Turn snow off' : 'Turn snow on'}</span>
-            </button>
-            <button type="button" role="menuitem" onClick={() => { changeBot(!botEnabled); setMenu(false); }}>
-              <PageIcon name="activity" size={13.5} strokeWidth={1.7} /><span>{botEnabled ? 'Hide assistant' : 'Show assistant'}</span>
+              <PageIcon name="message" size={14} strokeWidth={1.7} /><span>Contact us</span><span className="kova-menu-arrow">↗</span>
             </button>
           </div>
         )}
