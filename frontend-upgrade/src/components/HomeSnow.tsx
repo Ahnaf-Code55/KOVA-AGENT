@@ -80,7 +80,11 @@ export function HomeSnow({ dimmed = false }: { dimmed?: boolean }) {
         ctx.clearRect(0, 0, width, height);
         return;
       }
-      const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+      if (lastTs && ts - lastTs < 40) {
+        rafId = window.requestAnimationFrame(drawFrame);
+        return;
+      }
+      const dt = lastTs ? Math.min(0.08, (ts - lastTs) / 1000) : 0.04;
       lastTs = ts;
       elapsed += dt;
 

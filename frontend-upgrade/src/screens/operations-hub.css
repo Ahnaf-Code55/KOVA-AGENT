@@ -836,14 +836,17 @@
   transform: rotate(180deg);
 }
 
-.kova-account-menu {
+#kova-sidebar .sidebar-footer .kova-account-footer .kova-account-menu {
   position: absolute;
   left: 0;
   top: auto;
   right: auto;
   bottom: calc(100% + 8px);
-  z-index: 40;
+  z-index: 60;
   width: 232px;
+  height: auto;
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 12px;

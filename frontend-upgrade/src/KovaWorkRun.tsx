@@ -171,6 +171,7 @@ function MessageActions({
 export default function KovaWorkRun({
   workspaceId,
   chatSessionId,
+  chatSessionTitle,
   providerId,
   runMode = 'engine',
   permissionMode = 'ask',
@@ -191,6 +192,7 @@ export default function KovaWorkRun({
 }: {
   workspaceId?: string;
   chatSessionId?: string | null;
+  chatSessionTitle?: string;
   providerId: string;
   runMode?: 'engine' | 'cli';
   permissionMode?: PermissionMode;
@@ -318,7 +320,60 @@ export default function KovaWorkRun({
     setTurns(saved.turns);
     sessionIdRef.current = saved.engineSessionId;
     hydratedSessionRef.current = targetKey;
-  }, [resetKey, chatSessionId, scopeKey, activeTurnId]);
+
+    if (saved.turns.length === 0 && available && chatSessionTitle) {
+      let alive = true;
+      const wanted = chatSessionTitle.trim().toLowerCase();
+      void invoke<Array<{ id: string; title: string }>>('engine_session_list', { workspaceId: scopeKey })
+        .then(async list => {
+          if (!alive || !Array.isArray(list)) return;
+          const match = list.find(s => s.id === chatSessionId) ?? list.find(s => (s.title || '').trim().toLowerCase() === wanted);
+          if (!match) return;
+          const events = await invoke<Array<{ seq: number; eventType: string; payloadJson: string; createdAtMs: number }>>(
+            'engine_session_events',
+            { sessionId: match.id },
+          );
+          if (!alive || !Array.isArray(events)) return;
+          const recovered: MessageTurn[] = [];
+          for (const ev of events) {
+            let text = '';
+            try {
+              const p = JSON.parse(ev.payloadJson) as { text?: unknown };
+              if (typeof p.text === 'string') text = p.text;
+            } catch {
+              continue;
+            }
+            if (!text.trim()) continue;
+            if (ev.eventType === 'user_prompt') {
+              recovered.push({
+                id: `sql-${ev.seq}`,
+                mode: 'engine',
+                prompt: text,
+                output: '',
+                error: '',
+                bin: '',
+                sessionId: match.id,
+                startedAt: ev.createdAtMs,
+                status: 'done',
+              });
+            } else if (ev.eventType === 'assistant_message' && recovered.length > 0) {
+              recovered[recovered.length - 1] = {
+                ...recovered[recovered.length - 1],
+                output: text,
+                status: 'done',
+              };
+            }
+          }
+          if (recovered.length > 0 && hydratedSessionRef.current === targetKey) {
+            sessionIdRef.current = match.id;
+            setTurns(recovered);
+            saveSessionTurns(scopeKey, chatSessionId, match.id, recovered);
+          }
+        })
+        .catch(() => {});
+      return () => { alive = false; };
+    }
+  }, [resetKey, chatSessionId, chatSessionTitle, scopeKey, activeTurnId, available]);
 
   useEffect(() => {
     if (!chatSessionId) return;

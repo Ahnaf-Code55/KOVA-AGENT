@@ -288,7 +288,7 @@ export default function KovaWorkbench({
     setResizing(true);
     const onMove = (ev: PointerEvent) => {
       const raw = window.innerWidth - ev.clientX;
-      const max = Math.min(1120, Math.round(window.innerWidth * 0.8));
+      const max = Math.min(720, Math.round(window.innerWidth * 0.52));
       const clamped = Math.max(360, Math.min(max, Math.round(raw)));
       onResizeWidth(clamped);
     };

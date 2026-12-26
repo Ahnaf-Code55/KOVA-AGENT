@@ -170,10 +170,10 @@ function App() {
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
   const [workbenchPx,setWorkbenchPx] = useState<number>(() => {
     const saved = Number(safeGetItem('kova-workbench-px'));
-    return Number.isFinite(saved) && saved >= 360 && saved <= 1120 ? Math.round(saved) : 500;
+    return Number.isFinite(saved) && saved >= 360 && saved <= 720 ? Math.round(saved) : 500;
   });
   function updateWorkbenchPx(px: number) {
-    const clamped = Math.max(360, Math.min(1120, Math.round(px)));
+    const clamped = Math.max(360, Math.min(720, Math.round(px)));
     setWorkbenchPx(clamped);
     setWorkbenchWidth(clamped >= 620 ? 'wide' : 'dock');
     safeSetItem('kova-workbench-px', String(clamped));
@@ -476,6 +476,14 @@ function App() {
               <PageIcon name="database" size={13.5} strokeWidth={1.7} /><span>API keys &amp; Vault</span><span className="kova-menu-arrow">↗</span>
             </button>
             <div className="kova-menu-sep" role="separator" />
+            <button type="button" role="menuitem" onClick={() => {
+              const next = { ...capabilities, homeSnow: !capabilities.homeSnow };
+              setCapabilities(next);
+              saveCapabilities(next);
+              setMenu(false);
+            }}>
+              <PageIcon name="sparkle" size={13.5} strokeWidth={1.7} /><span>{capabilities.homeSnow ? 'Turn snow off' : 'Turn snow on'}</span>
+            </button>
             <button type="button" role="menuitem" onClick={() => { changeBot(!botEnabled); setMenu(false); }}>
               <PageIcon name="activity" size={13.5} strokeWidth={1.7} /><span>{botEnabled ? 'Hide assistant' : 'Show assistant'}</span>
             </button>
@@ -737,7 +745,7 @@ function App() {
       <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => navigateSection('Tasks')} /></div>
     </div>
     {section==='KOVA Agent' && <main className="agent-home chat-home">
-      <HomeSnow dimmed={homeHasTurns} />
+      {capabilities.homeSnow && <HomeSnow dimmed={homeHasTurns} />}
       <KovaStatusPanel
         workspace={workspace}
         draft={homeDraft}
@@ -775,6 +783,7 @@ function App() {
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
           chatSessionId={activeSessionId}
+          chatSessionTitle={chatSessions.find(s => s.id === activeSessionId)?.title}
           providerId={homeProviderId}
           runMode={homeRunMode}
           permissionMode={homePermissionMode}
@@ -807,7 +816,7 @@ function App() {
           }}
           onRevertPrompt={prompt => setHomeDraft(prompt)}
         />
-        {!homeHasTurns && <PromptSnowToy />}
+        {!homeHasTurns && capabilities.homeSnow && <PromptSnowToy />}
         <HomeComposer
           draft={homeDraft}
           setDraft={setHomeDraft}

@@ -385,7 +385,12 @@ export function PromptSnowToy() {
 
     const drawFrame = (ts: number) => {
       if (!running) return;
-      const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+      const minGap = pointerDown ? 16 : 42;
+      if (lastTs && ts - lastTs < minGap) {
+        rafId = window.requestAnimationFrame(drawFrame);
+        return;
+      }
+      const dt = lastTs ? Math.min(0.08, (ts - lastTs) / 1000) : 0.04;
       lastTs = ts;
       stepPhysics(dt);
 

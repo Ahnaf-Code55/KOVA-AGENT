@@ -24,7 +24,7 @@
 
 .kova-top-tools[data-shifted="dock"],
 .kova-top-tools[data-shifted="wide"] {
-  right: calc(var(--kwb-w, 500px) + 14px);
+  right: calc(min(var(--kwb-w, 500px), 52vw) + 14px);
 }
 
 .kova-tool-usage {
@@ -96,7 +96,7 @@
 
 .app[data-workbench="dock"] .chat-home,
 .app[data-workbench="wide"] .chat-home {
-  padding-right: calc(var(--kwb-w, 500px) + 16px);
+  padding-right: calc(min(var(--kwb-w, 500px), 52vw) + 16px);
 }
 
 /* Context inspector popover — selective glassmorphism over flat Bento canvas */
@@ -128,9 +128,9 @@
   right: 0;
   bottom: 0;
   z-index: 24;
-  width: var(--kwb-w, 500px);
+  width: min(var(--kwb-w, 500px), 52vw);
   min-width: 360px;
-  max-width: min(82vw, 1120px);
+  max-width: min(52vw, 720px);
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--line, rgba(255, 255, 255, 0.08));
