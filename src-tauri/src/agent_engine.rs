@@ -11,8 +11,8 @@
 
 use crate::agent_exec::{build_curl_config, parse_sse_data_line, ApiProtocol, HttpRequestPlan};
 use crate::agent_store::{
-    append_event, create_session, recall_memories_context, save_memory, search_memories,
-    AgentStoreState,
+    append_event, create_session, get_session, list_events, recall_memories_context, save_memory,
+    search_memories, AgentStoreState,
 };
 use crate::extensions::{
     build_session_extensions_context, call_enabled_mcp_tool, discover_enabled_mcp_tools,
@@ -23,9 +23,12 @@ use crate::governor::{
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
 use crate::lsp_diag::run_lsp_diagnostics_with_trusted;
-use crate::providers::{default_providers, lookup_provider_base_url, validate_base_url};
+use crate::providers::{
+    default_providers, lookup_provider_base_url, lookup_provider_config, validate_base_url,
+};
 use crate::secrets::read_secret_internal;
 use crate::skills_auto::suggest_skills_internal;
+use crate::util::PrivateTempBody;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -594,16 +597,19 @@ pub(crate) fn execute_tool_with_mcp(
                 return Err("edit_file requires non-empty target text".into());
             }
             let path = resolve_contained_path(repo_root, rel, false)?;
-            if fs::symlink_metadata(&path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false)
-            {
+            let meta = fs::symlink_metadata(&path).map_err(|e| format!("stat failed: {e}"))?;
+            if meta.file_type().is_symlink() {
                 return Err("Refusing to edit through symlink".into());
+            }
+            if !meta.is_file() {
+                return Err("edit_file target must be a regular file".into());
+            }
+            if meta.len() > MAX_WRITE_BYTES as u64 {
+                return Err(format!("File exceeds {MAX_WRITE_BYTES} byte edit limit; refusing to truncate"));
             }
             let mut text = String::new();
             File::open(&path)
                 .map_err(|e| format!("open failed: {e}"))?
-                .take(MAX_WRITE_BYTES as u64)
                 .read_to_string(&mut text)
                 .map_err(|e| format!("read failed: {e}"))?;
             let count = text.matches(target_str).count();
@@ -631,11 +637,13 @@ pub(crate) fn execute_tool_with_mcp(
             if rel.trim().is_empty() {
                 return Err("delete_file requires a relative file path".into());
             }
-            let normalized = rel.replace('\\', "/");
-            if normalized == ".git" || normalized.starts_with(".git/") {
+            if has_git_internal_component(rel) {
                 return Err("Refusing to delete .git internals".into());
             }
             let target = resolve_contained_path(repo_root, rel, false)?;
+            if target.components().any(|c| matches!(c, Component::Normal(n) if n == ".git")) {
+                return Err("Refusing to delete .git internals".into());
+            }
             let meta = fs::symlink_metadata(&target).map_err(|e| format!("stat failed: {e}"))?;
             if meta.file_type().is_symlink() {
                 return Err("Refusing to delete symlink".into());
@@ -653,13 +661,17 @@ pub(crate) fn execute_tool_with_mcp(
                 return Err("move_file requires non-empty from and to paths".into());
             }
             for p in [from_rel, to_rel] {
-                let norm = p.replace('\\', "/");
-                if norm == ".git" || norm.starts_with(".git/") {
+                if has_git_internal_component(p) {
                     return Err("Refusing to move .git internals".into());
                 }
             }
             let src = resolve_contained_path(repo_root, from_rel, false)?;
             let dst = resolve_contained_path(repo_root, to_rel, true)?;
+            if src.components().any(|c| matches!(c, Component::Normal(n) if n == ".git"))
+                || dst.components().any(|c| matches!(c, Component::Normal(n) if n == ".git"))
+            {
+                return Err("Refusing to move .git internals".into());
+            }
             if fs::symlink_metadata(&src)
                 .map(|m| m.file_type().is_symlink())
                 .unwrap_or(false)
@@ -984,12 +996,19 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
     }
 }
 
+fn has_git_internal_component(raw: &str) -> bool {
+    let normalized = raw.trim().replace('\\', "/");
+    Path::new(&normalized)
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n.eq_ignore_ascii_case(".git")))
+}
+
 fn resolve_engine_provider(provider: &str) -> Result<(ApiProtocol, String), String> {
     let key = provider.trim().to_ascii_lowercase();
-    if key.contains("anthropic") || key == "claude" {
+    if matches!(key.as_str(), "anthropic" | "anthropic-api" | "claude") {
         return Ok((ApiProtocol::Anthropic, "https://api.anthropic.com/v1".into()));
     }
-    if key.contains("gemini") || key.contains("google") {
+    if matches!(key.as_str(), "gemini" | "gemini-api" | "google") {
         return Ok((
             ApiProtocol::Gemini,
             "https://generativelanguage.googleapis.com/v1beta".into(),
@@ -1325,8 +1344,10 @@ fn dispatch_turn_http(
         body,
     };
     let cfg = build_curl_config(&plan, HTTP_TURN_TIMEOUT_SECS)?;
+    let body_file = PrivateTempBody::write(plan.body.as_bytes())?;
+    let body_arg = body_file.curl_arg();
     let mut child = Command::new("curl")
-        .args(["--config", "-", "--data-binary", &plan.body])
+        .args(["--config", "-", "--data-binary", &body_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1337,6 +1358,14 @@ fn dispatch_turn_http(
             .write_all(cfg.as_bytes())
             .map_err(|e| format!("Failed writing curl config: {e}"))?;
     }
+
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).to_string()
+        })
+    });
 
     let stdout = child
         .stdout
@@ -1353,6 +1382,9 @@ fn dispatch_turn_http(
         if cancelled.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
             return Err("Run cancelled".into());
         }
         line.clear();
@@ -1372,18 +1404,19 @@ fn dispatch_turn_http(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err(format!("HTTP stream read failed: {e}"));
             }
         }
     }
 
-    let mut stderr_text = String::new();
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr_text);
-    }
+    let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     let status = child
         .wait()
         .map_err(|e| format!("HTTP turn wait failed: {e}"))?;
+    drop(body_file);
     if !status.success() {
         let code = status.code().unwrap_or(-1);
         let msg = if code == 28 {
@@ -1605,6 +1638,42 @@ fn execute_gated_tool(
     outcome
 }
 
+fn load_prior_conversation_messages(
+    protocol: ApiProtocol,
+    store: &AgentStoreState,
+    session_id: &str,
+) -> Vec<Value> {
+    let Ok(conn) = store.0.lock() else {
+        return Vec::new();
+    };
+    let Ok(events) = list_events(&conn, session_id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ev in events.iter().rev().take(24).rev() {
+        let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
+            continue;
+        };
+        let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            continue;
+        }
+        let capped = cap_utf8(text, 4000);
+        match ev.event_type.as_str() {
+            "user_prompt" => match protocol {
+                ApiProtocol::Gemini => out.push(json!({ "role": "user", "parts": [{ "text": capped }] })),
+                _ => out.push(json!({ "role": "user", "content": capped })),
+            },
+            "assistant_message" => match protocol {
+                ApiProtocol::Gemini => out.push(json!({ "role": "model", "parts": [{ "text": capped }] })),
+                _ => out.push(json!({ "role": "assistant", "content": capped })),
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_agent_loop_with_mcp<F>(
     protocol: ApiProtocol,
@@ -1613,6 +1682,46 @@ pub(crate) fn run_agent_loop_with_mcp<F>(
     session_id: &str,
     store: Option<&AgentStoreState>,
     dynamic_mcp: &[MountedMcpTool],
+    prompt: &str,
+    max_turns: usize,
+    cancelled: &AtomicBool,
+    write_global_reflection: bool,
+    permission_mode: PermissionMode,
+    approve: impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
+    call_model: F,
+    on_progress: impl FnMut(usize, &str, &[ToolOutcome], u64, u64),
+) -> Result<EngineRunSnapshot, String>
+where
+    F: FnMut(&[Value]) -> Result<TurnResponse, String>,
+{
+    run_agent_loop_with_history(
+        protocol,
+        repo_root,
+        workspace_id,
+        session_id,
+        store,
+        dynamic_mcp,
+        &[],
+        prompt,
+        max_turns,
+        cancelled,
+        write_global_reflection,
+        permission_mode,
+        approve,
+        call_model,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_agent_loop_with_history<F>(
+    protocol: ApiProtocol,
+    repo_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+    store: Option<&AgentStoreState>,
+    dynamic_mcp: &[MountedMcpTool],
+    initial_history: &[Value],
     prompt: &str,
     max_turns: usize,
     cancelled: &AtomicBool,
@@ -1626,7 +1735,11 @@ where
     F: FnMut(&[Value]) -> Result<TurnResponse, String>,
 {
     let limit = max_turns.clamp(1, HARD_MAX_TURNS);
-    let mut messages: Vec<Value> = vec![json!({ "role": "user", "content": prompt.trim() })];
+    let mut messages: Vec<Value> = initial_history.to_vec();
+    messages.push(match protocol {
+        ApiProtocol::Gemini => json!({ "role": "user", "parts": [{ "text": prompt.trim() }] }),
+        _ => json!({ "role": "user", "content": prompt.trim() }),
+    });
     let mut outcomes: Vec<ToolOutcome> = Vec::new();
     let mut final_text = String::new();
     let mut total_in = 0u64;
@@ -1866,11 +1979,21 @@ pub(crate) fn start_engine_run_inner(
         }
     }
 
-    let sid = match session_id.filter(|s| !s.trim().is_empty()) {
-        Some(existing) => existing,
+    let (sid, initial_history) = match session_id.filter(|s| !s.trim().is_empty()) {
+        Some(existing) => {
+            {
+                let conn = store_state.0.lock().map_err(|_| "agent store lock poisoned")?;
+                let sess = get_session(&conn, &existing)?;
+                if sess.workspace_id != workspace_id {
+                    return Err("Session does not belong to the active workspace".into());
+                }
+            }
+            let hist = load_prior_conversation_messages(protocol, store_state, &existing);
+            (existing, hist)
+        }
         None => {
             let conn = store_state.0.lock().map_err(|_| "agent store lock poisoned")?;
-            create_session(
+            let id = create_session(
                 &conn,
                 &workspace_id,
                 &prompt,
@@ -1878,7 +2001,8 @@ pub(crate) fn start_engine_run_inner(
                 &provider,
                 &model,
             )?
-            .id
+            .id;
+            (id, Vec::new())
         }
     };
 
@@ -1894,9 +2018,11 @@ pub(crate) fn start_engine_run_inner(
         }
     }
     let system_prompt = system_parts.join("\n\n");
-    let secret_meta = default_providers()
-        .into_iter()
-        .find(|p| p.id == provider || p.id.starts_with(&format!("{provider}-")));
+    let secret_meta = lookup_provider_config(&provider).or_else(|| {
+        default_providers()
+            .into_iter()
+            .find(|p| p.id == provider || p.id.starts_with(&format!("{provider}-")))
+    });
     let effective_secret_name = secret_name
         .filter(|s| !s.trim().is_empty())
         .or_else(|| secret_meta.as_ref().and_then(|p| p.secret_name.clone()));
@@ -1985,13 +2111,14 @@ pub(crate) fn start_engine_run_inner(
             }
         }
 
-        let res = run_agent_loop_with_mcp(
+        let res = run_agent_loop_with_history(
             protocol,
             &trusted_repo,
             &workspace_id,
             &sid_t,
             Some(&store_worker),
             &dynamic_mcp,
+            &initial_history,
             &prompt,
             turns,
             &cancel_t,
@@ -2587,6 +2714,49 @@ mod tests {
         assert!(!repo.join("blocked.txt").exists());
         assert!(!snap.tool_calls[0].ok);
         assert!(snap.tool_calls[0].output.contains("denied"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn edit_file_refuses_oversized_and_git_guard_blocks_normalized_variants() {
+        let repo = std::env::temp_dir().join(format!("kova-engine-sec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let big = repo.join("big.txt");
+        let original = "hello\n".repeat(50_000); // ~300 KB > 256 KB limit
+        fs::write(&big, &original).unwrap();
+        fs::write(repo.join(".git/config"), "[core]\n").unwrap();
+
+        let err = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "t1".into(),
+                name: "edit_file".into(),
+                args: json!({ "path": "big.txt", "target": "hello", "replacement": "world" }),
+            },
+        );
+        assert!(!err.ok);
+        assert!(err.output.contains("truncat"));
+        assert_eq!(fs::read_to_string(&big).unwrap().len(), original.len());
+
+        for bad in [".git/config", "./.git/config", " .git/config", "sub/../.git/config"] {
+            let del = execute_tool(
+                &repo,
+                "company",
+                None,
+                &ToolCall {
+                    id: "t2".into(),
+                    name: "delete_file".into(),
+                    args: json!({ "path": bad }),
+                },
+            );
+            assert!(!del.ok, "expected delete_file to block {bad}");
+            assert!(repo.join(".git/config").exists());
+        }
+        assert!(has_git_internal_component("./.git/config"));
+        assert!(has_git_internal_component(" .git/config"));
         let _ = fs::remove_dir_all(&repo);
     }
 }

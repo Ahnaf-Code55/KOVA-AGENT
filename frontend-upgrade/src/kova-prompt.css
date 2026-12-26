@@ -376,7 +376,7 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: #93c5fd;
+  color: var(--accent);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;

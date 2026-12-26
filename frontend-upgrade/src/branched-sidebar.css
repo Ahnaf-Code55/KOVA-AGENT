@@ -1,41 +1,34 @@
-/* Elevated layered navigation sidebar with clear hierarchy and cast shadow over the workspace. */
+/* Flat neutral Bento sidebar matching Claude Desktop / Codex surfaces. */
 #kova-sidebar {
   position: sticky;
   top: 0;
   z-index: 6;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
-  background: linear-gradient(180deg, #161a24 0%, #11141c 100%);
-  border-right: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    inset -1px 0 0 rgba(255, 255, 255, 0.04),
-    16px 0 38px -10px rgba(0, 0, 0, 0.78),
-    4px 0 12px -2px rgba(0, 0, 0, 0.45);
+  background: var(--sidebar, #111111);
+  border-right: 1px solid var(--shell-line, #242424);
+  box-shadow: none;
 }
 
 [data-theme="light"] #kova-sidebar {
-  background: linear-gradient(180deg, #fcfcfd 0%, #f4f6f9 100%);
-  border-right: 1px solid rgba(15, 23, 42, 0.095);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    12px 0 30px -12px rgba(15, 23, 42, 0.14),
-    3px 0 8px -2px rgba(15, 23, 42, 0.06);
+  background: var(--sidebar, #f5f5f2);
+  border-right: 1px solid var(--shell-line, #e2e2dd);
+  box-shadow: none;
 }
 
 #kova-sidebar .sidebar-brand {
   padding: 10px 10px 8px;
   gap: 6px;
   align-items: center;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.01) 100%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
-  box-shadow: 0 6px 16px -10px rgba(0, 0, 0, 0.7);
+  background: transparent;
+  border-bottom: 1px solid var(--shell-line, #242424);
+  box-shadow: none;
 }
 
 [data-theme="light"] #kova-sidebar .sidebar-brand {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.85) 0%, rgba(15, 23, 42, 0.015) 100%);
-  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow: 0 4px 12px -10px rgba(15, 23, 42, 0.16);
+  background: transparent;
+  border-bottom: 1px solid var(--shell-line, #e2e2dd);
+  box-shadow: none;
 }
 
 #kova-sidebar .sidebar-brand > div {
@@ -133,14 +126,11 @@
 
 #kova-sidebar .branched-menu__section[data-open] .branched-menu__head {
   background: rgba(255, 255, 255, 0.045);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   color: var(--sp-ink, var(--shell-ink));
-  text-shadow: var(--sp-shadow-text);
 }
 
 [data-theme="light"] #kova-sidebar .branched-menu__section[data-open] .branched-menu__head {
   background: rgba(15, 23, 42, 0.045);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 #kova-sidebar .branched-menu__tree {
@@ -193,7 +183,7 @@
 
 /* Raised tactile active row plate */
 #kova-sidebar .branched-menu__item[data-active] {
-  color: #dbe6ff;
+  color: var(--text);
   font-weight: 500;
 }
 
@@ -202,20 +192,16 @@
 }
 
 #kova-sidebar .branched-menu__item[data-active]::before {
-  background: linear-gradient(180deg, rgba(91, 140, 255, 0.16) 0%, rgba(91, 140, 255, 0.08) 100%);
-  border-color: rgba(91, 140, 255, 0.28);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    0 3px 8px -2px rgba(0, 0, 0, 0.42);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: transparent;
+  box-shadow: none;
   opacity: 1;
 }
 
 [data-theme="light"] #kova-sidebar .branched-menu__item[data-active]::before {
-  background: linear-gradient(180deg, #ffffff 0%, #f4f7ff 100%);
-  border-color: rgba(47, 91, 211, 0.24);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 2px 6px -2px rgba(15, 23, 42, 0.12);
+  background: rgba(20, 20, 19, 0.07);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 #kova-sidebar .branched-menu__item[data-active] .branched-menu__icon {

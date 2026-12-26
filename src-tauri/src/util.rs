@@ -190,6 +190,52 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
+/// RAII temp file with 0600 permissions (on Unix) for passing large HTTP JSON
+/// request bodies to `curl --data-binary @<path>` without exposing them in argv.
+pub struct PrivateTempBody {
+    pub path: PathBuf,
+}
+
+impl PrivateTempBody {
+    pub fn write(bytes: &[u8]) -> Result<Self, String> {
+        let dir = std::env::temp_dir();
+        for _ in 0..16 {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("kova-body-{}-{seq}.json", std::process::id()));
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&path) {
+                Ok(mut file) => {
+                    if let Err(e) = file.write_all(bytes).and_then(|_| file.flush()) {
+                        drop(file);
+                        let _ = fs::remove_file(&path);
+                        return Err(format!("Failed writing temp request body: {e}"));
+                    }
+                    return Ok(Self { path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Failed creating temp request body: {e}")),
+            }
+        }
+        Err("Failed allocating unique temp request body".to_string())
+    }
+
+    pub fn curl_arg(&self) -> String {
+        format!("@{}", self.path.display())
+    }
+}
+
+impl Drop for PrivateTempBody {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

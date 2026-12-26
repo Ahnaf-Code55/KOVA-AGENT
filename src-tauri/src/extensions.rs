@@ -13,14 +13,15 @@
 
 use crate::providers::validate_base_url;
 use crate::secrets::read_secret_internal;
-use crate::util::{hive_root, read_json_capped, write_json_atomic};
+use crate::util::{hive_root, read_json_capped, write_json_atomic, PrivateTempBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 use tauri::State;
 
@@ -709,6 +710,23 @@ fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
         .take()
         .ok_or_else(|| "Failed opening MCP stdout".to_string())?;
 
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line.clone()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
     let init_req = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -719,39 +737,46 @@ fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
             "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
         }
     });
+    let _ = writeln!(stdin, "{init_req}");
+    let _ = stdin.flush();
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let _ = wait_mcp_response(&rx, 1, deadline);
+    let _ = writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let list_req = json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/list",
         "params": {}
     });
-    let _ = writeln!(stdin, "{init_req}");
     let _ = writeln!(stdin, "{list_req}");
     let _ = stdin.flush();
+    let tools = wait_mcp_response(&rx, 2, deadline)
+        .map(|val| parse_tools_json(&val))
+        .unwrap_or_default();
     drop(stdin);
-
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    let mut tools = Vec::new();
-    while Instant::now() < deadline {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                    if val.get("id").and_then(Value::as_i64) == Some(2) {
-                        tools = parse_tools_json(&val);
-                        break;
-                    }
-                }
-            }
-            Err(_) => break,
-        }
-    }
     let _ = child.kill();
     let _ = child.wait();
     Ok(tools)
+}
+
+fn wait_mcp_response(rx: &mpsc::Receiver<String>, target_id: i64, deadline: Instant) -> Option<Value> {
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let rem = deadline.saturating_duration_since(now);
+        match rx.recv_timeout(rem) {
+            Ok(line) => {
+                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                    if val.get("id").and_then(Value::as_i64) == Some(target_id) {
+                        return Some(val);
+                    }
+                }
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
@@ -775,6 +800,7 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
     cfg.push_str("request = \"POST\"\n");
     cfg.push_str("header = \"Content-Type: application/json\"\n");
     cfg.push_str("header = \"Accept: application/json\"\n");
+    let mut secret_val: Option<String> = None;
     if let Some(ref secret_name) = server.secret_name {
         if let Some(val) = read_secret_internal(secret_name) {
             if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
@@ -782,6 +808,7 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
             }
             let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
             cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
+            secret_val = Some(val);
         }
     }
     let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
@@ -794,9 +821,11 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
         "params": {}
     })
     .to_string();
+    let body_file = PrivateTempBody::write(payload.as_bytes())?;
+    let body_arg = body_file.curl_arg();
 
     let mut child = Command::new("curl")
-        .args(["--config", "-", "--data-binary", &payload])
+        .args(["--config", "-", "--data-binary", &body_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -810,12 +839,17 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
     let out = child
         .wait_with_output()
         .map_err(|e| format!("MCP probe failed: {e}"))?;
+    drop(body_file);
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
+        let scrubbed = secret_val
+            .as_deref()
+            .map(|s| err.replace(s, "[REDACTED]"))
+            .unwrap_or(err);
+        return Err(if scrubbed.is_empty() {
             "MCP HTTPS endpoint returned an error".into()
         } else {
-            err.chars().take(240).collect()
+            scrubbed.chars().take(240).collect()
         });
     }
     let val: Value =
@@ -899,36 +933,37 @@ pub(crate) fn call_enabled_mcp_tool(
                     "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
                 }
             });
+            let (tx, rx) = mpsc::channel::<String>();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if tx.send(line.clone()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            let _ = writeln!(stdin, "{init_req}");
+            let _ = stdin.flush();
+            let deadline = Instant::now() + PROBE_TIMEOUT;
+            let _ = wait_mcp_response(&rx, 1, deadline);
+            let _ = writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
             let call_req = json!({
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
                 "params": { "name": tname, "arguments": arguments }
             });
-            let _ = writeln!(stdin, "{init_req}");
             let _ = writeln!(stdin, "{call_req}");
             let _ = stdin.flush();
+            let matched = wait_mcp_response(&rx, 2, deadline);
             drop(stdin);
-
-            let deadline = Instant::now() + PROBE_TIMEOUT;
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            let mut matched: Option<Value> = None;
-            while Instant::now() < deadline {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                            if val.get("id").and_then(Value::as_i64) == Some(2) {
-                                matched = Some(val);
-                                break;
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
             let _ = child.kill();
             let _ = child.wait();
             let val = matched.ok_or_else(|| format!("MCP server '{sid}' timed out calling '{tname}'"))?;
@@ -963,8 +998,10 @@ pub(crate) fn call_enabled_mcp_tool(
                 "params": { "name": tname, "arguments": arguments }
             })
             .to_string();
+            let body_file = PrivateTempBody::write(payload.as_bytes())?;
+            let body_arg = body_file.curl_arg();
             let mut child = Command::new("curl")
-                .args(["--config", "-", "--data-binary", &payload])
+                .args(["--config", "-", "--data-binary", &body_arg])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -978,6 +1015,7 @@ pub(crate) fn call_enabled_mcp_tool(
             let out = child
                 .wait_with_output()
                 .map_err(|e| format!("MCP call failed: {e}"))?;
+            drop(body_file);
             if !out.status.success() {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let scrubbed = secret

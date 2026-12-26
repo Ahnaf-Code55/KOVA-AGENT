@@ -18,9 +18,12 @@ import {
 } from '@hugeicons/core-free-icons';
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
+import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
 import { RELAY_MAX_BODY } from './relayChat';
+
+const MAX_AGENT_PROMPT_BYTES = 32 * 1024;
 import {
   AGENT_RUN_POLL_MS,
   agentRunCancelPayload,
@@ -173,6 +176,8 @@ export default function HomeComposer({
   onPermissionModeChange,
   onOpenRepos,
   workspaceId = null,
+  externalBusy = false,
+  onExternalStop,
   onStartSession,
   onOpenWorkbench,
   onNewSession,
@@ -192,6 +197,8 @@ export default function HomeComposer({
   onPermissionModeChange?: (mode: PermissionOptionId) => void;
   onOpenRepos?: () => void;
   workspaceId?: string | null;
+  externalBusy?: boolean;
+  onExternalStop?: () => void;
   onStartSession?: (message: string) => void;
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
@@ -222,6 +229,8 @@ export default function HomeComposer({
   const [modelsStatus, setModelsStatus] = useState('');
   const [permOpen, setPermOpen] = useState(false);
   const [activeFolder, setActiveFolder] = useState('');
+  const [folderTrusted, setFolderTrusted] = useState(true);
+  const [pickingFolder, setPickingFolder] = useState(false);
   const permRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -246,15 +255,49 @@ export default function HomeComposer({
 
   useEffect(() => {
     if (!available) return;
-    invoke<string[]>('harness_trusted_repos_list').then(list => {
-      if (Array.isArray(list) && list.length > 0) setActiveFolder(list[0]);
-      else {
-        invoke<string>('harness_current_dir').then(cwd => {
-          if (typeof cwd === 'string' && cwd.trim()) setActiveFolder(cwd.trim());
-        }, () => {});
-      }
-    }, () => {});
+    let alive = true;
+    const refreshFolder = () => {
+      invoke<string[]>('harness_trusted_repos_list').then(list => {
+        if (!alive) return;
+        if (Array.isArray(list) && list.length > 0) {
+          setActiveFolder(prev => (prev && list.includes(prev) ? prev : list[0]));
+          setFolderTrusted(true);
+        } else {
+          setActiveFolder('');
+          setFolderTrusted(false);
+        }
+      }, () => {});
+    };
+    refreshFolder();
+    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFolder);
+    window.addEventListener('focus', refreshFolder);
+    return () => {
+      alive = false;
+      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFolder);
+      window.removeEventListener('focus', refreshFolder);
+    };
   }, [available]);
+
+  async function chooseFolder() {
+    if (!available) {
+      setNotice('Open the KOVA desktop app to select a local folder with your OS file manager.');
+      return;
+    }
+    if (pickingFolder) return;
+    setPickingFolder(true);
+    setNotice('');
+    try {
+      const selected = await pickAndTrustFolder(activeFolder);
+      if (selected) {
+        setActiveFolder(selected);
+        setFolderTrusted(true);
+      }
+    } catch (reason) {
+      setNotice(errorMessage(reason));
+    } finally {
+      setPickingFolder(false);
+    }
+  }
 
   const activeFolderLabel = activeFolder
     ? activeFolder.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() ?? activeFolder
@@ -535,8 +578,9 @@ export default function HomeComposer({
       return true;
     }
     const message = [text, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
-    if (message.length > RELAY_MAX_BODY) {
-      setNotice('The message and attachments exceed the 8 KB limit. Remove a file or shorten the draft.');
+    const maxBytes = onStartSession ? MAX_AGENT_PROMPT_BYTES : RELAY_MAX_BODY;
+    if (message.length > maxBytes) {
+      setNotice(`The message and attachments exceed the ${Math.round(maxBytes / 1024)} KB limit. Remove a file or shorten the draft.`);
       return false;
     }
     const route = available ? enabledRoutes.find(candidate => candidate.id === modelKey) : undefined;
@@ -562,9 +606,12 @@ export default function HomeComposer({
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     <PromptBar value={draft} onChange={setDraft} placeholder="How can I help you today?"
       sources={sources} commands={promptCommands} models={promptModels} defaultModel="openrouter-api::anthropic/claude-sonnet-4" efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
-      busy={running || cancelling}
+      busy={running || cancelling || externalBusy}
       onSend={(text, detail) => send(text, detail.attachments, detail.model?.key, detail.effort)}
-      onStop={() => void cancelRun()}
+      onStop={() => {
+        if (running || cancelling) void cancelRun();
+        else onExternalStop?.();
+      }}
       onAttach={attach}
       onDictate={dictate} onStopDictate={() => speech.current?.stop()}
       onModelChange={model => {
@@ -643,13 +690,14 @@ export default function HomeComposer({
         <button
           type="button"
           className="kova-meta-chip"
-          title={activeFolder || 'Choose trusted folder'}
-          onClick={() => (onOpenRepos ? onOpenRepos() : onNavigate('Workspace settings'))}
+          disabled={pickingFolder}
+          title={activeFolder ? `${activeFolder}${folderTrusted ? '' : ' (not trusted yet)'} — click to change folder` : 'Select project folder'}
+          onClick={() => void chooseFolder()}
         >
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
           </svg>
-          <span>{activeFolderLabel}</span>
+          <span>{pickingFolder ? 'Opening…' : activeFolderLabel}</span>
         </button>
       </div>
       <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>
@@ -658,10 +706,7 @@ export default function HomeComposer({
     {modelsStatus && !running && <p className="composer-notice" role="status">{modelsStatus}</p>}
     {starting && <p className="composer-notice" role="status">Starting direct API run…</p>}
     {available && routeLoadError && !running && (
-      <p className="composer-notice" role="status">Direct API routes unavailable ({routeLoadError}). Prompts open in Recent.</p>
-    )}
-    {available && !routeLoadError && !running && !directModels.length && (
-      <p className="composer-notice" role="status">No enabled model routes. Configure one in Settings → Model router to run direct API completions here.</p>
+      <p className="composer-notice" role="status">Direct API routes unavailable ({routeLoadError}).</p>
     )}
     {run && (
       <section className="composer-run" aria-label="Direct API response" aria-live="polite">

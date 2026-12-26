@@ -140,6 +140,179 @@ pub fn harness_current_dir() -> Result<String, String> {
         .map_err(|e| format!("failed reading current directory: {e}"))
 }
 
+fn parse_folder_picker_output(raw: &str) -> Option<String> {
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    if line.contains('\0') {
+        return None;
+    }
+    Some(line.to_string())
+}
+
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("URL must be 1-2048 characters".to_string());
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return Err("URL cannot contain whitespace or control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("Only http:// and https:// URLs can be opened externally".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Opens the native OS folder chooser dialog and returns the canonicalized
+/// selected directory (or `None` when the user cancels).
+#[tauri::command]
+pub fn harness_pick_folder(initial: Option<String>) -> Result<Option<String>, String> {
+    let start_dir = initial
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(dirs::home_dir)
+        .or_else(|| std::env::current_dir().ok());
+
+    #[cfg(target_os = "linux")]
+    let raw_out: Option<String> = {
+        let mut zenity = Command::new("zenity");
+        zenity.args(["--file-selection", "--directory", "--title=Select project folder"]);
+        if let Some(ref d) = start_dir {
+            let mut s = d.to_string_lossy().to_string();
+            if !s.ends_with('/') {
+                s.push('/');
+            }
+            zenity.arg(format!("--filename={s}"));
+        }
+        match zenity.output() {
+            Ok(out) => {
+                if out.status.success() {
+                    Some(String::from_utf8_lossy(&out.stdout).to_string())
+                } else if out.status.code() == Some(1) {
+                    None
+                } else {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if stderr.is_empty() {
+                        "Folder picker exited with an error".to_string()
+                    } else {
+                        stderr
+                    });
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut kdialog = Command::new("kdialog");
+                kdialog.arg("--getexistingdirectory");
+                kdialog.arg(start_dir.as_deref().unwrap_or_else(|| Path::new(".")));
+                kdialog.args(["--title", "Select project folder"]);
+                match kdialog.output() {
+                    Ok(out) => {
+                        if out.status.success() {
+                            Some(String::from_utf8_lossy(&out.stdout).to_string())
+                        } else if out.status.code() == Some(1) {
+                            None
+                        } else {
+                            return Err("kdialog folder picker exited with an error".to_string());
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        return Err("No system folder picker found (install zenity or kdialog)".to_string());
+                    }
+                    Err(err) => return Err(format!("Failed launching kdialog: {err}")),
+                }
+            }
+            Err(e) => return Err(format!("Failed launching zenity: {e}")),
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    let raw_out: Option<String> = {
+        let out = Command::new("osascript")
+            .args([
+                "-e",
+                "try",
+                "-e",
+                "POSIX path of (choose folder with prompt \"Select project folder\")",
+                "-e",
+                "on error number -128",
+                "-e",
+                "return \"\"",
+                "-e",
+                "end try",
+            ])
+            .output()
+            .map_err(|e| format!("Failed launching macOS folder picker: {e}"))?;
+        if !out.status.success() {
+            return Err("macOS folder picker failed".to_string());
+        }
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    };
+
+    #[cfg(target_os = "windows")]
+    let raw_out: Option<String> = {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select project folder'; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }";
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+            .map_err(|e| format!("Failed launching Windows folder picker: {e}"))?;
+        if !out.status.success() {
+            return Err("Windows folder picker failed".to_string());
+        }
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    };
+
+    let Some(text) = raw_out else {
+        return Ok(None);
+    };
+    let Some(selected) = parse_folder_picker_output(&text) else {
+        return Ok(None);
+    };
+    let canonical = fs::canonicalize(&selected)
+        .map_err(|e| format!("Invalid selected folder: {e}"))?;
+    if !canonical.is_dir() {
+        return Err("Selected path is not a directory".to_string());
+    }
+    Ok(Some(canonical.to_string_lossy().to_string()))
+}
+
+/// Safely opens an `http://` or `https://` URL in the user's default browser.
+#[tauri::command]
+pub fn shell_open_url(url: String) -> Result<(), String> {
+    let clean = validate_external_url(&url)?;
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(&clean);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(&clean);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", &clean]);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed opening URL in system browser: {e}"))
+}
+
 #[tauri::command]
 pub fn harness_trusted_repos_list(lock: State<'_, HarnessLock>) -> Result<Vec<String>, String> {
     let _g = lock.0.lock().map_err(|_| "harness lock poisoned")?;
@@ -1012,6 +1185,18 @@ mod tests {
         assert!(!valid_id("../escape"));
         assert!(!valid_id("has spaces"));
         assert!(!valid_id(&"x".repeat(65)));
+    }
+
+    #[test]
+    fn parses_folder_picker_and_validates_external_urls() {
+        assert_eq!(parse_folder_picker_output("\n  /home/dev/repo \n"), Some("/home/dev/repo".into()));
+        assert_eq!(parse_folder_picker_output("   \n"), None);
+        assert_eq!(parse_folder_picker_output("/bad\0path"), None);
+        assert!(validate_external_url("https://localhost:3000/docs").is_ok());
+        assert!(validate_external_url("http://127.0.0.1:5173").is_ok());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com/a b").is_err());
     }
 
     #[test]

@@ -25,8 +25,8 @@ function Glyph({ name }: { name: IconName }) {
 type Attachment = { id: string; name: string; url: string; image: boolean };
 type LocalMessage = MessageRecord & { files?: Attachment[] };
 
-export default function Recent({ workspaceId, workspace, incomingDraft, onDraftImported }: {
-  workspaceId: string | null; workspace: Workspace; incomingDraft: string; onDraftImported: () => void;
+export default function Recent({ workspaceId, workspace, incomingDraft, onDraftImported, openRelaySignal = 0 }: {
+  workspaceId: string | null; workspace: Workspace; incomingDraft: string; onDraftImported: () => void; openRelaySignal?: number;
 }) {
   const desktop = isTauri();
   const [controller] = useState(() => createPeopleController({ invoke: (command, args) => invoke(command, args) }));
@@ -52,6 +52,7 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   }, [desktop, controller, workspaceId]);
   useEffect(() => () => { for (const url of urls.current) URL.revokeObjectURL(url); }, []);
   useEffect(() => { if (incomingDraft) setShared(true); }, [incomingDraft]);
+  useEffect(() => { if (openRelaySignal > 0) setShared(true); }, [openRelaySignal]);
 
   const people = desktop ? (state.people ?? []).filter(person => person.workspaceId === workspaceId) : previewPeople;
   const selected = desktop ? (state.workspaceId === workspaceId ? activePersonFor(state) : undefined)

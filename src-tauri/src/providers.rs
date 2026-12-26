@@ -188,7 +188,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             id: "anthropic-api".into(),
             label: "Anthropic API".into(),
             auth_method: AuthMethod::ApiKey,
-            base_url: Some("https://api.anthropic.com".into()),
+            base_url: Some("https://api.anthropic.com/v1".into()),
             cli_bin: None,
             secret_name: Some("anthropic_api_key".into()),
             env_var: Some("ANTHROPIC_API_KEY".into()),
@@ -574,7 +574,15 @@ pub fn validate_secret_ref(raw: &str) -> Result<String, String> {
         return Err("Secret name may only contain letters, digits, '_', '-', '.'".into());
     }
     let lower = name.to_ascii_lowercase();
-    for bad in ["sk-", "sk_", "ghp_", "gho_", "aiza", "akia", "xox", "nvapi-", "bearer"] {
+    let lb = lower.as_bytes();
+    for (idx, _) in lower.match_indices("sk") {
+        let prev_ok = idx == 0 || !lb[idx - 1].is_ascii_alphanumeric();
+        let next = &lower[idx + 2..];
+        if prev_ok && (next.starts_with('-') || next.starts_with('_')) {
+            return Err("Secret name must be a Vault key ID, not a raw API key".into());
+        }
+    }
+    for bad in ["ghp_", "gho_", "aiza", "akia", "xox", "nvapi-", "bearer"] {
         if lower.contains(bad) {
             return Err("Secret name must be a Vault key ID, not a raw API key".into());
         }
@@ -667,14 +675,18 @@ fn merged_configs(store: &ProvidersStore) -> Vec<ProviderConfig> {
     list
 }
 
-/// Rust-only lookup for built-in and custom OpenAI-compatible provider base URLs.
-pub(crate) fn lookup_provider_base_url(provider: &str) -> Option<String> {
+/// Rust-only lookup for built-in and custom OpenAI-compatible provider configs.
+pub(crate) fn lookup_provider_config(provider: &str) -> Option<ProviderConfig> {
     let key = provider.trim().to_ascii_lowercase();
     let store = load_store();
     merged_configs(&store)
         .into_iter()
         .find(|p| p.enabled && (p.id == key || p.id.starts_with(&format!("{key}-"))))
-        .and_then(|p| p.base_url)
+}
+
+/// Rust-only lookup for built-in and custom OpenAI-compatible provider base URLs.
+pub(crate) fn lookup_provider_base_url(provider: &str) -> Option<String> {
+    lookup_provider_config(provider).and_then(|p| p.base_url)
 }
 
 fn status_from_config(cfg: ProviderConfig, vault_names: &HashSet<String>) -> ProviderStatus {
@@ -1187,11 +1199,11 @@ fn fetch_models_for_provider(cfg: &ProviderConfig, secret: Option<&str>) -> Resu
     }
     cfg_txt.push_str("header = \"Accept: application/json\"\n");
 
-    if key_lower.contains("anthropic") {
+    if matches!(key_lower.as_str(), "anthropic" | "anthropic-api") {
         let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Anthropic key")?;
         cfg_txt.push_str(&format!("header = \"x-api-key: {}\"\n", escape_curl_cfg_val(key)?));
         cfg_txt.push_str("header = \"anthropic-version: 2023-06-01\"\n");
-    } else if key_lower.contains("gemini") {
+    } else if matches!(key_lower.as_str(), "gemini" | "gemini-api" | "google") {
         let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Gemini key")?;
         cfg_txt.push_str(&format!("header = \"x-goog-api-key: {}\"\n", escape_curl_cfg_val(key)?));
     } else if let Some(key) = secret.filter(|s| !s.is_empty()) {
@@ -1307,7 +1319,10 @@ mod tests {
     fn secret_ref_rejects_raw_api_keys() {
         assert!(validate_secret_ref("anthropic_api_key").is_ok());
         assert!(validate_secret_ref("provider_my_llm_api_key").is_ok());
+        assert!(validate_secret_ref("task_api_key").is_ok());
+        assert!(validate_secret_ref("desk_key").is_ok());
         assert!(validate_secret_ref("sk-proj-1234567890").is_err());
+        assert!(validate_secret_ref("sk_1234567890").is_err());
         assert!(validate_secret_ref("ghp_1234567890").is_err());
         assert!(validate_secret_ref("has spaces").is_err());
     }

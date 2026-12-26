@@ -453,7 +453,7 @@ export function LocalServersPanel({ onNavigate }: SettingsPanelProps) {
             <button
               type="button"
               className="sp-btn"
-              onClick={() => onNavigate('Relay chat')}
+              onClick={() => onNavigate('Recent')}
             >
               Open Relay chat
             </button>

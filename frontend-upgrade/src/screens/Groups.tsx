@@ -129,7 +129,7 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
 
   return <main className="groups-screen">
     <header className="groups-heading"><div><h1>Groups</h1><p>Conversations with people and AI agents.</p></div>
-      <button type="button" onClick={() => { setCreating(!creating); setEditing(false); setName(''); setChosen([]); setNotice(''); }} disabled={!scope || !ready || busy}>
+      <button type="button" onClick={() => { if (creating) pendingRoom.current = null; setCreating(!creating); setEditing(false); setName(''); setChosen([]); setNotice(''); }} disabled={!scope || !ready || busy}>
         {creating ? 'Cancel' : <><Icon name="plus" size={12} strokeWidth={2.2} /> Create group</>}
       </button>
     </header>

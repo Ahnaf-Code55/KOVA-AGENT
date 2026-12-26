@@ -540,7 +540,7 @@ export default function TasksBackend({
   const counts = selected ? taskProgressCounts(selected) : null;
 
   return (
-    <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace} data-screen="tasks">
+    <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace} data-screen="tasks" data-has-detail={selected ? 'true' : undefined}>
       <aside className="ox-tasks-side" aria-label={isCompany ? 'Company departments' : 'Personal lists'}>
         <div className="ox-side-head">
           <h1>Tasks</h1>
@@ -795,14 +795,16 @@ export default function TasksBackend({
                             <span className="ox-card-title">{task.title}</span>
                             <span className="ox-card-desc">{task.description}</span>
                             <span className={`ox-chip ${agent ? 'ox-chip--agent' : ''}`}>{task.area}</span>
-                            <span className="ox-card-person">
-                              <Avatar actor={task.assignee} size={30} />
-                              <span className="ox-card-name">{task.assignee.name}</span>
-                              {badge && <span className="ox-badge">{badge}</span>}
-                            </span>
-                            <span className={`ox-card-due ${task.status === 'done' ? 'is-done' : ''}`}>
-                              <Icon name={task.status === 'done' ? 'check-circle' : 'calendar'} size={18} />
-                              <span>{task.status === 'done' ? task.completed ?? 'Completed' : task.due}</span>
+                            <span className="ox-card-foot">
+                              <span className="ox-card-person">
+                                <Avatar actor={task.assignee} size={18} />
+                                <span className="ox-card-name">{task.assignee.name}</span>
+                                {badge && <span className="ox-badge">{badge}</span>}
+                              </span>
+                              <span className={`ox-card-due ${task.status === 'done' ? 'is-done' : ''}`}>
+                                <Icon name={task.status === 'done' ? 'check-circle' : 'calendar'} size={12} />
+                                <span>{(task.status === 'done' ? task.completed ?? 'Completed' : task.due).replace(/^Due /, '').replace(/^Completed /, '')}</span>
+                              </span>
                             </span>
                           </button>
                         </article>
@@ -880,7 +882,17 @@ export default function TasksBackend({
                 <h2>{selected.title}</h2>
                 <p>{selected.description}</p>
               </div>
-              <MenuButton label={`Options for ${selected.title}`} items={detailMenuItems} align="right" />
+              <div className="ox-detail-actions">
+                <MenuButton label={`Options for ${selected.title}`} items={detailMenuItems} align="right" />
+                <button
+                  type="button"
+                  className="ox-detail-close"
+                  aria-label="Close task details"
+                  onClick={() => setSelectedId(null)}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
             </header>
             <hr className="ox-rule" />
             <dl className="ox-meta">

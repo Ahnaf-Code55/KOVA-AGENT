@@ -160,7 +160,7 @@ export default function Terminal() {
 
   async function sendInput(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!available || !activeId || busy) return;
+    if (!available || !activeId || activeExit || busy) return;
     setError('');
     setNotice('');
     setBusy(true);
@@ -220,10 +220,16 @@ export default function Terminal() {
 
   return <main className="kova-diagnostics kova-settings">
     <header className="settings-heading">
-      <div><h1>Terminal</h1><p>Local PTY sessions with live output and exit events</p></div>
+      <div><h1>Terminal</h1><p>Local shell sessions powered by portable-pty</p></div>
     </header>
-    <p className="settings-warning">Commands run on this computer with your OS permissions. PTY sessions live in the desktop backend and stop when the app exits.</p>
-    {!available && <p role="status">Open the Tauri desktop app to start local PTY sessions.</p>}
+    <p className="settings-state" role="note">Commands run on this computer with your OS permissions. Sessions stop automatically when the app exits.</p>
+    {!available && (
+      <section aria-label="Terminal preview" style={{ background: '#141414', borderColor: 'var(--line)', padding: 16 }}>
+        <pre style={{ margin: 0, minHeight: 240, fontFamily: 'var(--font-mono)', fontSize: 12.5, lineHeight: 1.55, color: '#e6e6e3', background: 'transparent' }}>
+          {'❯ Open the KOVA desktop app to attach your live local shell here.\n❯ For quick interactive testing in browser preview, use the right-side Terminal tab on Kova Work.'}
+        </pre>
+      </section>
+    )}
     {available && <>
       {error && <p role="alert">{error}</p>}
       {formError && <p role="alert">{formError}</p>}
@@ -235,7 +241,7 @@ export default function Terminal() {
         <form onSubmit={spawn} noValidate>
           <div className="settings-form">
             <label>Session ID <input value={id} maxLength={128} disabled={busy} onChange={e => setId(e.target.value)} placeholder="term-1" /></label>
-            <label>Command <input value={command} maxLength={1024} disabled={busy} onChange={e => setCommand(e.target.value)} placeholder="/bin/zsh" /></label>
+            <label>Command <input value={command} maxLength={1024} disabled={busy} onChange={e => setCommand(e.target.value)} placeholder={navigator.userAgent.includes('Win') ? 'powershell.exe' : '/bin/sh'} /></label>
             <label>Arguments <input value={args} maxLength={2048} disabled={busy} onChange={e => setArgs(e.target.value)} placeholder="-l" /></label>
           </div>
           <div className="settings-form">
@@ -262,14 +268,14 @@ export default function Terminal() {
             {activeExit ? <small>{`Process exited${activeExit.exitCode === null ? '' : ` with code ${activeExit.exitCode}`}.`}</small> : activeId ? <small>Connected to the local PTY backend.</small> : null}
           </div>
           <div className="settings-form">
-            <button type="button" disabled={busy || !activeId} onClick={() => void resize()}>Resize to {cols}×{rows}</button>
-            <button type="button" disabled={busy || !activeId} onClick={() => void kill()}>Stop session</button>
+            <button type="button" disabled={busy || !activeId || Boolean(activeExit)} onClick={() => void resize()}>Resize to {cols}×{rows}</button>
+            <button type="button" disabled={busy || !activeId || Boolean(activeExit)} onClick={() => void kill()}>Stop session</button>
           </div>
         </div>
         <pre aria-label={`Terminal output for ${activeId || 'no session'}`} tabIndex={0}>{activeOutput || (activeId ? 'No output yet.' : 'Start a session to view output.')}</pre>
         <form className="settings-form" onSubmit={sendInput} noValidate>
-          <label>Input <input aria-label="Terminal input" value={input} disabled={busy || !activeId} onChange={e => setInput(e.target.value)} placeholder="Type a command and press Enter" autoComplete="off" spellCheck={false} /></label>
-          <button type="submit" disabled={busy || !activeId || !input.length}>Send input</button>
+          <label>Input <input aria-label="Terminal input" value={input} disabled={busy || !activeId || Boolean(activeExit)} onChange={e => setInput(e.target.value)} placeholder="Type a command and press Enter" autoComplete="off" spellCheck={false} /></label>
+          <button type="submit" disabled={busy || !activeId || Boolean(activeExit)}>Send input</button>
         </form>
         {!activeId && exited && Object.keys(exited).length > 0 && <p className="settings-hint">Exited sessions: {Object.entries(exited).map(([sessionId, payload]) => `${sessionId} (${payload.exitCode === null ? 'signal' : payload.exitCode})`).join(', ')}</p>}
       </section>

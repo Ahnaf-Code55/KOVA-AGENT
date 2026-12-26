@@ -151,6 +151,8 @@ pub fn run() {
             runner::runner_finish_task,
             harness::harness_verify,
             harness::harness_current_dir,
+            harness::harness_pick_folder,
+            harness::shell_open_url,
             harness::harness_trusted_repos_list,
             harness::harness_trusted_repo_add,
             harness::harness_trusted_repo_remove,

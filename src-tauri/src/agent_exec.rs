@@ -22,6 +22,7 @@ use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, Harness
 use crate::providers::{default_providers, lookup_provider_base_url, validate_base_url};
 use crate::router::{estimate_cost_usd, load_router_config_internal, record_route_outcome_internal, RouteEntry};
 use crate::secrets::read_secret_internal;
+use crate::util::PrivateTempBody;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -195,6 +196,7 @@ pub fn build_cli_invocation_with_model(
                 args.push("--model".into());
                 args.push(m);
             }
+            args.push("--".into());
             args.push(clean_prompt.into());
             Ok(("claude", args))
         }
@@ -204,16 +206,17 @@ pub fn build_cli_invocation_with_model(
                 args.push("-m".into());
                 args.push(m);
             }
+            args.push("--".into());
             args.push(clean_prompt.into());
             Ok(("codex", args))
         }
         "gemini-sub" => {
-            let mut args = vec!["-p".into()];
+            let mut args = Vec::new();
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
             }
-            args.push(clean_prompt.into());
+            args.push(format!("-p={clean_prompt}"));
             Ok(("gemini", args))
         }
         "opencode-sub" => {
@@ -222,6 +225,7 @@ pub fn build_cli_invocation_with_model(
                 args.push("-m".into());
                 args.push(m);
             }
+            args.push("--".into());
             args.push(clean_prompt.into());
             Ok(("opencode", args))
         }
@@ -243,10 +247,10 @@ fn max_tokens_for_effort(effort: Option<&str>) -> u64 {
 
 fn protocol_and_default_base(provider: &str) -> Result<(ApiProtocol, String), String> {
     let key = provider.trim().to_ascii_lowercase();
-    if key.contains("anthropic") || key == "claude" {
+    if matches!(key.as_str(), "anthropic" | "anthropic-api" | "claude") {
         return Ok((ApiProtocol::Anthropic, "https://api.anthropic.com/v1".into()));
     }
-    if key.contains("gemini") || key.contains("google") {
+    if matches!(key.as_str(), "gemini" | "gemini-api" | "google") {
         return Ok((
             ApiProtocol::Gemini,
             "https://generativelanguage.googleapis.com/v1beta".into(),
@@ -619,9 +623,11 @@ fn start_direct_api_run(
     let secret = route.secret_name.as_deref().and_then(read_secret_internal);
     let plan = build_http_request(&route, &bound_prompt, effort.as_deref(), secret.as_deref())?;
     let curl_cfg = build_curl_config(&plan, HTTP_TIMEOUT_SECS)?;
+    let body_file = PrivateTempBody::write(plan.body.as_bytes())?;
+    let body_arg = body_file.curl_arg();
 
     let mut child = Command::new("curl")
-        .args(["--config", "-", "--data-binary", &plan.body])
+        .args(["--config", "-", "--data-binary", &body_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -682,6 +688,7 @@ fn start_direct_api_run(
     let child_wait = Arc::clone(&child_arc);
     let cancelled_w = Arc::clone(&cancelled);
     thread::spawn(move || {
+        let _body_guard = body_file;
         let mut in_tok = 0u64;
         let mut out_tok = 0u64;
         let mut saw_usage = false;
@@ -1035,7 +1042,9 @@ mod tests {
     fn allowlists_subscription_providers_and_rejects_empty_or_oversized() {
         let (bin, args) = build_cli_invocation("claude-sub", "fix bug").unwrap();
         assert_eq!(bin, "claude");
-        assert_eq!(args, vec!["-p", "fix bug"]);
+        assert_eq!(args, vec!["-p", "--", "fix bug"]);
+        let (_, dash_args) = build_cli_invocation("claude-sub", "- bullet prompt").unwrap();
+        assert_eq!(dash_args, vec!["-p", "--", "- bullet prompt"]);
         assert!(build_cli_invocation("codex-sub", "hi").is_ok());
         assert!(build_cli_invocation("gemini-sub", "hi").is_ok());
         assert!(build_cli_invocation("opencode-sub", "hi").is_ok());
@@ -1047,7 +1056,7 @@ mod tests {
         let (oc_bin, oc_args) =
             build_cli_invocation_with_model("opencode-sub", "hi", Some("opencode-go/kimi-k3")).unwrap();
         assert_eq!(oc_bin, "opencode");
-        assert_eq!(oc_args, vec!["run", "-m", "opencode-go/kimi-k3", "hi"]);
+        assert_eq!(oc_args, vec!["run", "-m", "opencode-go/kimi-k3", "--", "hi"]);
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("--evil")).is_err());
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("a;rm -rf /")).is_err());
     }

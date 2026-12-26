@@ -37,6 +37,15 @@ import {
 } from '../settingsLogic';
 import './settings-page.css';
 
+const CORE_SETTINGS_IDS: ReadonlySet<SettingsSectionId> = new Set([
+  'general',
+  'appearance',
+  'models',
+  'repos',
+  'extensions',
+  'vault',
+]);
+
 export interface SettingsProps {
   visible: boolean;
   activeWorkspaceId: string | null;
@@ -44,7 +53,7 @@ export interface SettingsProps {
   sidebarHidden: boolean;
   onBotEnabledChange: (enabled: boolean) => void;
   onSidebarHiddenChange: (hidden: boolean) => void;
-  onRunSetupWizard: () => void;
+  onRunSetupWizard?: () => void;
   onNavigate: (page: string) => void;
   onBack?: () => void;
 }
@@ -139,7 +148,6 @@ export default function Settings({
   sidebarHidden,
   onBotEnabledChange,
   onSidebarHiddenChange,
-  onRunSetupWizard,
   onNavigate,
   onBack,
 }: SettingsProps) {
@@ -147,6 +155,10 @@ export default function Settings({
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => parseSettingsSectionFromHash(window.location.hash) ?? 'general',
   );
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(() => {
+    const initial = parseSettingsSectionFromHash(window.location.hash);
+    return Boolean(initial && !CORE_SETTINGS_IDS.has(initial));
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -303,6 +315,7 @@ export default function Settings({
 
   function selectSection(section: SettingsSectionId) {
     setActiveSection(section);
+    if (!CORE_SETTINGS_IDS.has(section)) setShowAdvanced(true);
     setConfirmReset(null);
     setNotice('');
     setSaveError('');
@@ -509,30 +522,80 @@ export default function Settings({
         </div>
 
         <div className="sp-nav-groups">
-          {SETTINGS_GROUPS.map((group) => {
-            const items = filteredSections.filter((s) => s.group === group.id);
-            if (items.length === 0) return null;
+          {(() => {
+            const isSearching = searchQuery.trim().length > 0;
+            const coreItems = filteredSections.filter((s) => CORE_SETTINGS_IDS.has(s.id));
+            const advItems = filteredSections.filter((s) => !CORE_SETTINGS_IDS.has(s.id));
+            const advOpen = isSearching || showAdvanced || !CORE_SETTINGS_IDS.has(activeSection);
             return (
-              <div key={group.id} className="sp-nav-group" role="group" aria-label={group.label}>
-                <p className="sp-nav-group-label">{group.label}</p>
-                {items.map((item) => (
-                  <button
-                    key={item.id}
-                    ref={(el) => {
-                      navBtnRefs.current[item.id] = el;
-                    }}
-                    type="button"
-                    className="sp-nav-btn"
-                    aria-current={activeSection === item.id ? 'page' : undefined}
-                    onClick={() => selectSection(item.id)}
-                  >
-                    <Icon name={item.icon} size={14} strokeWidth={1.6} />
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </div>
+              <>
+                {coreItems.length > 0 && (
+                  <div className="sp-nav-group" role="group" aria-label="Settings">
+                    {coreItems.map((item) => (
+                      <button
+                        key={item.id}
+                        ref={(el) => {
+                          navBtnRefs.current[item.id] = el;
+                        }}
+                        type="button"
+                        className="sp-nav-btn"
+                        aria-current={activeSection === item.id ? 'page' : undefined}
+                        onClick={() => selectSection(item.id)}
+                      >
+                        <Icon name={item.icon} size={14} strokeWidth={1.6} />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {advItems.length > 0 && (
+                  <div className="sp-nav-group sp-adv-group" role="group" aria-label="Advanced settings">
+                    {!isSearching && (
+                      <button
+                        type="button"
+                        className="sp-adv-toggle"
+                        aria-expanded={advOpen}
+                        onClick={() => setShowAdvanced((v) => !v)}
+                      >
+                        <span>Advanced</span>
+                        <span className="sp-adv-count">{advItems.length}</span>
+                        <svg
+                          className="sp-adv-chev"
+                          data-open={advOpen ? 'true' : undefined}
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="m6 9 6 6 6-6" />
+                        </svg>
+                      </button>
+                    )}
+                    {advOpen && advItems.map((item) => (
+                      <button
+                        key={item.id}
+                        ref={(el) => {
+                          navBtnRefs.current[item.id] = el;
+                        }}
+                        type="button"
+                        className="sp-nav-btn"
+                        aria-current={activeSection === item.id ? 'page' : undefined}
+                        onClick={() => selectSection(item.id)}
+                      >
+                        <Icon name={item.icon} size={14} strokeWidth={1.6} />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
             );
-          })}
+          })()}
           {filteredSections.length === 0 && (
             <p className="sp-nav-empty" role="status">No matching sections</p>
           )}
@@ -640,19 +703,6 @@ export default function Settings({
                         {errors.defaultRelaySender && (
                           <p id="sp-err-sender" className="sp-field-error" role="alert">{errors.defaultRelaySender}</p>
                         )}
-                      </div>
-                    </li>
-
-                    <li className="sp-row">
-                      <div className="sp-row-label">
-                        <span className="sp-row-title">First-run setup wizard</span>
-                        <p className="sp-row-desc">Re-check local CLIs, initialize the harness home directory, and probe SSE health</p>
-                        <span className="sp-provenance">Desktop onboarding</span>
-                      </div>
-                      <div className="sp-row-control">
-                        <button type="button" className="sp-btn" onClick={onRunSetupWizard}>
-                          Run setup wizard
-                        </button>
                       </div>
                     </li>
                   </ul>

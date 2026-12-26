@@ -17,10 +17,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 10px 28px;
-  background: var(--sp-topbar-bg, var(--bg));
+  background: var(--bg);
   border-bottom: 1px solid var(--sp-hairline, var(--line));
-  backdrop-filter: blur(14px) saturate(135%);
-  -webkit-backdrop-filter: blur(14px) saturate(135%);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -231,15 +229,15 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: linear-gradient(180deg, #2b3242, #171b24);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #dfe4ee;
+  background: var(--soft, #242424);
+  border: 1px solid var(--line, #2a2a2a);
+  color: var(--text, #ededeb);
 }
 
 [data-theme="light"] #kova-sidebar .sidebar-footer .rail-avatar {
-  background: linear-gradient(180deg, #ffffff, #e6eaf0);
-  border-color: rgba(15, 23, 42, 0.15);
-  color: #374151;
+  background: var(--soft, #efefeb);
+  border-color: var(--line, #e4e4e0);
+  color: var(--text, #141413);
 }
 
 #kova-sidebar .sidebar-footer .rail-avatar svg {
@@ -322,11 +320,9 @@
   left: 2px;
   width: calc(50% - 2px);
   border-radius: 5px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.05) 100%), #1e2330;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 2px 6px -1px rgba(0, 0, 0, 0.45);
+  background: #282826;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
   transform: translateX(0);
   transition: transform 220ms var(--ease-spring);
   pointer-events: none;
@@ -337,11 +333,9 @@
 }
 
 [data-theme="light"] #kova-sidebar .sidebar-mode-thumb {
-  background: linear-gradient(180deg, #ffffff 0%, #f7f9fc 100%);
-  border-color: rgba(15, 23, 42, 0.1);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 1px 3px rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  border-color: rgba(20, 20, 19, 0.09);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.06);
 }
 
 #kova-sidebar .sidebar-mode-btn {
@@ -379,6 +373,7 @@
 /* Workspace switcher tucked directly under the Workspace tab */
 #kova-sidebar .sidebar-workspaces {
   position: relative;
+  z-index: 20;
   padding: 6px 8px 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   animation: kova-screen-enter 180ms var(--ease-enter) both;
@@ -459,17 +454,17 @@
 }
 
 #kova-sidebar .workspace-shortcut[aria-pressed="true"] {
-  background: linear-gradient(180deg, rgba(91, 140, 255, 0.22), rgba(91, 140, 255, 0.1));
-  border-color: rgba(91, 140, 255, 0.48);
-  color: #dbe6ff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 6px rgba(0, 0, 0, 0.32);
+  background: var(--sp-active-pill, #262626);
+  border-color: var(--sp-control-border, #383838);
+  color: var(--text, #ededeb);
+  box-shadow: none;
 }
 
 [data-theme="light"] #kova-sidebar .workspace-shortcut[aria-pressed="true"] {
-  background: linear-gradient(180deg, #ffffff 0%, #f4f7ff 100%);
-  border-color: rgba(47, 91, 211, 0.42);
-  color: var(--sp-accent-fill, var(--shell-mark));
-  box-shadow: var(--sp-shadow-pill), var(--sp-specular);
+  background: #ffffff;
+  border-color: var(--line-strong, #c2c2bc);
+  color: var(--text, #141413);
+  box-shadow: none;
 }
 
 #kova-sidebar .workspace-add {
@@ -599,39 +594,30 @@
 }
 
 #kova-sidebar .flat-nav-item[aria-current="page"] {
-  background: linear-gradient(180deg, rgba(91, 140, 255, 0.16) 0%, rgba(91, 140, 255, 0.08) 100%);
-  border-color: rgba(91, 140, 255, 0.28);
-  color: #dbe6ff;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: transparent;
+  color: var(--text, #ededeb);
   font-weight: 500;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    0 3px 8px -2px rgba(0, 0, 0, 0.42);
+  box-shadow: none;
 }
 
 [data-theme="light"] #kova-sidebar .flat-nav-item[aria-current="page"] {
-  background: linear-gradient(180deg, #ffffff 0%, #f4f7ff 100%);
-  border-color: rgba(47, 91, 211, 0.24);
-  color: var(--sp-accent-fill, var(--shell-mark));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 2px 6px -2px rgba(15, 23, 42, 0.12);
+  background: rgba(20, 20, 19, 0.07);
+  border-color: transparent;
+  color: var(--text, #141413);
+  box-shadow: none;
 }
 
 #kova-sidebar .flat-nav-item[aria-current="page"] svg {
-  color: var(--sp-accent-fill, var(--shell-mark));
+  color: var(--text, #ededeb);
+}
+
+[data-theme="light"] #kova-sidebar .flat-nav-item[aria-current="page"] svg {
+  color: var(--text, #141413);
 }
 
 #kova-sidebar .flat-nav-item[aria-current="page"]::before {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: -1px;
-  height: 1.5px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, var(--sp-accent-fill, var(--shell-mark)), transparent);
-  transform-origin: center;
-  animation: kova-nav-underline-in 200ms var(--ease-spring) both;
+  content: none;
 }
 
 @keyframes kova-nav-underline-in {
@@ -650,44 +636,24 @@
   outline-offset: -1px;
 }
 
-/* Premium tapered horizontal divider below Groups separating nav from chat sessions */
+/* Clean flat hairline divider below Groups separating nav from chat sessions */
 #kova-sidebar .sidebar-premium-divider {
   position: relative;
   height: 1px;
-  margin: 12px 6px 10px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.14) 22%,
-    rgba(120, 160, 255, 0.34) 50%,
-    rgba(255, 255, 255, 0.14) 78%,
-    transparent 100%
-  );
+  margin: 10px 6px;
+  background: var(--shell-line, #242424);
 }
 
 #kova-sidebar .sidebar-premium-divider::after {
-  content: '';
-  position: absolute;
-  left: 18%;
-  right: 18%;
-  top: 1px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.55), transparent);
+  content: none;
 }
 
 [data-theme="light"] #kova-sidebar .sidebar-premium-divider {
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(15, 23, 42, 0.12) 22%,
-    rgba(47, 91, 211, 0.28) 50%,
-    rgba(15, 23, 42, 0.12) 78%,
-    transparent 100%
-  );
+  background: var(--shell-line, #e2e2dd);
 }
 
 [data-theme="light"] #kova-sidebar .sidebar-premium-divider::after {
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+  content: none;
 }
 
 /* Chat sessions list below the divider */

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { detectRunTarget } from './engineRouting';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
+import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 
 type RunHandle = { runId: string; providerId: string; bin: string; repoCwd: string };
 type RunPoll = {
@@ -137,6 +138,8 @@ export default function KovaWorkRun({
   onOpenSettings,
   onForkPrompt,
   onRevertPrompt,
+  onBusyChange,
+  stopSignal,
 }: {
   workspaceId?: string;
   providerId: string;
@@ -151,6 +154,8 @@ export default function KovaWorkRun({
   onOpenSettings: () => void;
   onForkPrompt: (prompt: string) => void;
   onRevertPrompt: (prompt: string) => void;
+  onBusyChange?: (busy: boolean) => void;
+  stopSignal?: number;
 }) {
   const available = isTauri();
   const [repoCwd, setRepoCwd] = useState('');
@@ -169,6 +174,8 @@ export default function KovaWorkRun({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const offsetRef = useRef(0);
   const logRef = useRef<HTMLPreElement>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const prevStopRef = useRef(stopSignal ?? 0);
 
   const selectedEngineProvider = ENGINE_PROVIDERS.find(p => p.id === engineProviderId);
 
@@ -176,23 +183,54 @@ export default function KovaWorkRun({
     setTurns([]);
     setActiveRun(null);
     setActiveTurnId(null);
+    setPendingApproval(null);
+    sessionIdRef.current = null;
   }, [resetKey]);
 
   useEffect(() => {
+    onBusyChange?.(activeTurnId !== null);
+  }, [activeTurnId, onBusyChange]);
+
+  useEffect(() => {
+    if (stopSignal !== undefined && stopSignal !== prevStopRef.current) {
+      prevStopRef.current = stopSignal;
+      if (activeRun) void cancelRun();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stopSignal]);
+
+  useEffect(() => {
     if (!available) return;
-    invoke<string[]>('harness_trusted_repos_list').then(list => {
-      if (Array.isArray(list) && list.length > 0 && !repoCwd) {
-        setRepoCwd(list[0]);
-      }
-    }, () => {});
+    let alive = true;
+    const refresh = () => {
+      invoke<string[]>('harness_trusted_repos_list').then(list => {
+        if (!alive) return;
+        if (Array.isArray(list) && list.length > 0) {
+          setRepoCwd(prev => (prev && list.includes(prev) ? prev : list[0]));
+        } else {
+          setRepoCwd('');
+        }
+      }, () => {});
+    };
+    refresh();
     invoke<string>('harness_current_dir').then(cwd => {
-      if (typeof cwd === 'string' && cwd.trim()) {
+      if (alive && typeof cwd === 'string' && cwd.trim()) {
         setTrustCandidate(prev => prev || cwd.trim());
       }
     }, () => {});
-  }, [available, repoCwd]);
+    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
+    return () => {
+      alive = false;
+      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
+    };
+  }, [available]);
 
   function startPromptWithRepo(prompt: string, targetRepo: string) {
+    if (activeRun && activeTurnId) {
+      const prevCmd = activeRun.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
+      void invoke(prevCmd, { runId: activeRun.runId }).catch(() => {});
+      setPendingApproval(null);
+    }
     const target = detectRunTarget(prompt);
     const mode: 'cli' | 'engine' = runMode === 'cli' ? 'cli' : target.mode;
     const resolvedCliProvider = target.mode === 'cli' && target.providerId ? target.providerId : providerId;
@@ -212,10 +250,12 @@ export default function KovaWorkRun({
         model,
         repoCwd: targetRepo,
         prompt,
+        sessionId: sessionIdRef.current,
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
       }).then(
         handle => {
+          sessionIdRef.current = handle.sessionId;
           setActiveRun({ runId: handle.runId, mode: 'engine' });
           setTurns(prev => prev.map(t => (t.id === id ? { ...t, sessionId: handle.sessionId } : t)));
         },
@@ -247,6 +287,36 @@ export default function KovaWorkRun({
     );
   }
 
+  async function browseTrustFolder() {
+    if (!available || trustBusy) return;
+    setTrustError('');
+    try {
+      const picked = await pickFolderOnly(trustCandidate);
+      if (picked) setTrustCandidate(picked);
+    } catch (reason) {
+      setTrustError(String(reason));
+    }
+  }
+
+  async function pickFolderAndRetry(resumePrompt?: string) {
+    if (!available || trustBusy) return;
+    setTrustBusy(true);
+    setTrustError('');
+    try {
+      const chosen = await pickAndTrustFolder(repoCwd || trustCandidate);
+      if (chosen) {
+        setRepoCwd(chosen);
+        setTrustCandidate(chosen);
+        setTrustPrompt(null);
+        if (resumePrompt) startPromptWithRepo(resumePrompt, chosen);
+      }
+    } catch (reason) {
+      setTrustError(String(reason));
+    } finally {
+      setTrustBusy(false);
+    }
+  }
+
   async function confirmTrustFolder() {
     const clean = trustCandidate.trim();
     if (!clean || trustBusy) return;
@@ -256,6 +326,7 @@ export default function KovaWorkRun({
       const updated = await invoke<string[]>('harness_trusted_repo_add', { path: clean });
       const chosen = Array.isArray(updated) && updated.length > 0 ? updated[updated.length - 1] : clean;
       setRepoCwd(chosen);
+      emitTrustedReposChanged({ selected: chosen, repos: Array.isArray(updated) ? updated : [chosen] });
       const resume = trustPrompt;
       setTrustPrompt(null);
       if (resume) startPromptWithRepo(resume, chosen);
@@ -322,6 +393,7 @@ export default function KovaWorkRun({
           }
         }, reason => {
           if (!alive) return;
+          setPendingApproval(null);
           setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason) } : t)));
           setActiveTurnId(null);
           window.clearInterval(timer);
@@ -410,6 +482,11 @@ export default function KovaWorkRun({
       setActiveTurnId(null);
       setActiveRun(null);
     }
+    const prevSid = target.sessionId ?? sessionIdRef.current;
+    if (available && prevSid && index === 0) {
+      void invoke('engine_session_revert', { sessionId: prevSid, toSeq: 0 }).catch(() => {});
+      sessionIdRef.current = null;
+    }
     setTurns(prev => prev.slice(0, index));
     onRevertPrompt(target.prompt);
   }
@@ -426,16 +503,22 @@ export default function KovaWorkRun({
           <p className="kova-trust-desc">
             KOVA will be able to read, create, edit, move, delete files, and run allowlisted commands inside this directory.
           </p>
-          <input
-            type="text"
-            className="kova-trust-input"
-            aria-label="Folder path to trust"
-            placeholder="/path/to/your/project"
-            value={trustCandidate}
-            disabled={trustBusy}
-            onChange={e => setTrustCandidate(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') void confirmTrustFolder(); }}
-          />
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input
+              type="text"
+              className="kova-trust-input"
+              style={{ flex: 1 }}
+              aria-label="Folder path to trust"
+              placeholder="/path/to/your/project"
+              value={trustCandidate}
+              disabled={trustBusy}
+              onChange={e => setTrustCandidate(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') void confirmTrustFolder(); }}
+            />
+            <button type="button" className="kova-trust-btn" disabled={trustBusy} onClick={() => void browseTrustFolder()}>
+              Browse…
+            </button>
+          </div>
           {trustError && <p className="kova-run-error" role="alert">{trustError}</p>}
           <div className="kova-trust-actions">
             <button type="button" className="kova-trust-btn-primary" disabled={trustBusy || !trustCandidate.trim()} onClick={() => void confirmTrustFolder()}>
@@ -521,10 +604,20 @@ export default function KovaWorkRun({
               {turn.error && (
                 <p className="kova-run-error" role="alert">
                   {turn.error}
-                  {turn.error.includes('Trusted repos') && (
+                  {(turn.error.includes('not trusted') || turn.error.includes('Trusted repos')) && (
                     <>
                       {' '}
-                      <button type="button" className="kova-run-link" onClick={onOpenSettings}>Open Trusted repos</button>
+                      <button type="button" className="kova-run-link" onClick={() => void pickFolderAndRetry(turn.prompt)}>
+                        Choose folder…
+                      </button>
+                    </>
+                  )}
+                  {turn.error.includes('Missing Vault API key') && (
+                    <>
+                      {' '}
+                      <button type="button" className="kova-run-link" onClick={onOpenSettings}>
+                        Open Settings
+                      </button>
                     </>
                   )}
                 </p>

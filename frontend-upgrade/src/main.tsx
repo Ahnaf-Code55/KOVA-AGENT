@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import CommandPalette from './CommandPalette';
-import FirstRunWizard, { hasCompletedWizard, resetWizardCompletion } from './FirstRunWizard';
+import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import Vault from './screens/Vault';
-import Checkpoints from './screens/Checkpoints';
 import Recent from './screens/Recent';
 import WebhookServer from './screens/WebhookServer';
 import Groups from './screens/Groups';
@@ -51,7 +50,7 @@ const pageIcons: Record<string, WorkIconName> = {
   'KOVA Agent': 'home', 'Report': 'file-text', 'Recent': 'message',
   'Connected': 'user', 'Groups': 'users', 'Meetings': 'calendar',
   'Tasks': 'check-square', 'AI Team': 'layers', 'Operations': 'activity',
-  'Context explorer': 'folder', 'Terminal': 'code', 'Live dashboard': 'activity', 'Swarm graph': 'branch',
+  'Context explorer': 'folder', 'Terminal': 'code', 'Live dashboard': 'activity',
   'Harness tools': 'shield', 'Governor': 'shield', 'Evals': 'flask', 'Jobs': 'board', 'Audit log': 'list', 'Diagnostics': 'activity',
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
   'Extensions': 'cube',
@@ -107,7 +106,8 @@ function App() {
   const inSettings = section === 'Workspace settings';
   const inOperations = section === 'Operations' || isOperationsTab(section);
   const visibleSidebarItems = sidebarMode === 'chat' ? chatSidebarItems : workspaceSidebarItems;
-  function navigateSection(next: string) {
+  function navigateSection(rawNext: string) {
+    const next = rawNext === 'Relay chat' ? 'Recent' : rawNext === 'Swarm graph' ? 'Live dashboard' : rawNext;
     if (section !== 'Workspace settings' && next === 'Workspace settings') {
       setLastSection(section);
     }
@@ -131,7 +131,7 @@ function App() {
     if (modeForSection(section) === nextMode) return;
     setSection(nextMode === 'chat' ? lastChatSection : lastWorkspaceSection);
   }
-  function openSettingsSection(settingsSection: 'vault' | 'services' | 'repos') {
+  function openSettingsSection(settingsSection: 'vault' | 'services' | 'repos' | 'extensions') {
     if (section !== 'Workspace settings') setLastSection(section);
     window.history.replaceState(null, '', formatSettingsHash(settingsSection));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -140,6 +140,9 @@ function App() {
   const [menu,setMenu] = useState(false);
   const [homeDraft,setHomeDraft] = useState('');
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
+  const [homeRunBusy,setHomeRunBusy] = useState(false);
+  const [homeStopSignal,setHomeStopSignal] = useState(0);
+  const [recentRelayTick,setRecentRelayTick] = useState(0);
   const [homeModel,setHomeModel] = useState('OpenRouter API · Claude Sonnet 4');
   const [homeProviderId,setHomeProviderId] = useState('claude-sub');
   const [homeEngineProviderId,setHomeEngineProviderId] = useState('openrouter-api');
@@ -190,7 +193,7 @@ function App() {
     if (activeSessionId === id) setActiveSessionId(null);
     saveChatSessions(sessionScope, next);
   }
-  const [botEnabled,setBotEnabled] = useState(() => safeGetItem('kova-bot-enabled') !== 'false');
+  const [botEnabled,setBotEnabled] = useState(() => safeGetItem('kova-bot-enabled') === 'true');
   function changeBot(enabled: boolean) {
     setBotEnabled(enabled);
     safeSetItem('kova-bot-enabled', String(enabled));
@@ -199,7 +202,7 @@ function App() {
   const [paletteOpen,setPaletteOpen] = useState(false);
   const [paletteStatus,setPaletteStatus] = useState('');
   const [shortcutsOpen,setShortcutsOpen] = useState(false);
-  const [wizardOpen,setWizardOpen] = useState(() => !hasCompletedWizard());
+  const [wizardOpen,setWizardOpen] = useState(false);
   const [refreshTick,setRefreshTick] = useState(0);
 
   async function handlePaletteAction(actionId: string) {
@@ -399,7 +402,7 @@ function App() {
                         type="button"
                         className="sidebar-session-item"
                         title={`#${room}`}
-                        onClick={() => navigateSection('Recent')}
+                        onClick={() => { setRecentRelayTick(t => t + 1); navigateSection('Recent'); }}
                       >
                         <PageIcon name="branch" size={11.5} strokeWidth={1.6} />
                         <span>#{room}</span>
@@ -429,7 +432,7 @@ function App() {
           }}
           onRunSetupWizard={() => { resetWizardCompletion(); setWizardOpen(true); }}
           onNavigate={navigateSection}
-          onBack={() => setSection(lastSection === 'Workspace settings' ? 'KOVA Agent' : lastSection)}
+          onBack={() => navigateSection(lastSection === 'Workspace settings' ? 'KOVA Agent' : lastSection)}
         />
       </div>
       {inOperations && (
@@ -440,7 +443,7 @@ function App() {
           onOpenSettingsSection={openSettingsSection}
         />
       )}
-      {section === 'Recent' && <Recent key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} />}
+      {section === 'Recent' && <Recent key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} incomingDraft={homeDraft} onDraftImported={()=>setHomeDraft('')} openRelaySignal={recentRelayTick} />}
       {section === 'Connected' && <Connected key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Groups' && <Groups key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
@@ -455,7 +458,7 @@ function App() {
       </div>
       <div hidden={section !== 'Meetings'}><MeetingRoom key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
       <div hidden={section !== 'Tasks'}><Tasks key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onPreviewTasksChange={setPreviewTasks} /></div>
-      <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => setSection('Tasks')} /></div>
+      <div hidden={section !== 'AI Team'}><AiTeam key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={() => navigateSection('Tasks')} /></div>
     </div>
     {section==='KOVA Agent' && <main className="agent-home chat-home">
       <KovaStatusPanel
@@ -471,6 +474,7 @@ function App() {
         workbenchWidth={workbenchWidth}
         onToggleWorkbench={() => setWorkbenchOpen(prev => !prev)}
         onOpenSettings={() => navigateSection('Workspace settings')}
+        onOpenExtensions={() => openSettingsSection('extensions')}
       />
       <KovaWorkbench
         open={workbenchOpen}
@@ -495,6 +499,8 @@ function App() {
           resetKey={sessionResetTick}
           onClearPending={() => setHomeRunPrompt('')}
           onOpenSettings={() => openSettingsSection('repos')}
+          onBusyChange={setHomeRunBusy}
+          stopSignal={homeStopSignal}
           onForkPrompt={prompt => {
             const added = prependChatSession(chatSessions, prompt);
             if (added) {
@@ -516,6 +522,8 @@ function App() {
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
           onOpenRepos={() => openSettingsSection('repos')}
+          externalBusy={homeRunBusy}
+          onExternalStop={() => setHomeStopSignal(s => s + 1)}
           onEngineSelect={(id, model, label) => {
             setHomeEngineProviderId(id);
             if (model) setHomeEngineModel(model);
@@ -531,7 +539,7 @@ function App() {
         />
       </div>
     </main>}
-    {botEnabled && <FloatingAgent draft={homeDraft} setDraft={setHomeDraft} onNavigate={navigateSection} onHideBot={()=>changeBot(false)} />}
+    {botEnabled && <FloatingAgent draft={homeDraft} setDraft={setHomeDraft} onNavigate={navigateSection} onHideBot={()=>changeBot(false)} onStartSession={msg => { navigateSection('KOVA Agent'); startChatSession(msg); }} onOpenRepos={() => openSettingsSection('repos')} />}
 
     </div>
     <ShortcutsHelp open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)} />

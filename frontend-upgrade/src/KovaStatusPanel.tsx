@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Icon } from './screens/work-icons';
 import { MiniPipIcon, PanelRightIcon } from './KovaWorkbench';
 import { formatCompactUsage, type WorkbenchWidthMode } from './workbenchLogic';
+import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
 import { RELAY_MAX_BODY } from './relayChat';
 import type { ReportTask } from './reportTasks';
 import './kova-status-panel.css';
@@ -85,6 +86,7 @@ export default function KovaStatusPanel({
   workbenchWidth,
   onToggleWorkbench,
   onOpenSettings,
+  onOpenExtensions,
 }: {
   workspace: 'company' | 'personal';
   draft: string;
@@ -98,6 +100,7 @@ export default function KovaStatusPanel({
   workbenchWidth: WorkbenchWidthMode;
   onToggleWorkbench: () => void;
   onOpenSettings: () => void;
+  onOpenExtensions?: () => void;
 }) {
   const available = isTauri();
   const [popover, setPopover] = useState<'none' | 'context' | 'mcp'>('none');
@@ -115,37 +118,45 @@ export default function KovaStatusPanel({
   const [skillDraftCount, setSkillDraftCount] = useState<number | null>(null);
   const [mcpCounts, setMcpCounts] = useState<{ total: number; enabled: number } | null>(null);
   const [bundleCounts, setBundleCounts] = useState<{ plugins: number; skills: number } | null>(null);
+  const [trustedRoot, setTrustedRoot] = useState('');
+  const [statusErr, setStatusErr] = useState('');
   const [loading, setLoading] = useState(available);
 
   const loadLiveStatus = useCallback(async () => {
     if (!available) return;
-    const [cacheRes, relayRes, streamRes, skillsRes, mcpRes, bundlesRes] = await Promise.allSettled([
+    const [cacheRes, relayRes, streamRes, skillsRes, mcpRes, bundlesRes, reposRes] = await Promise.allSettled([
       invoke<CacheStats>('ox_cache_stats'),
       invoke<RelayStatus>('relay_status'),
       invoke<EventStreamStatus>('event_stream_status'),
       invoke<unknown[]>('skills_suggest_from_reflections'),
       invoke<Array<{ enabled?: boolean }>>('mcp_server_list'),
       invoke<Array<{ kind?: string; enabled?: boolean }>>('plugin_bundle_list'),
+      invoke<string[]>('harness_trusted_repos_list'),
     ]);
-    if (cacheRes.status === 'fulfilled') setCache(cacheRes.value);
-    if (relayRes.status === 'fulfilled') setRelay(relayRes.value);
-    if (streamRes.status === 'fulfilled') setStream(streamRes.value);
+    let failures = 0;
+    if (cacheRes.status === 'fulfilled') setCache(cacheRes.value); else failures += 1;
+    if (relayRes.status === 'fulfilled') setRelay(relayRes.value); else failures += 1;
+    if (streamRes.status === 'fulfilled') setStream(streamRes.value); else failures += 1;
     if (skillsRes.status === 'fulfilled' && Array.isArray(skillsRes.value)) {
       setSkillDraftCount(skillsRes.value.length);
-    }
+    } else failures += 1;
     if (mcpRes.status === 'fulfilled' && Array.isArray(mcpRes.value)) {
       setMcpCounts({
         total: mcpRes.value.length,
         enabled: mcpRes.value.filter(s => s.enabled !== false).length,
       });
-    }
+    } else failures += 1;
     if (bundlesRes.status === 'fulfilled' && Array.isArray(bundlesRes.value)) {
       const enabled = bundlesRes.value.filter(b => b.enabled !== false);
       setBundleCounts({
         plugins: enabled.filter(b => b.kind === 'plugin').length,
         skills: enabled.filter(b => b.kind === 'skill').length,
       });
-    }
+    } else failures += 1;
+    if (reposRes.status === 'fulfilled' && Array.isArray(reposRes.value)) {
+      setTrustedRoot(reposRes.value[0] ?? '');
+    } else failures += 1;
+    setStatusErr(failures > 0 ? `${failures} status check${failures === 1 ? '' : 's'} unavailable` : '');
     setLoading(false);
   }, [available]);
 
@@ -153,7 +164,11 @@ export default function KovaStatusPanel({
     if (!available) return;
     void loadLiveStatus();
     const timer = window.setInterval(() => { void loadLiveStatus(); }, 15_000);
-    return () => window.clearInterval(timer);
+    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, loadLiveStatus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, loadLiveStatus);
+    };
   }, [available, loadLiveStatus]);
 
   const draftBytes = useMemo(() => utf8Bytes(draft), [draft]);
@@ -256,14 +271,16 @@ export default function KovaStatusPanel({
                   <span className="ksp-row-val">{skillsLiveLabel}</span>
                 </div>
                 <p className="ksp-mcp-note">
-                  {available
-                    ? 'Enabled MCP servers, plugins & skills bind automatically into Kova Work prompts.'
-                    : 'Open the desktop app to manage MCP servers, plugins & skills.'}
+                  {statusErr
+                    ? statusErr
+                    : available
+                      ? 'Enabled MCP servers, plugins & skills bind automatically into Kova Work prompts.'
+                      : 'Open the desktop app to manage MCP servers, plugins & skills.'}
                 </p>
               </div>
             </div>
-            <button type="button" className="ksp-toggle-side" onClick={() => { setPopover('none'); onOpenSettings(); }}>
-              <span>Open Settings</span>
+            <button type="button" className="ksp-toggle-side" onClick={() => { setPopover('none'); (onOpenExtensions ?? onOpenSettings)(); }}>
+              <span>Manage Extensions</span>
               <Icon name="gear" size={11} strokeWidth={1.7} />
             </button>
           </div>
@@ -303,9 +320,9 @@ export default function KovaStatusPanel({
                 <div className="ksp-row">
                   <span className="ksp-row-key">
                     <Icon name="sparkle" size={11} strokeWidth={1.65} />
-                    <span>Model</span>
+                    <span>{runMode === 'cli' ? 'CLI' : 'Model'}</span>
                   </span>
-                  <span className="ksp-row-val">{modelName}</span>
+                  <span className="ksp-row-val">{runMode === 'cli' ? cliProviderId.replace('-sub', ' CLI') : modelName}</span>
                 </div>
                 <div className="ksp-row">
                   <span className="ksp-row-key">
@@ -484,8 +501,8 @@ export default function KovaStatusPanel({
                     <Icon name="file-text" size={11} strokeWidth={1.65} />
                     <span>Root</span>
                   </span>
-                  <span className="ksp-row-val" title={cache?.cacheDir}>
-                    {!available ? 'Desktop only' : cache?.cacheDir ? pathBasename(cache.cacheDir) : 'Not linked'}
+                  <span className="ksp-row-val" title={trustedRoot || undefined}>
+                    {!available ? 'Desktop only' : trustedRoot ? pathBasename(trustedRoot) : 'Not selected'}
                   </span>
                 </div>
               </div>

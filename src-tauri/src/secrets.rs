@@ -74,8 +74,16 @@ fn vault_path() -> Result<PathBuf, String> {
 }
 
 fn read_vault(path: &Path) -> Result<BTreeMap<String, VaultEntry>, String> {
-    if !path.exists() {
-        return Ok(BTreeMap::new());
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("Failed inspecting secret vault: {e}")),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("Refusing to read secret vault through symlink".to_string());
+    }
+    if !meta.is_file() {
+        return Err("Secret vault path is not a regular file".to_string());
     }
     let file = File::open(path).map_err(|e| format!("Failed opening secret vault: {e}"))?;
     let mut buf = Vec::new();

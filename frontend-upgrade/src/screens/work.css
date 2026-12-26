@@ -2323,7 +2323,7 @@
   }
 
   .ox-ai {
-    grid-template-columns: 272px minmax(0, 1fr) 330px;
+    grid-template-columns: 224px minmax(0, 1fr) 268px;
   }
 
   .ox-page-head h1 {
@@ -2353,7 +2353,7 @@
   }
 }
 
-@media (max-width: 1560px) {
+@media (max-width: 1180px) {
   .ox-screen {
     height: auto;
     min-height: calc(100vh - var(--topbar-height, 58px));

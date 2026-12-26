@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Icon } from './screens/work-icons';
+import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
 import {
   LOCAL_DEV_BOOKMARKS,
   WORKBENCH_LAUNCHER_ITEMS,
@@ -100,13 +101,17 @@ export default function KovaWorkbench({
   const [frameKey, setFrameKey] = useState(0);
   const [urlError, setUrlError] = useState('');
 
-  // Terminal state
+  // Terminal state (real PTY on desktop, clean interactive shell preview in browser)
   const [termOut, setTermOut] = useState('');
-  const [termCmd, setTermCmd] = useState('');
   const [termState, setTermState] = useState<'idle' | 'live' | 'exited' | 'error'>('idle');
   const [termErr, setTermErr] = useState('');
   const [exitCode, setExitCode] = useState<number | null>(null);
-  const termRef = useRef<HTMLPreElement>(null);
+  const [termFocused, setTermFocused] = useState(false);
+  const [previewLine, setPreviewLine] = useState('');
+  const [previewHist, setPreviewHist] = useState<string[]>([]);
+  const [previewHistIdx, setPreviewHistIdx] = useState(-1);
+  const termRef = useRef<HTMLDivElement>(null);
+  const autoSpawnedRef = useRef(false);
 
   // Computer state
   const [tools, setTools] = useState<DesktopToolStatus[]>([]);
@@ -117,6 +122,7 @@ export default function KovaWorkbench({
   // Files state
   const [browseDir, setBrowseDir] = useState('');
   const [entries, setEntries] = useState<DirEntryInfo[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
   const [previewPath, setPreviewPath] = useState('');
   const [previewText, setPreviewText] = useState('');
   const [filesErr, setFilesErr] = useState('');
@@ -128,14 +134,43 @@ export default function KovaWorkbench({
 
   useEffect(() => {
     if (!available) return;
-    invoke<AppInfo>('app_info').then(setAppInfo, () => {});
-    invoke<string[]>('harness_trusted_repos_list').then(list => {
-      if (Array.isArray(list)) {
-        setRepos(list);
-        setRepoCwd(prev => (prev && list.includes(prev) ? prev : list[0] ?? ''));
-      }
-    }, () => {});
+    let alive = true;
+    invoke<{ appName: string; appVersion: string; runtime: string; os: string; arch: string }>('settings_meta').then(
+      meta => {
+        if (alive) setAppInfo({ name: meta.appName, version: meta.appVersion, runtime: meta.runtime, os: meta.os, arch: meta.arch });
+      },
+      () => {},
+    );
+    const loadRepos = () => {
+      invoke<string[]>('harness_trusted_repos_list').then(list => {
+        if (!alive) return;
+        if (Array.isArray(list)) {
+          setRepos(list);
+          setRepoCwd(prev => (prev && list.includes(prev) ? prev : list[0] ?? ''));
+        }
+      }, () => {});
+    };
+    loadRepos();
+    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, loadRepos);
+    return () => {
+      alive = false;
+      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, loadRepos);
+    };
   }, [available, open]);
+
+  async function chooseRepoFolder() {
+    if (!available) return;
+    try {
+      const selected = await pickAndTrustFolder(repoCwd);
+      if (selected) {
+        setRepoCwd(selected);
+        setRepos(prev => (prev.includes(selected) ? prev : [...prev, selected]));
+      }
+    } catch (err) {
+      setFilesErr(String(err));
+      setDiffErr(String(err));
+    }
+  }
 
   // Listen to PTY output & exit events when running on Tauri desktop
   useEffect(() => {
@@ -198,6 +233,10 @@ export default function KovaWorkbench({
       setUrlError('Enter a valid http:// or https:// URL first.');
       return;
     }
+    if (available) {
+      void invoke('shell_open_url', { url: target }).catch(err => setUrlError(String(err)));
+      return;
+    }
     window.open(target, '_blank', 'noopener,noreferrer');
   }
 
@@ -219,36 +258,165 @@ export default function KovaWorkbench({
         },
       });
       setTermState('live');
+      queueMicrotask(() => termRef.current?.focus());
     } catch (err) {
       setTermState('error');
       setTermErr(String(err));
     }
   }
 
-  async function sendTermLine() {
-    if (!available || termState !== 'live') return;
-    const line = termCmd;
-    setTermCmd('');
-    try {
-      await invoke('pty_write', { id: PTY_ID, data: `${line}\r` });
-    } catch (err) {
-      setTermErr(String(err));
-    }
-  }
-
-  async function sendCtrlC() {
-    if (!available || termState !== 'live') return;
-    try { await invoke('pty_write', { id: PTY_ID, data: '\x03' }); } catch {}
-  }
-
-  async function killShell() {
+  // Auto-start the real PTY the moment the Terminal tab opens on desktop.
+  useEffect(() => {
+    if (!open || activeTab !== 'terminal') return;
+    queueMicrotask(() => termRef.current?.focus());
     if (!available) return;
-    try {
-      await invoke('pty_kill', { id: PTY_ID });
-      setTermState('exited');
-    } catch (err) {
-      setTermErr(String(err));
+    if (termState === 'idle' && !autoSpawnedRef.current) {
+      autoSpawnedRef.current = true;
+      void startShell();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, activeTab, available, termState]);
+
+  // Keep PTY column count aligned when docking/widening the right workbench.
+  useEffect(() => {
+    if (!available || termState !== 'live') return;
+    void invoke('pty_resize', { id: PTY_ID, cols: widthMode === 'wide' ? 92 : 56, rows: 26 }).catch(() => {});
+  }, [available, termState, widthMode]);
+
+  useEffect(() => {
+    if (termState !== 'live') autoSpawnedRef.current = false;
+  }, [repoCwd, termState]);
+
+  function writePty(data: string) {
+    if (!available || termState !== 'live') return;
+    void invoke('pty_write', { id: PTY_ID, data }).catch(err => setTermErr(String(err)));
+  }
+
+  function runPreviewCommand(raw: string) {
+    const cmd = raw.trim();
+    const prompt = '❯ ';
+    const append = (text: string) => {
+      setTermOut(prev => {
+        const next = `${prev}${prompt}${raw}\n${text ? `${text}\n` : ''}`;
+        return next.length > MAX_TERM_CHARS ? next.slice(next.length - MAX_TERM_CHARS) : next;
+      });
+      queueMicrotask(() => {
+        if (termRef.current) termRef.current.scrollTop = termRef.current.scrollHeight;
+      });
+    };
+    if (!cmd) {
+      append('');
+      return;
+    }
+    setPreviewHist(prev => [cmd, ...prev.slice(0, 49)]);
+    setPreviewHistIdx(-1);
+    if (cmd === 'clear') {
+      setTermOut('');
+      return;
+    }
+    if (cmd === 'pwd') { append('~/OFFICE-X'); return; }
+    if (cmd === 'whoami') { append('developer'); return; }
+    if (cmd === 'date') { append(new Date().toString()); return; }
+    if (cmd === 'ls' || cmd.startsWith('ls ')) { append('src-tauri/  frontend-upgrade/  package.json  README.md'); return; }
+    if (cmd.startsWith('echo ')) { append(cmd.slice(5).replace(/^["']|["']$/g, '')); return; }
+    if (cmd === 'help') { append('Preview shell · available: ls, pwd, whoami, date, echo, clear, help\nOpen the desktop app for your full live shell.'); return; }
+    append(`${cmd.split(/\s+/)[0]}: preview mode — open the desktop app to run real commands.`);
+  }
+
+  function handleTermKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (available) {
+      if (termState !== 'live') {
+        if (e.key === 'Enter') { e.preventDefault(); void startShell(); }
+        return;
+      }
+      if (e.metaKey) return;
+      if (e.ctrlKey && e.key.length === 1) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'l') { e.preventDefault(); setTermOut(''); writePty('\x0c'); return; }
+        if (lower === 'v') return; // handled by onPaste
+        const code = lower.charCodeAt(0) - 96;
+        if (code >= 1 && code <= 26) {
+          e.preventDefault();
+          writePty(String.fromCharCode(code));
+          return;
+        }
+      }
+      const map: Record<string, string> = {
+        Enter: '\r',
+        Backspace: '\x7f',
+        Tab: '\t',
+        Escape: '\x1b',
+        ArrowUp: '\x1b[A',
+        ArrowDown: '\x1b[B',
+        ArrowRight: '\x1b[C',
+        ArrowLeft: '\x1b[D',
+        Home: '\x1b[H',
+        End: '\x1b[F',
+        Delete: '\x1b[3~',
+      };
+      if (map[e.key]) {
+        e.preventDefault();
+        writePty(map[e.key]);
+      } else if (e.key.length === 1 && !e.altKey && !e.ctrlKey) {
+        e.preventDefault();
+        writePty(e.key);
+      }
+      return;
+    }
+
+    // Browser preview shell
+    if (e.ctrlKey && e.key.toLowerCase() === 'l') { e.preventDefault(); setTermOut(''); return; }
+    if (e.ctrlKey && e.key.toLowerCase() === 'c') {
+      e.preventDefault();
+      setTermOut(prev => `${prev}❯ ${previewLine}^C\n`);
+      setPreviewLine('');
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const line = previewLine;
+      setPreviewLine('');
+      runPreviewCommand(line);
+      return;
+    }
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      setPreviewLine(prev => prev.slice(0, -1));
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = Math.min(previewHist.length - 1, previewHistIdx + 1);
+      if (next >= 0 && previewHist[next] !== undefined) {
+        setPreviewHistIdx(next);
+        setPreviewLine(previewHist[next]);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (previewHistIdx <= 0) {
+        setPreviewHistIdx(-1);
+        setPreviewLine('');
+      } else {
+        const next = previewHistIdx - 1;
+        setPreviewHistIdx(next);
+        setPreviewLine(previewHist[next] ?? '');
+      }
+      return;
+    }
+    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      setPreviewLine(prev => prev + e.key);
+    }
+  }
+
+  function handleTermPaste(e: React.ClipboardEvent<HTMLDivElement>) {
+    const text = e.clipboardData.getData('text');
+    if (!text) return;
+    e.preventDefault();
+    if (available) writePty(text);
+    else setPreviewLine(prev => prev + text.replace(/\r?\n/g, ' '));
   }
 
   const refreshComputer = useCallback(async () => {
@@ -276,6 +444,7 @@ export default function KovaWorkbench({
 
   const loadDir = useCallback(async (dir: string) => {
     if (!available || !dir) return;
+    setFilesLoading(true);
     setFilesErr('');
     try {
       const list = await invoke<DirEntryInfo[]>('fs_list_dir', { dir });
@@ -283,6 +452,8 @@ export default function KovaWorkbench({
       setEntries(Array.isArray(list) ? list : []);
     } catch (err) {
       setFilesErr(String(err));
+    } finally {
+      setFilesLoading(false);
     }
   }, [available]);
 
@@ -357,11 +528,16 @@ export default function KovaWorkbench({
 
   const repoPicker = available && (
     repos.length > 0 ? (
-      <select className="kwb-select" aria-label="Trusted repo" value={repoCwd} onChange={e => setRepoCwd(e.target.value)}>
-        {repos.map(r => <option key={r} value={r}>{r}</option>)}
-      </select>
+      <div style={{ display: 'flex', gap: 6, flex: 1, minWidth: 0 }}>
+        <select className="kwb-select" aria-label="Trusted repo" value={repoCwd} onChange={e => setRepoCwd(e.target.value)}>
+          {repos.map(r => <option key={r} value={r}>{r}</option>)}
+        </select>
+        <button type="button" className="kwb-btn" title="Choose another folder" onClick={() => void chooseRepoFolder()}>
+          Folder…
+        </button>
+      </div>
     ) : (
-      <button type="button" className="kwb-btn" onClick={onOpenTrustedRepos}>Add trusted repo</button>
+      <button type="button" className="kwb-btn" onClick={() => void chooseRepoFolder()}>Choose folder…</button>
     )
   );
 
@@ -512,7 +688,15 @@ export default function KovaWorkbench({
             </div>
             {urlError && <p className="kwb-err" role="alert">{urlError}</p>}
             <div className="kwb-frame-wrap">
-              {activeUrl ? (
+              {available ? (
+                <div className="kwb-empty">
+                  <strong>Open in System Browser</strong>
+                  <span>For security, KOVA&apos;s desktop CSP isolates embedded frames. Launch URLs directly in your default browser.</span>
+                  <button type="button" className="kwb-btn" onClick={openExternalUrl}>
+                    Open {activeUrl || urlInput}
+                  </button>
+                </div>
+              ) : activeUrl ? (
                 <iframe
                   key={`${activeUrl}-${frameKey}`}
                   className="kwb-frame"
@@ -539,51 +723,52 @@ export default function KovaWorkbench({
         )}
 
         {activeTab === 'terminal' && (
-          <>
-            <div className="kwb-toolbar">
-              {repoPicker}
-              {available && (
-                <>
-                  <button type="button" className="kwb-btn" onClick={() => void startShell()}>
-                    {termState === 'live' ? 'Restart' : `Start ${shellLabel}`}
+          <div className="kwb-term-shell">
+            <div className="kwb-term-top">
+              <span className="kwb-term-title">
+                <span className="kwb-term-dot" data-live={!available || termState === 'live' ? 'true' : undefined} aria-hidden="true" />
+                <span>{available ? shellLabel : 'shell (preview)'}</span>
+                {repoCwd && <span className="kwb-term-cwd">{repoCwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}</span>}
+              </span>
+              <span className="kwb-term-actions">
+                {available && (
+                  <button type="button" className="kwb-icon-btn" title="Restart shell" aria-label="Restart shell" onClick={() => { autoSpawnedRef.current = true; void startShell(); }}>
+                    ↻
                   </button>
-                  <button type="button" className="kwb-btn" disabled={termState !== 'live'} onClick={() => void sendCtrlC()}>^C</button>
-                  <button type="button" className="kwb-btn" data-tone="danger" disabled={termState !== 'live'} onClick={() => void killShell()}>Kill</button>
-                </>
-              )}
-              <button type="button" className="kwb-btn" onClick={() => setTermOut('')}>Clear</button>
+                )}
+                <button type="button" className="kwb-btn kwb-btn-quiet" onClick={() => setTermOut('')}>Clear</button>
+              </span>
             </div>
             {termErr && <p className="kwb-err" role="alert">{termErr}</p>}
-            {available ? (
-              <>
-                <pre ref={termRef} className="kwb-term-out" aria-live="polite">
-                  {termOut || (termState === 'live' ? `Connected to ${shellLabel}. Type a command below.` : `Click "Start ${shellLabel}" to open a live PTY inside ${repoCwd || 'your home folder'}.`)}
+            <div
+              ref={termRef}
+              className="kwb-term-screen"
+              role="application"
+              aria-label="Interactive terminal"
+              tabIndex={0}
+              data-focused={termFocused ? 'true' : undefined}
+              onClick={() => termRef.current?.focus()}
+              onFocus={() => setTermFocused(true)}
+              onBlur={() => setTermFocused(false)}
+              onKeyDown={handleTermKeyDown}
+              onPaste={handleTermPaste}
+            >
+              {available ? (
+                <pre className="kwb-term-pre">
+                  {termOut}
+                  {termState === 'live' && <span className="kwb-term-cursor" aria-hidden="true" />}
+                  {termState === 'exited' && `\n[Process exited${exitCode !== null ? ` (${exitCode})` : ''}. Press Enter to restart.]`}
                 </pre>
-                <form className="kwb-term-in" onSubmit={e => { e.preventDefault(); void sendTermLine(); }}>
-                  <span className="kwb-term-prompt" aria-hidden="true">$</span>
-                  <input
-                    className="kwb-input"
-                    type="text"
-                    aria-label="Terminal command"
-                    placeholder={termState === 'live' ? 'Run command…' : 'Start shell first'}
-                    disabled={termState !== 'live'}
-                    value={termCmd}
-                    onChange={e => setTermCmd(e.target.value)}
-                  />
-                  <button type="submit" className="kwb-btn" disabled={termState !== 'live'}>Send</button>
-                </form>
-                <div className="kwb-note">
-                  <span>{termState === 'live' ? `Live PTY · ${shellLabel}` : termState === 'exited' ? `Exited${exitCode !== null ? ` (${exitCode})` : ''}` : 'Idle'}</span>
-                  <span>Reaped on app exit</span>
-                </div>
-              </>
-            ) : (
-              <div className="kwb-empty">
-                <strong>Terminal</strong>
-                <span>Interactive PTY runs inside the KOVA desktop app (powered by portable-pty).</span>
-              </div>
-            )}
-          </>
+              ) : (
+                <pre className="kwb-term-pre">
+                  {termOut}
+                  <span className="kwb-term-ps">❯ </span>
+                  {previewLine}
+                  <span className="kwb-term-cursor" aria-hidden="true" />
+                </pre>
+              )}
+            </div>
+          </div>
         )}
 
         {activeTab === 'computer' && (
@@ -670,10 +855,12 @@ export default function KovaWorkbench({
               </div>
             ) : !repoCwd ? (
               <div className="kwb-empty">
-                <strong>No trusted repo</strong>
-                <span>Add a repository in Settings → Trusted repos to browse files safely.</span>
-                <button type="button" className="kwb-btn" onClick={onOpenTrustedRepos}>Open Trusted repos</button>
+                <strong>No folder selected</strong>
+                <span>Pick a local project folder to browse files safely.</span>
+                <button type="button" className="kwb-btn" onClick={() => void chooseRepoFolder()}>Choose folder…</button>
               </div>
+            ) : filesLoading ? (
+              <div className="kwb-empty"><span>Loading files…</span></div>
             ) : previewPath ? (
               <pre className="kwb-term-out">{previewText}</pre>
             ) : (
@@ -716,10 +903,12 @@ export default function KovaWorkbench({
               </div>
             ) : !repoCwd ? (
               <div className="kwb-empty">
-                <strong>No trusted repo</strong>
-                <span>Add a folder in Trusted repos to view git diffs.</span>
-                <button type="button" className="kwb-btn" onClick={onOpenTrustedRepos}>Open Trusted repos</button>
+                <strong>No folder selected</strong>
+                <span>Pick a local project folder to view git diffs.</span>
+                <button type="button" className="kwb-btn" onClick={() => void chooseRepoFolder()}>Choose folder…</button>
               </div>
+            ) : diffLoading && !diffData ? (
+              <div className="kwb-empty"><span>Loading diffs…</span></div>
             ) : parsedDiffFiles.length === 0 ? (
               <div className="kwb-empty">
                 <strong>No diffs yet</strong>
@@ -775,10 +964,12 @@ export default function KovaWorkbench({
               </div>
             ) : !repoCwd ? (
               <div className="kwb-empty">
-                <strong>No trusted repo</strong>
-                <span>Add a repository in Settings → Trusted repos to review changes.</span>
-                <button type="button" className="kwb-btn" onClick={onOpenTrustedRepos}>Open Trusted repos</button>
+                <strong>No folder selected</strong>
+                <span>Pick a local project folder to review changes.</span>
+                <button type="button" className="kwb-btn" onClick={() => void chooseRepoFolder()}>Choose folder…</button>
               </div>
+            ) : diffLoading && !diffData ? (
+              <div className="kwb-empty"><span>Loading changes…</span></div>
             ) : diffData && !diffData.status ? (
               <div className="kwb-empty">
                 <strong>Clean working tree</strong>

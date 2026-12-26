@@ -46,7 +46,6 @@ const FORBIDDEN_SECRET_MARKERS: &[&str] = &[
     "xox",
     "aiza",
     "akia",
-    "eyj",
     "npm_",
     "pypi-",
     "kova_canary_",
@@ -317,6 +316,19 @@ fn has_sk_prefix_token(value: &str) -> bool {
     false
 }
 
+fn looks_like_jwt_token(value: &str) -> bool {
+    let cleaned: String = value
+        .chars()
+        .filter(|c| !is_format_or_bidi_char(*c))
+        .collect();
+    for tok in cleaned.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.')) {
+        if tok.len() >= 20 && tok.to_ascii_lowercase().starts_with("eyj") && tok.contains('.') {
+            return true;
+        }
+    }
+    false
+}
+
 fn contains_secret_marker(value: &str) -> bool {
     let compact = normalize_for_secret_scan(value);
     let lower_raw: String = value
@@ -325,7 +337,7 @@ fn contains_secret_marker(value: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
 
-    if has_sk_prefix_token(value) {
+    if has_sk_prefix_token(value) || looks_like_jwt_token(value) {
         return true;
     }
     for marker in FORBIDDEN_SECRET_MARKERS {
@@ -995,6 +1007,11 @@ mod tests {
         // -0.0 normalizes cleanly to 0.0.
         let zero = update_settings_at(&path, &json!({ "harness": { "maxCostUsd": -0.0 } })).unwrap();
         assert!(zero.harness.max_cost_usd.is_sign_positive());
+
+        // Real JWT tokens are rejected while ordinary text like "hey john" passes.
+        assert!(contains_secret_marker("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"));
+        assert!(!contains_secret_marker("hey john"));
+        assert!(guard_no_secrets(&json!({ "note": "hey john" })).is_ok());
 
         cleanup(&path);
     }

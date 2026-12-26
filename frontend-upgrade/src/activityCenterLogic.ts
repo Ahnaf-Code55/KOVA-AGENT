@@ -49,7 +49,6 @@ export function targetScreenForSource(source: ActivitySource): string {
       return 'Governor';
     case 'runner':
     case 'harness':
-      return 'Swarm graph';
     case 'sse':
     default:
       return 'Live dashboard';

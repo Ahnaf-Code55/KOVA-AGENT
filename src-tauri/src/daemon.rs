@@ -10,7 +10,8 @@
 //!   learning are identical to desktop IPC runs.
 
 use crate::agent_engine::{
-    cancel_engine_run_inner, poll_engine_run_inner, start_engine_run_inner, AgentEngineState,
+    approve_engine_run_inner, cancel_engine_run_inner, poll_engine_run_inner,
+    start_engine_run_inner, AgentEngineState, ApprovalDecision,
 };
 use crate::agent_store::{list_sessions, search_memories, AgentStoreState};
 use serde::Deserialize;
@@ -387,7 +388,7 @@ fn handle_request(
             }
         }
         ("GET", p) if p.starts_with("/v1/runs/") => {
-            let run_id = p.trim_start_matches("/v1/runs/");
+            let run_id = p.strip_prefix("/v1/runs/").unwrap_or("");
             if run_id.is_empty() || run_id.contains('/') {
                 send_json(stream, "404 Not Found", &json!({ "error": "invalid run id" }).to_string());
                 return;
@@ -397,10 +398,38 @@ fn handle_request(
                 Err(e) => send_json(stream, "404 Not Found", &json!({ "error": e }).to_string()),
             }
         }
+        ("POST", p) if p.starts_with("/v1/runs/") && p.ends_with("/approve") => {
+            let run_id = p
+                .strip_prefix("/v1/runs/")
+                .and_then(|s| s.strip_suffix("/approve"))
+                .unwrap_or("");
+            if run_id.is_empty() || run_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid run id" }).to_string());
+                return;
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct ApprovePayload {
+                call_id: String,
+                decision: ApprovalDecision,
+            }
+            let payload: ApprovePayload = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    send_json(stream, "400 Bad Request", &json!({ "error": format!("invalid JSON: {e}") }).to_string());
+                    return;
+                }
+            };
+            match approve_engine_run_inner(engine_state, run_id, &payload.call_id, payload.decision) {
+                Ok(val) => send_json(stream, "200 OK", &val.to_string()),
+                Err(e) => send_json(stream, "404 Not Found", &json!({ "error": e }).to_string()),
+            }
+        }
         ("POST", p) if p.starts_with("/v1/runs/") && p.ends_with("/cancel") => {
             let run_id = p
-                .trim_start_matches("/v1/runs/")
-                .trim_end_matches("/cancel");
+                .strip_prefix("/v1/runs/")
+                .and_then(|s| s.strip_suffix("/cancel"))
+                .unwrap_or("");
             if run_id.is_empty() || run_id.contains('/') {
                 send_json(stream, "404 Not Found", &json!({ "error": "invalid run id" }).to_string());
                 return;

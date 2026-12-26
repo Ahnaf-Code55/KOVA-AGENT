@@ -362,7 +362,7 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
             <label htmlFor="sp-mem-content">Content</label>
             <div className="sp-control-inline">
               <input id="sp-mem-content" className="sp-input" style={{ flex: 1 }} type="text" placeholder="Facts or conventions the engine should recall across sessions" value={memContent} onChange={e => setMemContent(e.target.value)} />
-              <button type="button" className="sp-btn sp-btn--primary" onClick={() => void saveNewMemory()}>Save</button>
+              <button type="button" className="sp-btn sp-btn--primary" disabled={!memTitle.trim() || !memContent.trim()} onClick={() => void saveNewMemory()}>Save</button>
             </div>
           </div>
         </div>

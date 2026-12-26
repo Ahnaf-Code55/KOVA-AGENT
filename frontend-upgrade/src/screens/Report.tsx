@@ -53,6 +53,7 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
   }, [available, workspaceId, revision]);
 
   const data = snapshot?.id === workspaceId ? snapshot.data : null;
+  const loading = Boolean(available && workspaceId && !data);
   const tasks = available ? data?.tasks : previewTasks ?? undefined;
   const counts = useMemo(() => taskCounts(tasks ?? []), [tasks]);
   return <main className="report-screen">
@@ -69,7 +70,7 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
       <div className="report-section-head"><div><span className="report-eyebrow">WORKSPACE ACTIVITY</span><h2>Task distribution</h2></div>
         <button onClick={() => onNavigate('Tasks')}>Open Tasks ›</button>
       </div>
-      <p className="particle-caption">{tasks ? `${tasks.length} tasks · Select a status to filter the list` : 'Task data unavailable'}</p>
+      <p className="particle-caption">{tasks ? `${tasks.length} tasks · Select a status to filter the list` : loading ? 'Loading tasks…' : 'Task data unavailable'}</p>
       {tasks && <TaskParticleChart counts={counts} selected={selected} onSelect={setSelected} />}
       {tasks && <div className="report-task-groups">{TASK_STATUSES.filter(status => !selected || status === selected).map(status => {
         const items = tasks.filter(task => task.status === status);
@@ -80,11 +81,11 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
     </section>
     <div className="report-functions">
       <section className="report-section"><div className="report-section-head"><h2>Agents</h2><button onClick={() => onNavigate('AI Team')}>Open AI Team ›</button></div>
-        <p>{data?.usage ? `${data.usage.turns} recorded turns · ${formatUsdCost(data.usage.cost)}` : 'Usage unavailable'}</p>
+        <p>{data?.usage ? `${data.usage.turns} recorded turns · ${formatUsdCost(data.usage.cost)}` : loading ? 'Loading usage…' : 'Usage unavailable'}</p>
         <button onClick={() => onNavigate('Evals')}>Evaluations ›</button>
       </section>
-      <section className="report-section"><div className="report-section-head"><h2>Meetings</h2><button onClick={() => onNavigate('Meetings')}>Open Meetings ›</button></div><p>{data?.meetings ?? '—'} saved meetings</p></section>
-      <section className="report-section"><div className="report-section-head"><h2>People</h2><button onClick={() => onNavigate('Connected')}>Open Connected ›</button></div><p>{data?.people ?? '—'} contacts</p></section>
+      <section className="report-section"><div className="report-section-head"><h2>Meetings</h2><button onClick={() => onNavigate('Meetings')}>Open Meetings ›</button></div><p>{data?.meetings !== undefined ? `${data.meetings} saved meetings` : loading ? 'Loading…' : '— saved meetings'}</p></section>
+      <section className="report-section"><div className="report-section-head"><h2>People</h2><button onClick={() => onNavigate('Connected')}>Open Connected ›</button></div><p>{data?.people !== undefined ? `${data.people} contacts` : loading ? 'Loading…' : '— contacts'}</p></section>
       <section className="report-section"><div className="report-section-head"><h2>System</h2><button onClick={() => onNavigate('Live dashboard')}>Live dashboard ›</button></div><p>Events, leases and handoffs</p><button onClick={() => onNavigate('Diagnostics')}>Diagnostics ›</button></section>
     </div>
   </main>;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
+import { emitTrustedReposChanged, pickFolderOnly } from '../../pickFolder';
 
 export interface SettingsPanelProps {
   onNavigate: (page: string) => void;
@@ -228,9 +229,11 @@ export function TrustedReposPanel({ onNavigate }: SettingsPanelProps) {
 
     try {
       const next = await invoke<unknown>('harness_trusted_repo_add', { path: trimmed });
-      setRepos(parseRepoList(next));
+      const parsed = parseRepoList(next);
+      setRepos(parsed);
       setRepoInput('');
       setNotice('Trusted repository added');
+      emitTrustedReposChanged({ selected: parsed[parsed.length - 1], repos: parsed });
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
@@ -246,9 +249,11 @@ export function TrustedReposPanel({ onNavigate }: SettingsPanelProps) {
 
     try {
       const next = await invoke<unknown>('harness_trusted_repo_remove', { path });
-      setRepos(parseRepoList(next));
+      const parsed = parseRepoList(next);
+      setRepos(parsed);
       setConfirmPath(null);
       setNotice('Trusted repository removed');
+      emitTrustedReposChanged({ repos: parsed });
     } catch (err) {
       setActionError(errorMessage(err));
       closeConfirm(true);
@@ -334,6 +339,23 @@ export function TrustedReposPanel({ onNavigate }: SettingsPanelProps) {
                     if (inputError) setInputError(null);
                   }}
                 />
+                <button
+                  type="button"
+                  className="sp-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    void pickFolderOnly(repoInput)
+                      .then(selected => {
+                        if (selected) {
+                          setRepoInput(selected);
+                          setInputError(null);
+                        }
+                      })
+                      .catch(err => setActionError(errorMessage(err)));
+                  }}
+                >
+                  Browse…
+                </button>
                 <button type="submit" className="sp-btn sp-btn--primary" disabled={busy}>
                   {busy ? 'Adding' : 'Add repository'}
                 </button>

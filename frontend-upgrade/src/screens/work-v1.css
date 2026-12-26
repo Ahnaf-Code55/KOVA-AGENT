@@ -975,7 +975,7 @@
   }
 }
 
-@media (max-width: 1560px) {
+@media (max-width: 1180px) {
   .ox-screen.ox-v1 .ox-page-head h1 {
     font-size: 24px;
   }
@@ -1042,5 +1042,365 @@
 
   .ox-screen.ox-v1 .ox-card-button {
     transition: none;
+  }
+}
+
+/* ── Calm Linear / Claude Task Board reorganization (.ox-tasks) ────────── */
+
+.app .ox-screen.ox-v1.ox-tasks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.app .ox-screen.ox-v1.ox-tasks[data-has-detail="true"] {
+  grid-template-columns: minmax(0, 1fr) 312px;
+}
+
+/* Drop redundant 269px department sidebar — filters live once in the top toolbar. */
+.app .ox-screen.ox-v1.ox-tasks .ox-tasks-side {
+  display: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-tasks-main {
+  min-width: 0;
+  padding: 20px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-page-head h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-page-head p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Single calm, grouped toolbar row */
+.app .ox-screen.ox-v1.ox-tasks .ox-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 12px;
+  min-height: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sidebar);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-segment button {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: transparent;
+  box-shadow: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-segment button.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-select {
+  height: 30px;
+  padding: 0 8px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-select select {
+  height: 28px;
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--text);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-new-task {
+  margin-left: auto;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 11.5px;
+  font-weight: 550;
+  box-shadow: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-new-task:hover {
+  opacity: 0.9;
+}
+
+/* Open, borderless column tracks — removes ugly triple-nested boxes. */
+.app .ox-screen.ox-v1.ox-tasks .ox-board {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(210px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  align-items: start;
+  overflow-x: auto;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-col,
+.app .ox-screen.ox-v1.ox-tasks .ox-col.is-tinted {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-col-head {
+  padding: 2px 2px 8px;
+  min-height: 26px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 10px;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-col-title {
+  gap: 6px;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-col-title h2 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-count {
+  min-width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-col-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Calm flat matte task cards — no screaming blue borders or pills. */
+.app .ox-screen.ox-v1.ox-tasks .ox-card-button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: none;
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-button:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  box-shadow: none;
+  transform: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card.is-selected .ox-card-button {
+  border-color: var(--line-strong);
+  background: var(--soft);
+  box-shadow: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-title {
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-chip,
+.app .ox-screen.ox-v1.ox-tasks .ox-chip--agent {
+  border: 0;
+  border-radius: 5px;
+  padding: 2px 6px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-person {
+  margin: 0;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-person .ox-mark,
+.app .ox-screen.ox-v1.ox-tasks .ox-card-person img {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-badge {
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-due {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-due svg {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-due.is-done {
+  color: var(--success);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-card-due.is-done svg {
+  color: var(--success);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-list-wrap {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: none;
+}
+
+/* Detail drawer only sits on the right when a task is selected. */
+.app .ox-screen.ox-v1.ox-tasks:not([data-has-detail="true"]) .ox-tasks-detail {
+  display: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-tasks-detail {
+  padding: 20px 18px;
+  border-left: 1px solid var(--line);
+  background: var(--sidebar);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-detail-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.app .ox-screen.ox-v1.ox-tasks .ox-detail-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+@media (max-width: 1080px) {
+  .app .ox-screen.ox-v1.ox-tasks[data-has-detail="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app .ox-screen.ox-v1.ox-tasks .ox-board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .app .ox-screen.ox-v1.ox-tasks .ox-tasks-main {
+    padding: 16px 14px 24px;
+  }
+
+  .app .ox-screen.ox-v1.ox-tasks .ox-board {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

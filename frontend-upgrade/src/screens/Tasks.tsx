@@ -604,7 +604,7 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
   const [view, setView] = useState<'board' | 'list'>('board');
   const [filterArea, setFilterArea] = useState('all');
   const [filterAssignee, setFilterAssignee] = useState('all');
-  const [selectedId, setSelectedId] = useState<string | null>(() => defaultSelectedId(workspace));
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createDialog, setCreateDialog] = useState<{ open: boolean; status: Status }>({ open: false, status: 'todo' });
   const [runOpen, setRunOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -614,7 +614,7 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
     setTasks(makeTasks(workspace));
     setFilterArea('all');
     setFilterAssignee('all');
-    setSelectedId(defaultSelectedId(workspace));
+    setSelectedId(null);
     setView('board');
     setCreateDialog({ open: false, status: 'todo' });
     setRunOpen(false);
@@ -632,8 +632,9 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
   );
 
   useEffect(() => {
-    if (selectedId && filtered.some((task) => task.id === selectedId)) return;
-    setSelectedId(filtered[0]?.id ?? null);
+    if (selectedId && !filtered.some((task) => task.id === selectedId)) {
+      setSelectedId(null);
+    }
   }, [filtered, selectedId]);
 
   const selected = filtered.find((task) => task.id === selectedId) ?? null;
@@ -785,7 +786,7 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
     : [];
 
   return (
-    <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace}>
+    <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace} data-has-detail={selected ? 'true' : undefined}>
       <aside className="ox-tasks-side" aria-label={isCompany ? 'Company departments' : 'Personal lists'}>
         <div className="ox-side-head">
           <h1>Tasks</h1>
@@ -990,14 +991,16 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
                             <span className="ox-card-title">{task.title}</span>
                             <span className="ox-card-desc">{task.description}</span>
                             <span className={`ox-chip ${agent ? 'ox-chip--agent' : ''}`}>{task.area}</span>
-                            <span className="ox-card-person">
-                              <Avatar actor={task.assignee} size={30} />
-                              <span className="ox-card-name">{task.assignee.name}</span>
-                              {badge && <span className="ox-badge">{badge}</span>}
-                            </span>
-                            <span className={`ox-card-due ${task.status === 'done' ? 'is-done' : ''}`}>
-                              <Icon name={task.status === 'done' ? 'check-circle' : 'calendar'} size={18} />
-                              <span>{task.due}</span>
+                            <span className="ox-card-foot">
+                              <span className="ox-card-person">
+                                <Avatar actor={task.assignee} size={18} />
+                                <span className="ox-card-name">{task.assignee.name}</span>
+                                {badge && <span className="ox-badge">{badge}</span>}
+                              </span>
+                              <span className={`ox-card-due ${task.status === 'done' ? 'is-done' : ''}`}>
+                                <Icon name={task.status === 'done' ? 'check-circle' : 'calendar'} size={12} />
+                                <span>{task.due.replace(/^Due /, '').replace(/^Completed /, '')}</span>
+                              </span>
                             </span>
                           </button>
                         </article>
@@ -1071,7 +1074,17 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
                 <h2>{selected.title}</h2>
                 <p>{selected.description}</p>
               </div>
-              <MenuButton label={`Options for ${selected.title}`} items={detailMenuItems} align="right" />
+              <div className="ox-detail-actions">
+                <MenuButton label={`Options for ${selected.title}`} items={detailMenuItems} align="right" />
+                <button
+                  type="button"
+                  className="ox-detail-close"
+                  aria-label="Close task details"
+                  onClick={() => setSelectedId(null)}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
             </header>
             <hr className="ox-rule" />
             <dl className="ox-meta">

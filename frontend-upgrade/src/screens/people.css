@@ -103,9 +103,7 @@
 .people-section-label {
   margin: 6px 8px 4px;
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-weight: 600;
   color: var(--muted);
 }
 
@@ -300,9 +298,7 @@
 .people-badge.dept {
   border-radius: 6px;
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: 600;
   padding: 3px 8px;
 }
 
@@ -770,7 +766,6 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
-  bpeople-shadow: var(--people-card-shadow);
 }
 
 .people-kpi-cell {
@@ -829,7 +824,6 @@
   border-radius: 10px;
   background: var(--surface);
   overflow-x: auto;
-  bpeople-shadow: var(--people-card-shadow);
 }
 
 .people-table {
@@ -958,7 +952,6 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
-  bpeople-shadow: var(--people-card-shadow);
 }
 
 .people-meet-time {
@@ -1172,7 +1165,6 @@
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
-  bpeople-shadow: var(--people-card-shadow);
 }
 
 .people-tile-pill span {
@@ -1189,11 +1181,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  white-space: nowrap;
+  border-radius: 6px;
+  border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text);
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .people-tile-mic.muted {
@@ -1225,7 +1222,6 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
-  bpeople-shadow: var(--people-card-shadow);
 }
 
 .people-accordion-btn {
