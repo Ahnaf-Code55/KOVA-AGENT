@@ -37,13 +37,11 @@ import {
 } from '../settingsLogic';
 import {
   CAPABILITY_CATALOG,
-  TOOL_ACCESS_OPTIONS,
   defaultCapabilities,
   loadCapabilities,
   saveCapabilities,
   type CapabilitiesState,
   type CapabilityGroup,
-  type ToolAccessMode,
 } from '../capabilities';
 import {
   TOAST_CATEGORY_META,
@@ -95,7 +93,6 @@ function CapabilitiesSheet({
   const [promptErr, setPromptErr] = useState('');
   const mdInputRef = useRef<HTMLInputElement>(null);
   const groups: CapabilityGroup[] = ['Workbench', 'Agent & Tools', 'Interface'];
-  const activeToolOpt = TOOL_ACCESS_OPTIONS.find((o) => o.id === caps.toolAccess) ?? TOOL_ACCESS_OPTIONS[0];
 
   function updatePromptCfg(next: SystemPromptConfig) {
     setPromptCfg(next);
@@ -146,7 +143,7 @@ function CapabilitiesSheet({
         <div className="sp-sheet-head">
           <div>
             <h2>Tool access</h2>
-            <p>{activeToolOpt.description}</p>
+            <p>Every turn mounts all enabled built-in, skill, browser, web, and MCP tools.</p>
           </div>
           <button
             type="button"
@@ -164,16 +161,10 @@ function CapabilitiesSheet({
           <li className="sp-row">
             <div className="sp-row-label">
               <span className="sp-row-title">Loading policy</span>
-              <p className="sp-row-desc">Choose how KOVA-WORK exposes enabled MCP, plugin, skill, and built-in tools</p>
-              <span className="sp-provenance">localStorage</span>
+              <p className="sp-row-desc">Toggle individual capabilities below to enable or disable specific tool groups</p>
             </div>
             <div className="sp-row-control">
-              <SegmentedControl<ToolAccessMode>
-                groupLabel="Tool access mode"
-                value={caps.toolAccess}
-                options={TOOL_ACCESS_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
-                onChange={(mode) => update({ ...caps, toolAccess: mode })}
-              />
+              <span className="sp-provenance">Always full</span>
             </div>
           </li>
         </ul>
@@ -973,26 +964,6 @@ export default function Settings({
                   <ul className="sp-rows">
                     <li className="sp-row">
                       <div className="sp-row-label">
-                        <label className="sp-row-title" htmlFor="sp-bot-toggle">Show floating assistant</label>
-                        <p className="sp-row-desc">Keep the quick-prompt KOVA button docked in the corner across screens</p>
-                        <span className="sp-provenance">{provenanceLabel}</span>
-                      </div>
-                      <div className="sp-row-control">
-                        <SwitchControl
-                          id="sp-bot-toggle"
-                          checked={draft.showFloatingAgent}
-                          label="Show floating assistant"
-                          disabled={saving}
-                          onChange={(next) => {
-                            updateDraft((prev) => ({ ...prev, showFloatingAgent: next }));
-                            onBotEnabledChange(next);
-                          }}
-                        />
-                      </div>
-                    </li>
-
-                    <li className="sp-row">
-                      <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-relay-sender">Default relay sender name</label>
                         <p className="sp-row-desc">Pre-filled author name when composing messages in Shared Office Relay chat</p>
                         <span className="sp-provenance">{provenanceLabel}</span>
@@ -1084,26 +1055,6 @@ export default function Settings({
                           onChange={(next) => {
                             applyTheme(next);
                             updateDraft((prev) => ({ ...prev, theme: next }));
-                          }}
-                        />
-                      </div>
-                    </li>
-
-                    <li className="sp-row">
-                      <div className="sp-row-label">
-                        <label className="sp-row-title" htmlFor="sp-app-bot-visible">Show floating assistant</label>
-                        <p className="sp-row-desc">Display the quick-prompt KOVA icon in the bottom-right corner across screens</p>
-                        <span className="sp-provenance">localStorage</span>
-                      </div>
-                      <div className="sp-row-control">
-                        <SwitchControl
-                          id="sp-app-bot-visible"
-                          checked={draft.showFloatingAgent}
-                          label="Show floating assistant"
-                          disabled={saving}
-                          onChange={(next) => {
-                            onBotEnabledChange(next);
-                            updateDraft((prev) => ({ ...prev, showFloatingAgent: next }));
                           }}
                         />
                       </div>

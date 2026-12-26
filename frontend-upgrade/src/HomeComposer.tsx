@@ -740,7 +740,7 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     <PromptBar value={draft} onChange={setDraft} placeholder="How can I help you today?"
-      sources={sources} commands={visibleCommands} models={promptModels} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey} efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+      sources={sources} commands={visibleCommands} models={promptModels} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey} efforts={enabledRoutes.length > 0 ? ['Low', 'Medium', 'High', 'Extra', 'Max'] : []}
       busy={running || cancelling || externalBusy}
       onSend={(text, detail) => send(text, detail.attachments, detail.model, detail.effort)}
       onCommandSelect={cmd => executeSlashCommand(cmd.name)}
