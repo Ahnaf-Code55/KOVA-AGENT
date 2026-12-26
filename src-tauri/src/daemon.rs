@@ -16,15 +16,102 @@ use crate::agent_engine::{
 use crate::agent_store::{list_sessions, search_memories, AgentStoreState};
 use serde::Deserialize;
 use serde::Serialize;
-use serde_json::json;
-use std::collections::HashMap;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
+
+#[derive(Clone, Debug, Serialize)]
+struct ExtJob {
+    id: String,
+    action: String,
+    args: Value,
+}
+
+#[derive(Default)]
+struct ExtBridge {
+    pending: VecDeque<ExtJob>,
+    results: HashMap<String, Result<Value, String>>,
+    last_poll_ms: u64,
+}
+
+static EXT_BRIDGE: OnceLock<Mutex<ExtBridge>> = OnceLock::new();
+static EXT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn ext_bridge() -> &'static Mutex<ExtBridge> {
+    EXT_BRIDGE.get_or_init(|| Mutex::new(ExtBridge::default()))
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn ext_bridge_poll() -> Option<ExtJob> {
+    let mut g = ext_bridge().lock().ok()?;
+    g.last_poll_ms = now_epoch_ms();
+    g.pending.pop_front()
+}
+
+fn ext_bridge_resolve(id: &str, ok: bool, result: Value, error: Option<String>) -> bool {
+    let Ok(mut g) = ext_bridge().lock() else {
+        return false;
+    };
+    if g.results.len() > 64 {
+        g.results.clear();
+    }
+    let val = if ok {
+        Ok(result)
+    } else {
+        Err(error.unwrap_or_else(|| "Extension action failed".into()))
+    };
+    g.results.insert(id.to_string(), val);
+    true
+}
+
+/// Dispatches a live action to the connected KOVA WORK Chromium MV3 extension.
+pub(crate) fn run_extension_action(
+    action: &str,
+    args: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let id = format!("ext-{}", EXT_JOB_SEQ.fetch_add(1, Ordering::Relaxed));
+    {
+        let mut g = ext_bridge().lock().map_err(|_| "extension bridge lock poisoned")?;
+        let last = g.last_poll_ms;
+        if last == 0 || now_epoch_ms().saturating_sub(last) > 12_000 {
+            return Err("Chromium extension is not connected. Open KOVA WORK Companion in Chrome/Chromium, enable Live control, and paste the daemon token (port 48129).".into());
+        }
+        if g.pending.len() >= 16 {
+            return Err("Too many pending browser actions".into());
+        }
+        g.pending.push_back(ExtJob {
+            id: id.clone(),
+            action: action.to_string(),
+            args,
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(mut g) = ext_bridge().lock() {
+            if let Some(res) = g.results.remove(&id) {
+                return res;
+            }
+        }
+        thread::sleep(Duration::from_millis(45));
+    }
+    if let Ok(mut g) = ext_bridge().lock() {
+        g.pending.retain(|j| j.id != id);
+    }
+    Err("Timed out waiting for Chromium extension response".into())
+}
 
 pub const DEFAULT_DAEMON_PORT: u16 = 48129;
 const MAX_BODY_BYTES: usize = 512 * 1024;
@@ -358,6 +445,30 @@ fn handle_request(
                 Err(e) => send_json(stream, "400 Bad Request", &json!({ "error": e }).to_string()),
             }
         }
+        ("GET", "/v1/extension/poll") => {
+            let job = ext_bridge_poll();
+            send_json(stream, "200 OK", &json!({ "job": job }).to_string());
+        }
+        ("POST", "/v1/extension/result") => {
+            #[derive(Deserialize)]
+            struct ExtResultPayload {
+                id: String,
+                ok: bool,
+                #[serde(default)]
+                result: Value,
+                #[serde(default)]
+                error: Option<String>,
+            }
+            let payload: ExtResultPayload = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    send_json(stream, "400 Bad Request", &json!({ "error": format!("invalid JSON: {e}") }).to_string());
+                    return;
+                }
+            };
+            let ok = ext_bridge_resolve(&payload.id, payload.ok, payload.result, payload.error);
+            send_json(stream, "200 OK", &json!({ "ok": ok }).to_string());
+        }
         ("POST", "/v1/runs") => {
             let payload: StartRunPayload = match serde_json::from_str(&body) {
                 Ok(p) => p,
@@ -594,5 +705,24 @@ mod tests {
         assert!(ok.contains("Daemon test"));
 
         state.stop();
+    }
+
+    #[test]
+    fn extension_bridge_queues_and_resolves_jobs() {
+        {
+            let mut g = ext_bridge().lock().unwrap();
+            g.pending.clear();
+            g.results.clear();
+            g.last_poll_ms = now_epoch_ms();
+        }
+        let h = thread::spawn(|| {
+            run_extension_action("list_tabs", json!({}), Duration::from_secs(2))
+        });
+        thread::sleep(Duration::from_millis(60));
+        let job = ext_bridge_poll().expect("expected queued extension job");
+        assert_eq!(job.action, "list_tabs");
+        assert!(ext_bridge_resolve(&job.id, true, json!([{ "title": "Docs" }]), None));
+        let res = h.join().unwrap().unwrap();
+        assert_eq!(res[0]["title"], "Docs");
     }
 }

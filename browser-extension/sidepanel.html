@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>KOVA WORK Side Panel</title>
+  <link rel="stylesheet" href="popup.css" />
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body class="sidepanel">
+  <header class="head">
+    <div class="brand">
+      <img src="icon.png" width="20" height="20" alt="" />
+      <strong>KOVA WORK</strong>
+    </div>
+    <span id="status" class="badge">Checking…</span>
+  </header>
+
+  <section class="card compact">
+    <div class="sp-row">
+      <span id="activeTabTitle" class="tab-label">Active tab…</span>
+      <label class="toggle">
+        <input id="liveToggle" type="checkbox" checked />
+        <span>Live control</span>
+      </label>
+    </div>
+    <details class="sp-config">
+      <summary>Connection settings (port 48129)</summary>
+      <div class="sp-fields">
+        <input id="daemonUrl" type="text" placeholder="http://127.0.0.1:48129" />
+        <input id="token" type="password" placeholder="Daemon bearer token (memory only)" />
+        <input id="repoCwd" type="text" placeholder="Trusted repo path (optional)" />
+        <button id="saveBtn" type="button" class="btn">Save &amp; connect</button>
+      </div>
+    </details>
+  </section>
+
+  <div class="quick-chips">
+    <button type="button" class="chip" data-ask="Summarize this page clearly with bullet points.">Summarize</button>
+    <button type="button" class="chip" data-ask="Extract key facts, prices, links, or dates as a clean table.">Extract table</button>
+    <button type="button" class="chip" data-ask="List any bugs, UX issues, or errors visible on this page.">Find issues</button>
+  </div>
+
+  <main id="thread" class="thread" aria-live="polite">
+    <p class="empty">Docked beside your browser — ask KOVA about any tab, or let KOVA inspect and interact when Live control is on.</p>
+  </main>
+
+  <footer class="composer">
+    <textarea id="prompt" rows="2" placeholder="Ask KOVA about this tab…"></textarea>
+    <div class="row">
+      <button id="sendBtn" type="button" class="btn primary">Send</button>
+      <button id="copyBtn" type="button" class="btn">Copy tab</button>
+    </div>
+    <p id="notice" class="notice" role="status"></p>
+  </footer>
+  <script src="sidepanel.js" type="module"></script>
+</body>
+</html>

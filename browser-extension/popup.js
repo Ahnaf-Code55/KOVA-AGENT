@@ -21,7 +21,7 @@ async function refreshHealth() {
 }
 
 async function loadState() {
-  const local = await chrome.storage.local.get({ daemonUrl: 'http://127.0.0.1:48125', repoCwd: '' });
+  const local = await chrome.storage.local.get({ daemonUrl: 'http://127.0.0.1:48129', repoCwd: '' });
   const session = await chrome.storage.session.get({ bearerToken: '' });
   daemonInput.value = local.daemonUrl;
   repoCwdInput.value = local.repoCwd;
@@ -30,7 +30,7 @@ async function loadState() {
 }
 
 document.getElementById('saveBtn').addEventListener('click', async () => {
-  const raw = daemonInput.value.trim() || 'http://127.0.0.1:48125';
+  const raw = daemonInput.value.trim() || 'http://127.0.0.1:48129';
   try {
     const u = new URL(raw);
     if (u.protocol !== 'http:' || (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost')) {
@@ -80,6 +80,12 @@ document.getElementById('sendBtn').addEventListener('click', async () => {
   } else {
     setNotice(sendRes?.error || 'Failed to reach KOVA WORK daemon.');
   }
+});
+
+document.getElementById('sidePanelBtn')?.addEventListener('click', async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id) await chrome.sidePanel?.open?.({ tabId: tab.id }).catch(() => {});
+  window.close();
 });
 
 void loadState();

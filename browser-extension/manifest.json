@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "KOVA WORK Companion",
-  "version": "0.1.0",
-  "description": "Connect your Chromium browser to local KOVA WORK over authenticated loopback (127.0.0.1).",
+  "version": "0.2.0",
+  "description": "Side-panel AI assistant & live browser bridge for local KOVA WORK over authenticated loopback (127.0.0.1:48129).",
   "permissions": [
     "activeTab",
     "tabs",
     "scripting",
     "storage",
-    "contextMenus"
+    "contextMenus",
+    "sidePanel"
   ],
   "host_permissions": [
     "http://127.0.0.1/*"
@@ -16,6 +17,9 @@
   "background": {
     "service_worker": "background.js",
     "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   },
   "action": {
     "default_popup": "popup.html",

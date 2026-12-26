@@ -105,7 +105,7 @@ struct ApprovalGate {
 fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall" | "web_search" | "web_fetch"
+        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall" | "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot"
     )
 }
 
@@ -357,6 +357,27 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "renderJs": { "type": "boolean" }
             }}
         }}),
+        json!({ "type": "function", "function": {
+            "name": "browser_tabs",
+            "description": "List open tabs in the user's connected Chromium window via KOVA WORK Companion extension.",
+            "parameters": { "type": "object", "properties": {} }
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "browser_snapshot",
+            "description": "Read the active Chromium tab's URL, title, selection, visible text, and form inputs/buttons.",
+            "parameters": { "type": "object", "properties": {} }
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "browser_action",
+            "description": "Act on the connected Chromium tab (click selector, fill input, scroll, or open_tab with http/https URL).",
+            "parameters": { "type": "object", "required": ["kind"], "properties": {
+                "kind": { "type": "string", "description": "click | fill | scroll | open_tab" },
+                "selector": { "type": "string" },
+                "value": { "type": "string" },
+                "dy": { "type": "integer" },
+                "url": { "type": "string" }
+            }}
+        }}),
     ];
 
     for mcp in dynamic_mcp.iter().take(MAX_DYNAMIC_MCP_TOOLS) {
@@ -404,6 +425,7 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
         "latest", "changelog", "release", "news", "today", "current ",
         "http://", "https://", "website", "url", "docs ", "documentation",
         "price", "weather", "compare ", "versus", " vs ",
+        "chrome", "chromium", "browser", "open tab", "active tab", "click ", "fill ", "scroll",
     ];
     let wants_full = FULL_KEYWORDS.iter().any(|kw| lower.contains(kw))
         || (mode == "on_demand" && (lower.contains('@') || lower.contains('/')));
@@ -1213,6 +1235,26 @@ pub(crate) fn execute_tool_with_mcp(
             let render_js = call.args.get("renderJs").and_then(Value::as_bool).unwrap_or(false);
             let out = run_web_fetch(url, render_js)?;
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "browser_tabs" => (|| -> Result<String, String> {
+            let res = crate::daemon::run_extension_action("list_tabs", json!({}), Duration::from_secs(12))?;
+            Ok(cap_utf8(&res.to_string(), MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "browser_snapshot" => (|| -> Result<String, String> {
+            let res = crate::daemon::run_extension_action("snapshot", json!({}), Duration::from_secs(12))?;
+            Ok(cap_utf8(&res.to_string(), MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "browser_action" => (|| -> Result<String, String> {
+            let kind = call.args.get("kind").and_then(Value::as_str).unwrap_or("").trim();
+            if kind == "open_tab" {
+                let u = call.args.get("url").and_then(Value::as_str).unwrap_or("");
+                let _ = validate_public_web_url(u)?;
+            }
+            if !matches!(kind, "click" | "fill" | "scroll" | "open_tab") {
+                return Err(format!("Unsupported browser_action kind: {kind}"));
+            }
+            let res = crate::daemon::run_extension_action("dom_action", call.args.clone(), Duration::from_secs(15))?;
+            Ok(cap_utf8(&res.to_string(), MAX_TOOL_OUTPUT_BYTES))
         })(),
         "lsp_diagnostics" => (|| -> Result<String, String> {
             let canonical = fs::canonicalize(repo_root)
@@ -2445,7 +2487,7 @@ pub(crate) fn start_engine_run_inner(
     let tool_tier = select_tool_tier(&prompt, tool_access.as_deref());
     let default_base_prompt = match tool_tier {
         ToolTier::None => "You are a helpful, concise AI assistant running inside Kova Work — a local-first desktop AI coding and workspace app (Rust tool engine, local file read/write/edit, shell commands, git diffs, LSP diagnostics, MCP connectors, multi-provider BYOK & local models, integrated terminal, browser, and Kits/Canvas). Be honest about the underlying model you are running.",
-        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with access to local repository tools and live public web tools (web_search, web_fetch with optional renderJs via headless Chromium). For greetings or general questions, reply directly and concisely without calling tools. Use web_search/web_fetch freely when asked for current info, docs, changelogs, or URLs. Use local repo tools only when asked to inspect, edit, or run something in the workspace. Be honest about the underlying model you are running.",
+        ToolTier::Lean | ToolTier::Full => "You are a helpful AI assistant inside Kova Work (a local-first desktop AI coding and workspace app) with access to local repository tools, live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and live Chromium companion extension tools (browser_tabs, browser_snapshot, browser_action). For greetings or general questions, reply directly and concisely without calling tools. Use web_search/web_fetch freely when asked for current info, docs, changelogs, or URLs. Use local repo or browser tools only when relevant. Be honest about the underlying model you are running.",
     };
     let custom_base = system_prompt_override
         .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
@@ -2968,8 +3010,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 16);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 17);
+        assert_eq!(base_tools.as_array().unwrap().len(), 19);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 20);
         for required in ["edit_file", "create_dir", "delete_file", "move_file", "lsp_diagnostics", "web_search", "web_fetch"] {
             assert!(
                 base_tools
@@ -3233,7 +3275,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 4);
-        assert_eq!(full_tools.as_array().unwrap().len(), 16);
+        assert_eq!(full_tools.as_array().unwrap().len(), 19);
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(lean_est_tokens < 400, "expected lean tools under 400 tokens, got {lean_est_tokens}");
 
