@@ -10,6 +10,7 @@ import { KovaThinking } from './components/KovaThinking';
 import { extractThinkingAndText, suggestFollowUps } from './components/outputLogic';
 import { composeSystemPrompt, loadSystemPromptConfig } from './systemPrompt';
 import { loadCapabilities } from './capabilities';
+import { loadSessionTurns, saveSessionTurns } from './sessionTurns';
 import kovaLogo from './assets/kova-logo.png';
 import './kits.css';
 
@@ -169,6 +170,7 @@ function MessageActions({
 
 export default function KovaWorkRun({
   workspaceId,
+  chatSessionId,
   providerId,
   runMode = 'engine',
   permissionMode = 'ask',
@@ -188,6 +190,7 @@ export default function KovaWorkRun({
   onActiveChange,
 }: {
   workspaceId?: string;
+  chatSessionId?: string | null;
   providerId: string;
   runMode?: 'engine' | 'cli';
   permissionMode?: PermissionMode;
@@ -274,14 +277,56 @@ export default function KovaWorkRun({
   }, [turns, onKitsExtracted]);
 
   const selectedEngineProvider = ENGINE_PROVIDERS.find(p => p.id === engineProviderId);
+  const scopeKey = workspaceId || 'company';
+  const hydratedSessionRef = useRef<string | null>(null);
+  const prevResetRef = useRef<string | number | undefined>(resetKey);
 
   useEffect(() => {
-    setTurns([]);
+    const resetChanged = prevResetRef.current !== resetKey;
+    prevResetRef.current = resetKey;
+    if (resetChanged && !chatSessionId) {
+      setTurns([]);
+      setActiveRun(null);
+      setActiveTurnId(null);
+      setPendingApproval(null);
+      sessionIdRef.current = null;
+      hydratedSessionRef.current = null;
+      return;
+    }
+    if (!chatSessionId) {
+      if (hydratedSessionRef.current !== null) {
+        setTurns([]);
+        setActiveRun(null);
+        setActiveTurnId(null);
+        setPendingApproval(null);
+        sessionIdRef.current = null;
+        hydratedSessionRef.current = null;
+      }
+      return;
+    }
+    const targetKey = `${scopeKey}:${chatSessionId}`;
+    if (hydratedSessionRef.current === targetKey && !resetChanged) return;
+    // Do not wipe the live turn we just started when a brand-new chatSessionId is assigned.
+    if (hydratedSessionRef.current === null && activeTurnId !== null) {
+      hydratedSessionRef.current = targetKey;
+      return;
+    }
+    const saved = loadSessionTurns(scopeKey, chatSessionId);
     setActiveRun(null);
     setActiveTurnId(null);
     setPendingApproval(null);
-    sessionIdRef.current = null;
-  }, [resetKey]);
+    setTurns(saved.turns);
+    sessionIdRef.current = saved.engineSessionId;
+    hydratedSessionRef.current = targetKey;
+  }, [resetKey, chatSessionId, scopeKey, activeTurnId]);
+
+  useEffect(() => {
+    if (!chatSessionId) return;
+    const targetKey = `${scopeKey}:${chatSessionId}`;
+    if (hydratedSessionRef.current !== targetKey) return;
+    if (turns.length === 0) return;
+    saveSessionTurns(scopeKey, chatSessionId, sessionIdRef.current, turns);
+  }, [scopeKey, chatSessionId, turns]);
 
   useEffect(() => {
     onBusyChange?.(activeTurnId !== null);

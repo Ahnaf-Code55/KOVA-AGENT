@@ -37,6 +37,7 @@ import ShortcutsHelp from './ShortcutsHelp';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { loadChatSessions, prependChatSession, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
+import { deleteSessionTurns } from './sessionTurns';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
@@ -274,14 +275,17 @@ function App() {
   }
   function openChatSession(item: ChatSessionItem) {
     setActiveSessionId(item.id);
-    setHomeDraft(item.draft);
-    setSessionResetTick(t => t + 1);
+    setHomeDraft('');
     navigateSection('KOVA Agent');
   }
   function deleteChatSession(id: string) {
     const next = removeChatSession(chatSessions, id);
     setChatSessions(next);
-    if (activeSessionId === id) setActiveSessionId(null);
+    deleteSessionTurns(sessionScope, id);
+    if (activeSessionId === id) {
+      setActiveSessionId(null);
+      setSessionResetTick(t => t + 1);
+    }
     saveChatSessions(sessionScope, next);
   }
   const [botEnabled,setBotEnabled] = useState(() => safeGetItem('kova-bot-enabled') === 'true');
@@ -770,6 +774,7 @@ function App() {
       <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
+          chatSessionId={activeSessionId}
           providerId={homeProviderId}
           runMode={homeRunMode}
           permissionMode={homePermissionMode}

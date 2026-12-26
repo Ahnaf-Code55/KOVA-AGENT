@@ -2,6 +2,7 @@
 export type SafeStorage = {
   getItem(key: string): unknown;
   setItem(key: string, value: string): unknown;
+  removeItem?(key: string): unknown;
 };
 
 function resolveStorage(storage?: SafeStorage | null): SafeStorage | null {
@@ -42,6 +43,19 @@ export function safeSetItem(key: string, value: string, storage?: SafeStorage | 
     const target = resolveStorage(storage);
     if (!target || typeof target.setItem !== 'function') return false;
     target.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes a string preference safely; restricted-WebView failures are swallowed. */
+export function safeRemoveItem(key: string, storage?: SafeStorage | null): boolean {
+  if (typeof key !== 'string') return false;
+  try {
+    const target = resolveStorage(storage);
+    if (!target || typeof target.removeItem !== 'function') return false;
+    target.removeItem(key);
     return true;
   } catch {
     return false;
