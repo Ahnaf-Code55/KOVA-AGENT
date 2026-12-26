@@ -1,0 +1,84 @@
+import { safeGetItem, safeSetItem } from './storage.ts';
+
+export const SYSTEM_PROMPT_KEY = 'kova.systemPrompt.v1';
+export const MAX_PROMPT_PART_CHARS = 16_000;
+
+export const DEFAULT_SYSTEM_PROMPT =
+  'You are a helpful AI assistant inside Kova Work with access to local repository tools. ' +
+  'For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. ' +
+  'Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. ' +
+  'When asked who you are, be honest about the underlying model you are running.';
+
+export interface SystemPromptConfig {
+  customEnabled: boolean;
+  customPrompt: string;
+  mdEnabled: boolean;
+  mdFilename: string;
+  mdPrompt: string;
+}
+
+export function defaultSystemPromptConfig(): SystemPromptConfig {
+  return {
+    customEnabled: false,
+    customPrompt: DEFAULT_SYSTEM_PROMPT,
+    mdEnabled: true,
+    mdFilename: '',
+    mdPrompt: '',
+  };
+}
+
+function clampText(raw: unknown, max = MAX_PROMPT_PART_CHARS): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\0/g, '').slice(0, max);
+}
+
+export function normalizeSystemPromptConfig(raw: unknown): SystemPromptConfig {
+  const base = defaultSystemPromptConfig();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const r = raw as Record<string, unknown>;
+  const customPrompt = clampText(r.customPrompt);
+  return {
+    customEnabled: Boolean(r.customEnabled),
+    customPrompt: customPrompt || DEFAULT_SYSTEM_PROMPT,
+    mdEnabled: r.mdEnabled === undefined ? true : Boolean(r.mdEnabled),
+    mdFilename: (clampText(r.mdFilename, 120).split(/[/\\]/).pop() ?? '').trim(),
+    mdPrompt: clampText(r.mdPrompt),
+  };
+}
+
+export function loadSystemPromptConfig(): SystemPromptConfig {
+  try {
+    const raw = safeGetItem(SYSTEM_PROMPT_KEY);
+    if (!raw) return defaultSystemPromptConfig();
+    return normalizeSystemPromptConfig(JSON.parse(raw));
+  } catch {
+    return defaultSystemPromptConfig();
+  }
+}
+
+export function saveSystemPromptConfig(cfg: SystemPromptConfig): void {
+  const clean = normalizeSystemPromptConfig(cfg);
+  safeSetItem(SYSTEM_PROMPT_KEY, JSON.stringify(clean));
+}
+
+export function isAllowedPromptFile(name: string): boolean {
+  return /\.(md|markdown|txt)$/i.test(name.trim());
+}
+
+/**
+ * Combines custom system prompt and optional loaded `.md` instructions for `engine_run_start`.
+ * Returns `null` when both overrides are disabled/empty so Rust uses its built-in default.
+ */
+export function composeSystemPrompt(cfg: SystemPromptConfig): string | null {
+  const parts: string[] = [];
+  if (cfg.customEnabled && cfg.customPrompt.trim()) {
+    parts.push(cfg.customPrompt.replace(/\0/g, '').trim().slice(0, MAX_PROMPT_PART_CHARS));
+  } else if (cfg.mdEnabled && cfg.mdPrompt.trim()) {
+    parts.push(DEFAULT_SYSTEM_PROMPT);
+  }
+  if (cfg.mdEnabled && cfg.mdPrompt.trim()) {
+    const header = cfg.mdFilename ? `# Project instructions (${cfg.mdFilename})` : '# Project instructions';
+    parts.push(`${header}\n\n${cfg.mdPrompt.replace(/\0/g, '').trim().slice(0, MAX_PROMPT_PART_CHARS)}`);
+  }
+  return parts.length > 0 ? parts.join('\n\n') : null;
+}

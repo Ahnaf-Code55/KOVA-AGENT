@@ -8,6 +8,7 @@ import { emitToast } from './toastLogic';
 import { MarkdownOutput } from './components/MarkdownOutput';
 import { KovaThinking } from './components/KovaThinking';
 import { extractThinkingAndText, suggestFollowUps } from './components/outputLogic';
+import { composeSystemPrompt, loadSystemPromptConfig } from './systemPrompt';
 import kovaLogo from './assets/kova-logo.png';
 import './kits.css';
 
@@ -347,6 +348,7 @@ export default function KovaWorkRun({
         sessionId: sessionIdRef.current,
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
+        systemPrompt: composeSystemPrompt(loadSystemPromptConfig()),
       }).then(
         handle => {
           sessionIdRef.current = handle.sessionId;

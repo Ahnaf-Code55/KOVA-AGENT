@@ -52,6 +52,14 @@ import {
   saveToastPrefs,
   type ToastPrefs,
 } from '../toastLogic';
+import {
+  DEFAULT_SYSTEM_PROMPT,
+  MAX_PROMPT_PART_CHARS,
+  isAllowedPromptFile,
+  loadSystemPromptConfig,
+  saveSystemPromptConfig,
+  type SystemPromptConfig,
+} from '../systemPrompt';
 import './settings-page.css';
 
 const CORE_SETTINGS_IDS: ReadonlySet<SettingsSectionId> = new Set([
@@ -83,8 +91,39 @@ function CapabilitiesSheet({
 }) {
   const [caps, setCaps] = useState<CapabilitiesState>(() => loadCapabilities());
   const [toastPrefs, setToastPrefs] = useState<ToastPrefs>(() => loadToastPrefs());
+  const [promptCfg, setPromptCfg] = useState<SystemPromptConfig>(() => loadSystemPromptConfig());
+  const [promptErr, setPromptErr] = useState('');
+  const mdInputRef = useRef<HTMLInputElement>(null);
   const groups: CapabilityGroup[] = ['Workbench', 'Agent & Tools', 'Interface'];
   const activeToolOpt = TOOL_ACCESS_OPTIONS.find((o) => o.id === caps.toolAccess) ?? TOOL_ACCESS_OPTIONS[0];
+
+  function updatePromptCfg(next: SystemPromptConfig) {
+    setPromptCfg(next);
+    saveSystemPromptConfig(next);
+  }
+
+  function handleLoadMdFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!isAllowedPromptFile(file.name)) {
+      setPromptErr('Choose a .md, .markdown, or .txt file.');
+      return;
+    }
+    setPromptErr('');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result.slice(0, MAX_PROMPT_PART_CHARS) : '';
+      updatePromptCfg({
+        ...promptCfg,
+        mdEnabled: true,
+        mdFilename: file.name,
+        mdPrompt: text,
+      });
+    };
+    reader.onerror = () => setPromptErr('Could not read the selected file.');
+    reader.readAsText(file);
+  }
 
   function update(next: CapabilitiesState) {
     setCaps(next);
@@ -204,6 +243,120 @@ function CapabilitiesSheet({
             </li>
           ))}
         </ul>
+      </section>
+
+      <section className="sp-sheet" aria-label="System prompt">
+        <div className="sp-sheet-head">
+          <div>
+            <h2>System prompt</h2>
+            <p>Customize base instructions sent on every engine run. Turn off to use KOVA&apos;s calm default.</p>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="sp-btn"
+              onClick={() => updatePromptCfg({ ...promptCfg, customPrompt: DEFAULT_SYSTEM_PROMPT })}
+            >
+              Reset default
+            </button>
+            <SwitchControl
+              id="sp-custom-sys-enabled"
+              checked={promptCfg.customEnabled}
+              label="Use custom system prompt"
+              onChange={(enabled) => updatePromptCfg({ ...promptCfg, customEnabled: enabled })}
+            />
+          </div>
+        </div>
+        <div style={{ padding: '12px 16px', display: 'grid', gap: 8 }}>
+          <textarea
+            aria-label="Custom system prompt"
+            value={promptCfg.customPrompt}
+            maxLength={MAX_PROMPT_PART_CHARS}
+            rows={5}
+            spellCheck={false}
+            onChange={(e) => updatePromptCfg({ ...promptCfg, customPrompt: e.target.value })}
+            style={{
+              width: '100%',
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--sp-hairline, var(--line))',
+              background: 'var(--sp-recessed-bg, var(--surface))',
+              color: 'var(--sp-ink, var(--text))',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 12,
+              lineHeight: 1.5,
+              resize: 'vertical',
+            }}
+          />
+          <span style={{ fontSize: 11, color: 'var(--sp-ink-muted, var(--muted))' }}>
+            {promptCfg.customEnabled ? 'Active override' : 'Disabled (using default)'} · {promptCfg.customPrompt.length} / {MAX_PROMPT_PART_CHARS} chars
+          </span>
+        </div>
+      </section>
+
+      <section className="sp-sheet" aria-label="Markdown file prompt">
+        <div className="sp-sheet-head">
+          <div>
+            <h2>.md file prompt</h2>
+            <p>Attach a Markdown instructions file (for example AGENTS.md, CLAUDE.md, or notes.md) appended to every run.</p>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input
+              ref={mdInputRef}
+              type="file"
+              accept=".md,.markdown,.txt"
+              hidden
+              onChange={handleLoadMdFile}
+            />
+            <button type="button" className="sp-btn" onClick={() => mdInputRef.current?.click()}>
+              Load .md file…
+            </button>
+            {promptCfg.mdPrompt && (
+              <button
+                type="button"
+                className="sp-btn"
+                onClick={() => updatePromptCfg({ ...promptCfg, mdFilename: '', mdPrompt: '' })}
+              >
+                Clear
+              </button>
+            )}
+            <SwitchControl
+              id="sp-md-prompt-enabled"
+              checked={promptCfg.mdEnabled}
+              label="Include .md file prompt"
+              onChange={(enabled) => updatePromptCfg({ ...promptCfg, mdEnabled: enabled })}
+            />
+          </div>
+        </div>
+        <div style={{ padding: '12px 16px', display: 'grid', gap: 8 }}>
+          {promptErr && (
+            <p role="alert" style={{ margin: 0, fontSize: 12, color: 'var(--danger)' }}>{promptErr}</p>
+          )}
+          <textarea
+            aria-label="Markdown file prompt"
+            placeholder="Load a .md file above or paste Markdown instructions here…"
+            value={promptCfg.mdPrompt}
+            maxLength={MAX_PROMPT_PART_CHARS}
+            rows={6}
+            spellCheck={false}
+            onChange={(e) => updatePromptCfg({ ...promptCfg, mdPrompt: e.target.value })}
+            style={{
+              width: '100%',
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--sp-hairline, var(--line))',
+              background: 'var(--sp-recessed-bg, var(--surface))',
+              color: 'var(--sp-ink, var(--text))',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 12,
+              lineHeight: 1.5,
+              resize: 'vertical',
+            }}
+          />
+          <span style={{ fontSize: 11, color: 'var(--sp-ink-muted, var(--muted))' }}>
+            {promptCfg.mdFilename ? `${promptCfg.mdFilename} · ` : ''}{promptCfg.mdPrompt.length} / {MAX_PROMPT_PART_CHARS} chars
+          </span>
+        </div>
       </section>
     </div>
   );

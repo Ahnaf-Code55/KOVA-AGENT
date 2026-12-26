@@ -1983,6 +1983,7 @@ pub(crate) fn start_engine_run_inner(
     secret_name: Option<String>,
     max_turns: Option<usize>,
     permission_mode: Option<PermissionMode>,
+    system_prompt_override: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty".into());
@@ -2026,9 +2027,11 @@ pub(crate) fn start_engine_run_inner(
         }
     };
 
-    let mut system_parts = vec![
-        "You are a helpful AI assistant inside Kova Work with access to local repository tools. For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. When asked who you are, be honest about the underlying model you are running.".to_string(),
-    ];
+    let default_base_prompt = "You are a helpful AI assistant inside Kova Work with access to local repository tools. For greetings, casual chat, or general questions, reply directly and concisely without calling any tools. Only call tools (list_dir, read_file, etc.) when the user actually asks you to inspect, edit, or run something in the workspace. When asked who you are, be honest about the underlying model you are running.";
+    let custom_base = system_prompt_override
+        .map(|s| s.replace('\0', "").trim().chars().take(32_000).collect::<String>())
+        .filter(|s| !s.is_empty());
+    let mut system_parts = vec![custom_base.unwrap_or_else(|| default_base_prompt.to_string())];
     if let Some(ext) = build_session_extensions_context(1536) {
         system_parts.push(ext);
     }
@@ -2312,6 +2315,7 @@ pub fn engine_run_start(
     secret_name: Option<String>,
     max_turns: Option<usize>,
     permission_mode: Option<PermissionMode>,
+    system_prompt: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     let _g = harness_lock.0.lock().map_err(|_| "harness lock poisoned")?;
     start_engine_run_inner(
@@ -2326,6 +2330,7 @@ pub fn engine_run_start(
         secret_name,
         max_turns,
         permission_mode,
+        system_prompt,
     )
 }
 
