@@ -54,6 +54,8 @@ export interface PromptBarModel {
   group?: string;
   tier?: string;
   free?: boolean;
+  /** Whether this choice can use repository tools or is direct completion only. */
+  execution?: 'direct' | 'tools';
   icon?: ReactNode | IconSvgElement;
 }
 
@@ -107,6 +109,7 @@ type Row = {
   group?: string;
   tier?: string;
   free?: boolean;
+  execution?: 'direct' | 'tools';
   icon?: ReactNode | IconSvgElement;
   attach?: boolean;
 };
@@ -376,6 +379,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         || (m.group ?? '').toLowerCase().includes(q)
         || (m.tag ?? '').toLowerCase().includes(q)
         || (m.tier ?? '').toLowerCase().includes(q)
+        || (m.execution === 'direct' ? 'direct completion no tools' : 'coding tools').includes(q)
         || m.key.toLowerCase().includes(q)
       );
     }
@@ -902,6 +906,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
                             {row.icon ? renderIcon(row.icon, 13) : glyph}
                           </span>
                           <span className="prompt-bar__row-name">{row.name}</span>
+                          {row.execution ? (
+                            <span className="prompt-bar__row-mode" data-mode={row.execution}>
+                              {row.execution === 'direct' ? 'Direct completion · no tools' : 'Coding tools'}
+                            </span>
+                          ) : null}
                           {row.tier ? <span className="prompt-bar__row-tier">{row.tier}</span> : null}
                           {row.free ? <span className="prompt-bar__row-free">Free</span> : null}
                           {!row.tier && !row.free && row.tag ? <span className="prompt-bar__row-tier">{row.tag}</span> : null}
@@ -1050,8 +1059,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 type="button"
                 className="prompt-bar__pick prompt-bar__pick--model"
                 aria-label="Choose model"
-                aria-description={model.name}
-                title={model.name}
+                aria-description={model.execution
+                  ? `${model.name} — ${model.execution === 'direct' ? 'direct completion, no tools' : 'coding tools'}`
+                  : model.name}
+                title={model.execution
+                  ? `${model.name} — ${model.execution === 'direct' ? 'Direct completion · no tools' : 'Coding tools'}`
+                  : model.name}
                 aria-haspopup="listbox"
                 aria-expanded={modelOpen}
                 data-on={modelOpen ? '' : undefined}
@@ -1066,6 +1079,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 }}
               >
                 <span key={model.key} className="prompt-bar__swap" data-dir="up">{model.name}</span>
+                {model.execution ? (
+                  <span className="prompt-bar__pick-mode" data-mode={model.execution}>
+                    {model.execution === 'direct' ? 'Direct · no tools' : 'Coding tools'}
+                  </span>
+                ) : null}
               </button>
             ) : null}
             {efforts.length > 0 ? (

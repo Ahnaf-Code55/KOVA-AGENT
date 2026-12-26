@@ -23,6 +23,7 @@ import {
 } from '../src/agentRun.ts';
 
 const composerSource = readFileSync(new URL('../src/HomeComposer.tsx', import.meta.url), 'utf8');
+const dispatchSource = readFileSync(new URL('../src/composerDispatch.ts', import.meta.url), 'utf8');
 
 test('direct API payload builders emit camelCase keys and validate inputs', () => {
   assert.deepEqual(agentRunStartPayload({
@@ -149,11 +150,12 @@ test('HomeComposer wires direct-run IPC with camelCase keys and race guards', ()
     agent_run_poll: 'runId',
     agent_run_cancel: 'runId',
   })) {
-    assert.match(composerSource, new RegExp(command), `Missing ${command}`);
+    const source = command === 'agent_run_start' ? dispatchSource : composerSource;
+    assert.match(source, new RegExp(command), `Missing ${command}`);
     if (command === 'agent_run_start') {
-      assert.match(composerSource, /agentRunStartPayload\(/);
-      assert.match(composerSource, /routeId/);
-      assert.doesNotMatch(composerSource, /\b(?:workspace_id|route_id|run_id)\s*:/);
+      assert.match(source, /agentRunStartPayload\(/);
+      assert.match(source, /routeId/);
+      assert.doesNotMatch(source, /\b(?:workspace_id|route_id|run_id)\s*:/);
     }
   }
   assert.match(composerSource, /applyAgentRunSnapshot/);

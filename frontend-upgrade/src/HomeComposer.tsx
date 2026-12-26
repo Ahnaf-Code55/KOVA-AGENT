@@ -31,7 +31,6 @@ import {
   AGENT_RUN_POLL_MS,
   agentRunCancelPayload,
   agentRunPollPayload,
-  agentRunStartPayload,
   agentRunStatusLabel,
   applyAgentRunSnapshot,
   createAgentRunState,
@@ -39,11 +38,16 @@ import {
   parseAgentRunCancelResult,
   parseAgentRunRoutes,
   parseAgentRunSnapshot,
-  parseAgentRunStart,
   terminalAgentRunState,
   type AgentRunRoute,
   type AgentRunViewState,
 } from './agentRun';
+import {
+  EXECUTION_MODE_LABEL,
+  isCodingPrompt,
+  resolveComposerDispatch,
+  startDirectCompletion,
+} from './composerDispatch';
 
 type SpeechResult = { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> };
 type SpeechInput = {
@@ -343,6 +347,7 @@ export default function HomeComposer({
     group: 'Configured routes',
     tier: route.tier,
     tag: `${route.provider} · ${route.tier}`,
+    execution: 'direct',
   }));
   const mergedCatalog = useMemo(() => {
     const out: PromptBarModel[] = [];
@@ -354,11 +359,23 @@ export default function HomeComposer({
     for (const m of [...liveModels, ...ENGINE_CATALOG_MODELS, ...savedFallback]) {
       if (seen.has(m.key)) continue;
       seen.add(m.key);
-      out.push(m);
+      out.push({ ...m, execution: 'tools' });
     }
     return out;
   }, [liveModels, savedModel]);
   const promptModels = [...mergedCatalog, ...directModels];
+  const selectedModelKey = defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey;
+  const selectedDirectRoute = available
+    ? enabledRoutes.find(route => route.id === selectedModelKey)
+    : undefined;
+  const codingPrompt = isCodingPrompt(draft);
+  const toolCapableTarget = useMemo(() => {
+    const fallback = savedModel ?? DEFAULT_LAST_MODEL;
+    const engineKey = `${fallback.engineProviderId}::${fallback.engineModel}`;
+    return promptModels.find(m => m.execution === 'tools' && m.key === engineKey)
+      ?? promptModels.find(m => m.execution === 'tools' && m.key === DEFAULT_LAST_MODEL.modelKey)
+      ?? promptModels.find(m => m.execution === 'tools');
+  }, [promptModels, savedModel]);
   const activeRunId = run && !run.done ? run.runId : null;
   const running = Boolean(run && !run.done);
 
@@ -542,16 +559,15 @@ export default function HomeComposer({
     setNotice('');
     setRunError('');
     try {
-      const payload = agentRunStartPayload({
+      const { payload, runId } = await startDirectCompletion({
+        invoke: (command, args) => invoke(command, args),
         workspaceId,
-        routeId: route.id,
+        route,
         prompt,
         effort,
       });
-      const raw = await invoke<unknown>('agent_run_start', payload);
       if (seq !== startSeqRef.current) return;
-      const started = parseAgentRunStart(raw);
-      setRun(createAgentRunState(started.runId));
+      setRun(createAgentRunState(runId));
       setRunPrompt(payload.prompt);
       setRunRouteName(`${route.provider} · ${route.model}`);
       if (draftRef.current === submittedDraft) setDraft('');
@@ -700,12 +716,12 @@ export default function HomeComposer({
       const next = selectionFromPromptModel(model, fallback, prov?.label);
       if (next) onPersistModel?.(next);
     }
-    const route = available ? enabledRoutes.find(candidate => candidate.id === modelKey) : undefined;
-    if (route) {
+    const dispatch = resolveComposerDispatch({ modelKey, routes: enabledRoutes, available });
+    if (dispatch.kind === 'direct') {
       if (starting || running) return false;
       for (const name of attachments) contents.current.delete(name);
       setNotice('');
-      void beginRun(route, message, effort, draft);
+      void beginRun(dispatch.route, message, effort, draft);
       return true;
     }
     for (const name of attachments) contents.current.delete(name);
@@ -808,17 +824,34 @@ export default function HomeComposer({
       </div>
       <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>
     </div>
+    {selectedDirectRoute && (
+      <div className="composer-mode-notice" role="status">
+        <span>
+          <strong>{EXECUTION_MODE_LABEL.direct}</strong> — sends one prompt to the API. Repository tools (read/edit files, run commands) are unavailable.
+          {codingPrompt ? ' This looks like a coding request.' : ''}
+        </span>
+        {toolCapableTarget && (
+          <button
+            type="button"
+            className="composer-run-btn"
+            onClick={() => applyModelSelection(toolCapableTarget)}
+          >
+            Switch to coding tools
+          </button>
+        )}
+      </div>
+    )}
     {notice && <p className="composer-notice" role="status">{notice}</p>}
     {modelsStatus && !running && <p className="composer-notice" role="status">{modelsStatus}</p>}
-    {starting && <p className="composer-notice" role="status">Starting direct API run…</p>}
+    {starting && <p className="composer-notice" role="status">Starting direct completion…</p>}
     {available && routeLoadError && !running && (
-      <p className="composer-notice" role="status">Direct API routes unavailable ({routeLoadError}).</p>
+      <p className="composer-notice" role="status">Direct completion routes unavailable ({routeLoadError}).</p>
     )}
     {run && (
-      <section className="composer-run" aria-label="Direct API response" aria-live="polite">
+      <section className="composer-run" aria-label="Direct completion response" aria-live="polite">
         <div className="composer-run-head">
           <div>
-            <span className="composer-run-eyebrow">Direct API{runRouteName ? ` · ${runRouteName}` : ''}</span>
+            <span className="composer-run-eyebrow">{EXECUTION_MODE_LABEL.direct}{runRouteName ? ` · ${runRouteName}` : ''}</span>
             <strong>{agentRunStatusLabel(run.status)}</strong>
           </div>
           {!run.done && (
