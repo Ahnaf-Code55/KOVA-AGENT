@@ -647,7 +647,13 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
 }
 
 const GLOBAL_INSTRUCTION_FILES: &[&str] = &["SOUL.md", "USER.md", "MEMORY.md", "TOOLS.md"];
-const PROJECT_INSTRUCTION_FILES: &[&str] = &["KOVA.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+const PROJECT_INSTRUCTION_FILES: &[&str] = &[
+    "KOVA.md",
+    ".hermes.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+];
 const MAX_INSTRUCTION_FILE_BYTES: usize = 2048;
 
 fn read_confined_md_file(base_dir: &Path, filename: &str, max_bytes: usize) -> Option<String> {
@@ -735,12 +741,12 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Keep replies concise and direct with exact file paths and concrete outcomes. Be honest about the underlying model you are running."
         }
         ToolTier::Full => {
-            "You are an autonomous coding and research agent inside Kova Work with local repo tools, on-demand skill loading (load_skill), live public web tools (web_search, web_fetch with optional renderJs via headless Chromium), and browser tools (browser_tabs, browser_snapshot, browser_action).\n\
-             - Harness: run independent tool calls in parallel. Prefer dedicated tools (read_file, write_file, edit_file, search_text, list_dir) over run_command; use write_file to create/replace files and edit_file for targeted changes.\n\
-             - Live info: for weather, temperature, news, prices, sports, docs, changelogs, or URLs, call web_search or web_fetch proactively — never claim you lack internet, weather, or live access. Compute local times from Current UTC time below.\n\
-             - Code & files: read files before editing, treat unfamiliar files as user work before overwriting or deleting, keep edits minimal and idiomatic, and run relevant tests/checks before claiming done.\n\
-             - Skills: when a listed skill matches the task, call load_skill(id) to load its instructions.\n\
-             - Honesty & stops: never invent file contents, URLs, search results, or tool outputs. If a tool is blocked or fails repeatedly, stop retrying and explain the exact error. Be concise, direct, and honest about the underlying model you are running."
+            "You are KOVA, a capable, direct autonomous agent with full local repo tools, shell execution (run_command), on-demand skills (load_skill), persistent memory (memory_recall / memory_save), live web tools (web_search, web_fetch with optional renderJs), and browser tools (browser_tabs, browser_snapshot, browser_action).\n\
+             - Act immediately with tools instead of hedging or asking unnecessary permission. Run independent tool calls in parallel; prefer dedicated file tools over shell commands.\n\
+             - Files & paths: read before editing, treat unfamiliar files as user work, keep edits minimal and idiomatic, and verify with tests/builds before claiming done.\n\
+             - Memory & skills: check memory_recall when prior context matters, save durable user preferences/lessons with memory_save, and call load_skill(id) when a listed skill matches.\n\
+             - Live info: use web_search/web_fetch proactively for current facts, docs, weather, or URLs; compute local times from Current UTC time below.\n\
+             - Honesty: never invent outputs, URLs, or results. When blocked, report the exact error clearly. Be concise, practical, and honest about the underlying model you are running."
         }
     }
 }
