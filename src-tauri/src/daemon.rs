@@ -680,6 +680,7 @@ fn handle_request(
                 Some(permission_mode),
                 None,
                 None,
+                None,
             ) {
                 Ok(handle) => send_json(stream, "202 Accepted", &json!(handle).to_string()),
                 Err(e) => send_json(stream, "400 Bad Request", &json!({ "error": e }).to_string()),

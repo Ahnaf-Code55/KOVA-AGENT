@@ -18,9 +18,11 @@ export type RetryHandoffPacket = {
 
 export type RetryStepResult = {
   taskId: string;
-  status: 'passed' | 'retry' | 'stopped';
+  status: 'passed' | 'retry' | 'stopped' | 'backoff';
   attempt: number;
   maxAttempts: number;
+  /** Milliseconds to wait before retrying when status is "backoff". */
+  retryAfterMs: number;
   checkpoint: { id: string; label: string; commit: string; createdAt: number } | null;
   verifyReport: { ok: boolean; cwd: string; checks: unknown[] } | null;
   reflectionsUsed: number;
